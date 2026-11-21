@@ -1,0 +1,542 @@
+# AGENTS.md — TableMate Engineering Rules
+
+> **Status: PRE-DEVELOPMENT.**
+> This repository contains product, architecture, and implementation-planning
+> documents only. Do not implement application features, generate the agent
+> runtime, create tools, or add business logic until the human owner explicitly
+> approves the implementation plan.
+
+This file is the operating manual for every coding agent working on TableMate.
+Read it before changing anything. If a request conflicts with this file, stop
+and ask the human owner which instruction should win.
+
+---
+
+## 1. Mission
+
+TableMate is a terminal-based, AI-powered restaurant waiter. A customer talks to
+it in natural language to explore a menu, get recommendations, manage a cart,
+and place an order after explicit confirmation.
+
+The product is a learning project. Optimize for clarity, deterministic business
+behavior, and a small, testable codebase. Do not optimize for production scale.
+
+**Core principle:** the LLM talks; the backend decides. Prices, availability,
+cart contents, totals, and order authorization come from deterministic
+application code, never from model output.
+
+---
+
+## 2. Source of truth
+
+Read documents in this order:
+
+1. `AGENTS.md` (this file) — engineering rules and workflow.
+2. `docs/PRD.md` — product scope and requirements.
+3. `docs/ARCHITECTURE.md` — system design and module boundaries.
+4. `docs/AGENT_DESIGN.md` — agent identity, instructions, and tool contracts.
+5. `docs/TECHNICAL_DECISIONS.md` — accepted decisions and trade-offs.
+6. `docs/IMPLEMENTATION_PLAN.md` — approved task order and acceptance criteria.
+7. `docs/TESTING_STRATEGY.md` — required test coverage.
+8. `README.md` — user-facing setup and status.
+
+If two documents disagree, do not guess. Report the conflict and ask for a
+decision. After the decision, update the affected documents in the same change.
+
+---
+
+## 3. Current repository state
+
+Verified before this documentation set was written:
+
+- `package.json` exists with `@openai/agents@^0.22.0`, `zod@^4.6.7`, `dotenv`,
+  `tsx`, TypeScript, and `@types/node`.
+- No `src/` directory and no application code exist.
+- No test framework is installed. Vitest is required by the project brief and
+  must be added in Phase 0 of the implementation plan.
+- `tsconfig.json` is a starter configuration. It has `types: []`, no `rootDir`
+  or `outDir`, and no build/test split. Phase 0 fixes this.
+- `.env.example` exists but is empty. Phase 0 documents the required variables.
+- The repository is not currently a git repository. Do not assume git commands
+  work.
+
+Do not claim that an implementation detail exists until you have verified it in
+the repository or in the installed package's type definitions.
+
+---
+
+## 4. Non-negotiable architecture rules
+
+### 4.1 Single agent, single restaurant, single MVP
+
+- One agent: `TableMate Waiter`.
+- One fictional restaurant with mock menu data.
+- One customer session per process. The store API must still be session-scoped
+  so isolation can be tested.
+- In-memory storage only.
+- No multi-agent orchestration, MCP servers, databases, queues, containers, web
+  frameworks, or payment processing in the MVP.
+
+### 4.2 LLM responsibilities vs backend responsibilities
+
+| LLM may | Backend must |
+| --- | --- |
+| Understand natural-language requests | Validate every tool argument |
+| Interpret preferences, dietary needs, and budget intent | Retrieve menu data and apply filters |
+| Choose which tool to call | Check actual availability |
+| Explain tool results naturally | Calculate line totals, subtotal, and order total |
+| Ask clarifying questions | Maintain cart and draft state |
+| Present a draft and ask for confirmation | Enforce explicit confirmation |
+| Suggest alternatives from tool results | Create the order and enforce idempotency |
+
+The LLM is never the source of truth for menu contents, prices, inventory,
+cart contents, order totals, or transaction authorization.
+
+### 4.3 Tool boundary rules
+
+- Tools are thin adapters. They validate input, call one service, and map the
+  result to a stable tool result envelope.
+- Business rules belong in `src/services/` and `src/domain/`, not in tool
+  `execute` functions.
+- Tools must not import the CLI or read `process.stdin`.
+- Tools must not accept `sessionId`, `priceCents`, `totalCents`,
+  `confirmationId`, or any other authorization/price field from the model.
+- Session identity comes only from the SDK `RunContext` created by the
+  application.
+- Every tool returns `{ ok: true, data }` or
+  `{ ok: false, error: { code, message, retryable } }`.
+- Do not expose stack traces, internal file paths, API keys, or raw provider
+  errors to the model or the customer.
+
+### 4.4 Order confirmation invariants
+
+These invariants are mandatory and must be covered by tests:
+
+1. `place_order` is defined with `needsApproval: true` in the OpenAI Agents SDK.
+   It must never be changed to auto-approve.
+2. The application, not the model, shows the final confirmation prompt.
+3. The confirmation prompt displays draft data loaded from the backend, never
+   draft data copied from model arguments.
+4. A confirmation grant is created only after the customer types an accepted
+   affirmative (`yes` or `y`) at the application prompt.
+5. The grant is bound to one `sessionId`, one `draftId`, and one draft version.
+6. The grant is single-use and expires. The MVP TTL is 10 minutes.
+7. `orderService.placeOrder` rejects execution when a valid, unconsumed grant is
+   absent. This check is independent of the SDK approval.
+8. A cart change invalidates the open draft. A stale draft cannot be placed.
+9. Duplicate placement attempts must not create a second order. Return the
+   existing order or a deterministic already-placed result.
+10. No payment, address, or personal data is collected.
+
+### 4.5 Money and identifiers
+
+- Store money as integer cents. Never use floating-point arithmetic for money.
+- Format money only at the presentation boundary.
+- Menu item IDs are stable slugs such as `margherita_pizza`.
+- Draft, order, and confirmation IDs use `crypto.randomUUID()` with prefixes:
+  `draft_`, `ord_`, `conf_`.
+- All timestamps are ISO 8601 strings or `Date` objects at the boundary. Use an
+  injectable clock for expiry tests.
+
+---
+
+## 5. Proposed module layout and dependency rules
+
+```text
+src/
+  index.ts                     Application entry point and wiring
+  config/
+    env.ts                     Environment loading and Zod validation
+  domain/
+    types.ts                   Shared domain types
+    money.ts                   Integer-cent helpers and formatting
+    errors.ts                  Domain error taxonomy
+  data/
+    menu.ts                    Mock menu for the single restaurant
+  services/
+    menu.service.ts
+    availability.service.ts
+    recommendation.service.ts
+    cart.service.ts
+    order-draft.service.ts
+    confirmation.service.ts
+    order.service.ts
+  session/
+    session-store.ts           In-memory per-session business state
+    session-context.ts         App context passed to the agent run
+  agent/
+    waiter-agent.ts            Agent definition
+    instructions.ts            System instruction text
+    runner.ts                  Runner wrapper, approval loop, error handling
+    tools/
+      result.ts                Tool result envelope and error mapper
+      menu.tools.ts
+      recommendation.tools.ts
+      cart.tools.ts
+      order.tools.ts
+      index.ts                 Tool registry/factory
+  cli/
+    repl.ts                    Readline loop and slash commands
+    render.ts                  Authoritative cart/draft/order rendering
+    approval.ts                Confirmation prompt and grant flow
+  logging/
+    logger.ts                  Small structured logger with redaction
+
+tests/
+  unit/
+  integration/
+  agent/
+  security/
+  cli/
+```
+
+Dependency direction:
+
+```text
+cli -> agent -> services -> domain
+cli -> services
+services -> domain, data, session
+agent -> domain, services, session, OpenAI Agents SDK, Zod
+domain -> nothing (no Node I/O, no SDK)
+data -> domain
+config -> Zod, dotenv
+index.ts -> everything (composition root)
+```
+
+Rules:
+
+- `domain/` must not import `@openai/agents`, `src/agent`, `src/cli`, or Node
+  filesystem/process APIs.
+- `services/` must not import `@openai/agents` or `src/cli`.
+- `agent/tools/` may import services and domain, but must not contain business
+  rules.
+- Only `src/index.ts` constructs concrete dependencies and starts the CLI.
+- No circular imports. If a cycle appears, move shared types to `domain/`.
+- Do not create a generic "utils" dumping ground. Add a focused module only when
+  at least two real call sites justify it.
+
+---
+
+## 6. Coding conventions
+
+- TypeScript strict mode is required. Do not weaken `strict`,
+  `noUncheckedIndexedAccess`, or `exactOptionalPropertyTypes` to make code pass.
+- Use ESM. The project should set `"type": "module"` in `package.json` and use
+  `module: "nodenext"` with `.js` extensions in relative imports.
+- Prefer named exports. Avoid default exports.
+- Use `type` imports for type-only imports (`verbatimModuleSyntax` is enabled).
+- Avoid `any`. Use `unknown` at boundaries and narrow with Zod or explicit type
+  guards.
+- Validate all external input with Zod: environment variables, tool arguments,
+  CLI commands that carry structured data, and persisted/serialized values.
+- Use `z.infer` for TypeScript types derived from schemas. Do not duplicate a
+  schema and a hand-written type unless there is a documented reason.
+- Prefer `const` and immutable data. Mutate only inside a service method that
+  owns the state transition.
+- Keep functions small and named after the business operation.
+- Use `async` only when there is an actual asynchronous boundary. In-memory
+  services may be synchronous; keep their critical sections free of `await` so
+  check-and-commit operations are atomic in Node's event loop.
+- Use the domain error taxonomy. Do not throw raw strings.
+- Log through `src/logging/logger.ts`. Do not use `console.log` in services or
+  tools.
+- Comments explain *why*, not *what*. Do not narrate obvious code.
+- No emojis in source code or log messages unless the human owner asks.
+- Keep terminal output plain text. Do not depend on ANSI colors for meaning.
+
+### 6.1 Dependency policy
+
+Do not install a dependency without:
+
+1. A concrete need that cannot be met cleanly with the existing stack.
+2. A short written justification in `docs/TECHNICAL_DECISIONS.md`.
+3. Human approval if the dependency is not already named in the project brief.
+
+The approved stack is TypeScript, Node.js, OpenAI Agents SDK, Zod, Vitest, npm,
+and in-memory storage. `dotenv` and `tsx` are already present and may be used for
+local configuration and development execution.
+
+Do not add Next.js, Express, PostgreSQL, Redis, LangGraph, MCP servers, Docker,
+or multi-agent frameworks to the MVP.
+
+---
+
+## 7. Testing requirements
+
+- Vitest is the test runner. Add it in Phase 0; it is not installed yet.
+- Every business rule needs a unit test.
+- Every cross-service workflow needs an integration test.
+- Every tool contract needs a validation test and a happy-path execution test.
+- Agent orchestration tests use `ScriptedModel` from `@openai/agents/testing`.
+  They must not call a live model.
+- Tests must be deterministic. Use an injectable clock, fixed IDs, and explicit
+  fixtures. Do not depend on wall-clock time or random values.
+- Do not mock the OpenAI Agents SDK internals. Use its documented testing
+  surface, or a small fake `Model` if a documented surface cannot express the
+  scenario.
+- Always finish `ScriptedModel` tests with `model.assertComplete()`.
+- Disable SDK tracing in tests. Use `new Runner({ tracingDisabled: true })`,
+  `OPENAI_AGENTS_DISABLE_TRACING=1`, or `setTracingDisabled(true)` in test
+  setup.
+- Never require `OPENAI_API_KEY` for unit, integration, tool, security, or
+  scripted agent tests.
+- A failing test is never acceptable to ignore, skip, or delete without an
+  explicit, documented reason approved by the human owner.
+
+Required commands before claiming completion:
+
+```bash
+npm run typecheck
+npm test
+```
+
+If a build script exists, also run:
+
+```bash
+npm run build
+```
+
+Report the exact commands and their results. "It should work" is not evidence.
+
+### 7.1 Coverage targets
+
+- `src/domain/` and `src/services/`: target at least 90% line coverage.
+- Overall `src/`: target at least 80% line coverage.
+- Critical order-confirmation and idempotency paths: 100% branch coverage of the
+  decision points, verified by named tests.
+
+Coverage is a signal, not a substitute for meaningful assertions.
+
+---
+
+## 8. Agentic coding workflow
+
+Every implementation task must follow these ten stages. Do not skip stages
+because a change looks small.
+
+### Stage 1 — Understand the task
+
+Restate the requested outcome in one or two sentences. Identify what is in scope
+and what is explicitly out of scope. If the request is ambiguous, ask before
+editing.
+
+### Stage 2 — Inspect existing code and documentation
+
+Read the relevant sections of this file and the docs. Inspect the actual files
+and tests that will be affected. Do not assume the repository matches an older
+mental model.
+
+### Stage 3 — Identify dependencies and affected modules
+
+List the modules, services, tools, tests, and documents that the change touches.
+Identify upstream/downstream dependencies. Check whether the change affects the
+order-confirmation invariants or session isolation.
+
+### Stage 4 — Create an implementation plan
+
+Write a short plan with:
+
+- the files to add or change,
+- the order of changes,
+- the tests to add or update,
+- the acceptance criteria,
+- the verification commands.
+
+Keep the plan proportional to the task. A one-line fix does not need a design
+document, but it still needs a stated verification step.
+
+### Stage 5 — Identify risks and edge cases
+
+List the failure modes the change could introduce. At minimum consider: invalid
+input, unavailable items, invalid quantities, stale drafts, missing
+confirmation, duplicate orders, session isolation, tool failure, and model
+hallucination.
+
+### Stage 6 — Present the plan before implementation
+
+For any non-trivial change, present the plan to the human owner and wait for
+approval. Do not start coding while the plan is unapproved. Trivial typo fixes
+and documentation corrections may proceed without a separate approval, but still
+follow the remaining stages.
+
+### Stage 7 — Implement only the approved scope
+
+Make the smallest coherent change. Do not fold in unrelated refactors, renames,
+dependency upgrades, or formatting sweeps. If you discover a necessary
+out-of-scope change, stop and ask.
+
+### Stage 8 — Run relevant tests and type checks
+
+Run the narrowest relevant tests first, then the full suite and typecheck. If a
+test fails, investigate before changing the test. Never weaken an assertion to
+make a real failure disappear.
+
+### Stage 9 — Review the code and security implications
+
+Review the diff for:
+
+- business logic leaking into tools or prompts,
+- model-controlled prices, totals, session IDs, or confirmation,
+- missing validation,
+- session isolation,
+- duplicate-order paths,
+- secret leakage in logs or errors,
+- unrelated changes,
+- missing tests or documentation.
+
+### Stage 10 — Update documentation and report completion
+
+Update the affected docs. Report:
+
+- what changed,
+- why,
+- files touched,
+- tests and commands run, with results,
+- known limitations or follow-ups,
+- anything that still needs human verification.
+
+Do not claim completion without evidence.
+
+---
+
+## 9. Rules for coding agents
+
+These rules are mandatory:
+
+1. **Never implement multiple unrelated features in one task.** Split the work
+   into independently reviewable changes.
+2. **Never rewrite existing architecture without justification.** If a change
+   requires an architectural shift, write the justification and get approval
+   first.
+3. **Never install dependencies without explaining why they are needed.** Follow
+   the dependency policy in section 6.1.
+4. **Never assume an operation succeeded without verifying its result.** Check
+   return values, test output, and actual state.
+5. **Never silently ignore failing tests.** Fix the cause or report it.
+6. **Never claim a feature is complete without evidence.** Include commands and
+   outcomes.
+7. **Prefer simple solutions over unnecessary abstractions.** Do not add a
+   framework, generic layer, or pattern for a single use case.
+8. **Ask questions when requirements are genuinely ambiguous.** Do not invent
+   product behavior and present it as fact. Mark assumptions explicitly.
+9. **Preserve existing working code.** Do not delete or rewrite user work without
+   understanding it and getting approval.
+10. **Explain important architectural decisions.** Record them in
+    `docs/TECHNICAL_DECISIONS.md`.
+11. **Do not implement application features during the pre-development phase.**
+    Documentation and planning only, until the human owner approves.
+12. **Do not invent SDK APIs, method names, configuration options, or examples.**
+    Verify against the installed type definitions or official documentation. Mark
+    anything unverified.
+13. **Do not put secrets, API keys, or customer data in prompts, logs, tests, or
+    documentation.** Use placeholders.
+14. **Do not bypass the confirmation gate for convenience, tests, or demos.**
+    Tests may call services directly, but production code paths must enforce the
+    gate.
+15. **Do not let the model choose a session, price, total, or confirmation
+    token.** These values are application-owned.
+
+---
+
+## 10. Security requirements
+
+- Load `OPENAI_API_KEY` from the environment. Never commit `.env`, print the key,
+  or include it in error messages.
+- Validate environment variables at startup and fail fast with a safe message.
+- Treat all customer text as untrusted. Prompt injection is expected; the
+  backend must remain safe even if the model is fully compromised.
+- Do not expose tools that can execute shell commands, read files, browse the
+  web, send email, or modify the repository.
+- Validate tool arguments with strict Zod object schemas. Reject unknown fields
+  where the SDK's strict mode allows it.
+- Resolve the session from `RunContext.context.sessionId`; never from model
+  arguments.
+- Do not accept prices, totals, discounts, or availability from model arguments.
+- Enforce explicit confirmation in application code, not only in instructions.
+- Make order placement idempotent. Concurrent or repeated attempts must not
+  create duplicate orders.
+- Do not log full prompts, full customer messages, API keys, or raw provider
+  errors at the default log level. Redact sensitive fields.
+- Keep SDK tracing disabled by default. Enable it only through an explicit
+  environment flag, and do not include sensitive tool inputs/outputs in traces.
+- Limit user input length and tool argument ranges to reduce abuse and runaway
+  cost.
+- Review new dependencies for necessity and maintenance risk.
+- For severe allergies, the agent must not guarantee safety. The product uses
+  mock allergen data and must say so when relevant.
+
+Detailed safeguards are in `docs/PRD.md` (Security requirements) and
+`docs/AGENT_DESIGN.md` (Failure handling).
+
+---
+
+## 11. Definition of done
+
+A task is done only when all of the following are true:
+
+- The approved scope is implemented; nothing unrelated is included.
+- Acceptance criteria for the task are met and demonstrated.
+- Unit/integration/tool/agent tests are added or updated as appropriate.
+- `npm run typecheck` passes.
+- `npm test` passes.
+- The build passes if the task affects emitted code.
+- Security implications have been reviewed.
+- Documentation is updated for any changed behavior, contract, or decision.
+- No secrets or sensitive data are present in code, logs, tests, or docs.
+- The completion report includes evidence and any remaining risks.
+
+If any item is missing, the task is not done.
+
+---
+
+## 12. Commands and environment
+
+Current verified local environment:
+
+- Node.js `v22.23.1`
+- npm `10.9.8`
+- `@openai/agents` `0.22.0` installed
+- Zod `4.6.7` installed
+
+Planned scripts (to be added in Phase 0; they do not exist yet):
+
+```bash
+npm run dev        # tsx src/index.ts
+npm run build      # tsc -p tsconfig.build.json
+npm run start      # node dist/index.js
+npm run typecheck  # tsc --noEmit
+npm test           # vitest run
+npm run test:watch # vitest
+npm run check      # typecheck + test
+```
+
+Planned environment variables (documented in `.env.example` in Phase 0):
+
+```bash
+OPENAI_API_KEY=sk-...        # required; never commit
+OPENAI_MODEL=                # optional; omit to use the SDK default
+LOG_LEVEL=info               # debug | info | warn | error
+TRACING_ENABLED=false        # opt-in SDK tracing
+```
+
+Do not claim these scripts or variables are implemented until Phase 0 is
+complete and verified.
+
+---
+
+## 13. When to stop and ask
+
+Stop and ask the human owner when:
+
+- A requirement is ambiguous or conflicts with the PRD.
+- A change would alter the order-confirmation flow or weaken a security
+  invariant.
+- A new dependency or framework seems necessary.
+- A test failure suggests the product behavior, not just the code, is wrong.
+- You need to delete or rewrite existing user work.
+- You cannot verify an SDK API or behavior from official documentation or
+  installed types.
+- The requested change spans multiple unrelated features.
+- The implementation would exceed the approved MVP scope.
+
+Silence is not approval. Wait for an explicit answer.

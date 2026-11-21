@@ -1,0 +1,985 @@
+# TableMate — System Architecture
+
+**Status:** Pre-development design
+**Version:** 1.0
+**Date:** 2026-11-21
+**Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
+`docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
+`docs/TESTING_STRATEGY.md`
+
+---
+
+## 1. Architectural overview
+
+TableMate is a layered terminal application with a single LLM agent and a
+deterministic service core.
+
+The architecture exists to enforce one rule:
+
+> The LLM may understand, decide, and explain. The backend must validate,
+> retrieve, calculate, authorize, and persist.
+
+The design therefore separates:
+
+- **Conversation orchestration** — OpenAI Agents SDK, the agent, and tool calls.
+- **Business services** — menu, availability, recommendations, cart, drafts,
+  confirmations, and orders.
+- **Domain model** — types, money rules, state transitions, and errors.
+- **Infrastructure** — mock menu data, in-memory session store, terminal I/O,
+  and logging.
+- **Composition root** — a single entry point that wires everything together.
+
+No service imports the agent SDK. No tool contains business rules. No model
+output is trusted for prices, inventory, totals, or authorization.
+
+### 1.1 Design principles
+
+1. **Deterministic core, probabilistic edge.** The LLM is at the edge; the
+   services are deterministic.
+2. **Tools are adapters, not brains.** A tool validates input, calls one service,
+   and returns a stable result envelope.
+3. **Session identity is application-owned.** The model never supplies a session
+   ID.
+4. **Confirmation is a backend gate.** SDK approval is necessary but not
+   sufficient; a backend grant is also required.
+5. **Snapshots beat live recalculation for confirmation.** A draft freezes what
+   the customer is confirming.
+6. **Fail safely and visibly.** Errors are typed, logged, and explained without
+   leaking internals.
+7. **Small and testable.** No framework or abstraction without a demonstrated
+   need.
+
+---
+
+## 2. System context
+
+```mermaid
+flowchart LR
+    Customer[Customer] -->|natural language| CLI[Terminal CLI]
+    CLI -->|user turn| Runner[Agent Runner]
+    Runner -->|prompt + tools| SDK[OpenAI Agents SDK]
+    SDK <-->|Responses API| Model[OpenAI Model]
+    SDK -->|tool call| Tools[Typed Function Tools]
+    Tools -->|validated request| Services[Business Services]
+    Services --> Domain[Domain Model]
+    Services --> MenuData[(Mock Menu Data)]
+    Services --> SessionStore[(In-Memory Session Store)]
+    CLI -->|final confirmation| Approval[Approval Handler]
+    Approval -->|grant / reject| Confirmation[Confirmation Service]
+    Confirmation --> SessionStore
+    CLI -->|authoritative summaries| Renderer[Deterministic Renderer]
+    Renderer --> SessionStore
+```
+
+### 2.1 External dependencies
+
+- OpenAI Responses API via the OpenAI Agents SDK.
+- Node.js terminal (`readline/promises`).
+- No database, cache, queue, web server, or external restaurant system.
+
+---
+
+## 3. Container and module view
+
+```mermaid
+flowchart TB
+    subgraph Entry
+        Index[src/index.ts<br/>composition root]
+        Config[src/config/env.ts]
+    end
+
+    subgraph Interface
+        REPL[src/cli/repl.ts]
+        Render[src/cli/render.ts]
+        ApprovalUI[src/cli/approval.ts]
+        Logger[src/logging/logger.ts]
+    end
+
+    subgraph AgentLayer
+        AgentDef[src/agent/waiter-agent.ts]
+        Instructions[src/agent/instructions.ts]
+        AgentRunner[src/agent/runner.ts]
+        ToolRegistry[src/agent/tools/index.ts]
+        ToolResult[src/agent/tools/result.ts]
+    end
+
+    subgraph Services
+        MenuSvc[menu.service]
+        AvailabilitySvc[availability.service]
+        RecommendationSvc[recommendation.service]
+        CartSvc[cart.service]
+        DraftSvc[order-draft.service]
+        ConfirmationSvc[confirmation.service]
+        OrderSvc[order.service]
+    end
+
+    subgraph Core
+        Domain[src/domain]
+        SessionStore[src/session/session-store.ts]
+        SessionContext[src/session/session-context.ts]
+        MenuData[src/data/menu.ts]
+    end
+
+    Index --> Config
+    Index --> REPL
+    Index --> AgentRunner
+    Index --> Logger
+    REPL --> Render
+    REPL --> ApprovalUI
+    AgentRunner --> AgentDef
+    AgentDef --> Instructions
+    AgentDef --> ToolRegistry
+    ToolRegistry --> ToolResult
+    ToolRegistry --> MenuSvc
+    ToolRegistry --> AvailabilitySvc
+    ToolRegistry --> RecommendationSvc
+    ToolRegistry --> CartSvc
+    ToolRegistry --> DraftSvc
+    ToolRegistry --> OrderSvc
+    ApprovalUI --> ConfirmationSvc
+    Render --> CartSvc
+    Render --> DraftSvc
+    Render --> OrderSvc
+    MenuSvc --> MenuData
+    AvailabilitySvc --> MenuData
+    RecommendationSvc --> MenuData
+    RecommendationSvc --> AvailabilitySvc
+    CartSvc --> SessionStore
+    CartSvc --> MenuData
+    CartSvc --> AvailabilitySvc
+    DraftSvc --> SessionStore
+    DraftSvc --> CartSvc
+    DraftSvc --> AvailabilitySvc
+    ConfirmationSvc --> SessionStore
+    OrderSvc --> SessionStore
+    OrderSvc --> DraftSvc
+    OrderSvc --> ConfirmationSvc
+    OrderSvc --> AvailabilitySvc
+    Services --> Domain
+    SessionStore --> Domain
+    SessionContext --> Domain
+```
+
+> The diagram is a responsibility map, not a strict import graph. The import
+> rules in section 4 are authoritative.
+
+---
+
+## 4. Module responsibilities and boundaries
+
+| Module | Responsibility | Must not do |
+| --- | --- | --- |
+| `src/index.ts` | Load config, construct services, create the session, wire the agent and CLI, start the REPL | Contain business rules or prompt logic |
+| `src/config/env.ts` | Load `.env`, validate variables with Zod, return typed config | Log secrets or read business state |
+| `src/domain/types.ts` | Shared types: menu, cart, draft, order, confirmation, context, tool result | Import SDK, CLI, or Node I/O |
+| `src/domain/money.ts` | Integer-cent arithmetic and currency formatting | Use floating point for money |
+| `src/domain/errors.ts` | Error taxonomy and domain error class/factory | Depend on SDK or HTTP concepts |
+| `src/data/menu.ts` | Mock menu for the single restaurant | Mutate at runtime |
+| `src/services/menu.service.ts` | List, filter, and retrieve menu items | Call the model or format chat prose |
+| `src/services/availability.service.ts` | Check stock for an item and quantity | Reserve or decrement inventory in MVP |
+| `src/services/recommendation.service.ts` | Deterministic filtering, scoring, and match reasons | Generate prose or call the model |
+| `src/services/cart.service.ts` | Add, update, remove, view cart; enforce limits; invalidate drafts | Calculate order authorization |
+| `src/services/order-draft.service.ts` | Snapshot the cart, validate availability, manage draft versions and staleness | Create orders |
+| `src/services/confirmation.service.ts` | Issue, validate, consume, and expire grants | Show UI or trust model arguments |
+| `src/services/order.service.ts` | Place an order atomically, enforce grants, idempotency, clear cart | Prompt the customer |
+| `src/session/session-store.ts` | Map session IDs to business state; create/get sessions | Know about the SDK conversation |
+| `src/session/session-context.ts` | Define the app context passed to the agent run | Store secrets |
+| `src/agent/instructions.ts` | Build the system instruction text | Contain dynamic business facts |
+| `src/agent/waiter-agent.ts` | Construct the single `Agent` with tools and model config | Contain business rules |
+| `src/agent/runner.ts` | Run turns, handle interruptions, catch SDK errors, enforce max turns and tool concurrency | Decide order validity |
+| `src/agent/tools/*` | Validate tool input, call one service, map result to the envelope | Calculate totals or mutate state directly |
+| `src/cli/repl.ts` | Read input, handle `/help` and `/exit`, print agent output | Trust agent prose for prices |
+| `src/cli/render.ts` | Render authoritative cart, draft, and order panels from services | Ask the model for numbers |
+| `src/cli/approval.ts` | Show the final confirmation prompt, parse yes/no, create a grant, approve/reject the SDK interruption | Auto-approve or infer consent |
+| `src/logging/logger.ts` | Structured logs, levels, correlation IDs, redaction | Log secrets or full prompts by default |
+
+### 4.1 Dependency rules
+
+```text
+cli -> agent -> services -> domain
+cli -> services
+services -> domain, data, session
+agent -> domain, services, session, @openai/agents, zod
+domain -> (no imports from app layers)
+data -> domain
+config -> zod, dotenv
+index.ts -> all layers
+```
+
+- `services/` must not import `@openai/agents`.
+- `domain/` must not import Node `fs`, `process`, or the SDK.
+- `agent/tools/` must not import `src/cli`.
+- Only the composition root constructs concrete services.
+- Tests may import any layer, but should prefer the narrowest layer.
+
+### 4.2 Why this shape
+
+- It keeps the OpenAI Agents SDK at the edge, so business logic can be tested
+  without a model or API key.
+- It makes the confirmation gate a service concern, not a prompt concern.
+- It allows the CLI to render authoritative state independently of model prose.
+- It leaves room for a future database or web adapter without rewriting the
+  domain.
+
+---
+
+## 5. Domain model
+
+The following types are illustrative contracts. Implementation will refine names
+and placement, but the semantics are required.
+
+```ts
+type Currency = 'USD';
+
+type MenuCategory = 'starters' | 'mains' | 'desserts' | 'drinks';
+
+type DietaryTag =
+  | 'vegetarian'
+  | 'vegan'
+  | 'gluten_free'
+  | 'dairy_free'
+  | 'nut_free'
+  | 'halal';
+
+type Allergen =
+  | 'gluten'
+  | 'milk'
+  | 'egg'
+  | 'peanut'
+  | 'tree_nut'
+  | 'soy'
+  | 'fish'
+  | 'shellfish'
+  | 'sesame';
+
+type PreferenceTag = 'spicy' | 'sweet' | 'light' | 'rich' | 'high_protein';
+
+interface MenuItem {
+  id: string;
+  name: string;
+  description: string;
+  category: MenuCategory;
+  priceCents: number;
+  currency: Currency;
+  dietaryTags: DietaryTag[];
+  allergens: Allergen[];
+  preferenceTags: PreferenceTag[];
+  stockQuantity: number; // 0 means unavailable
+}
+
+interface CartLine {
+  menuItemId: string;
+  quantity: number;
+}
+
+interface CartViewLine {
+  menuItemId: string;
+  name: string;
+  quantity: number;
+  unitPriceCents: number;
+  lineTotalCents: number;
+  available: boolean;
+}
+
+interface CartView {
+  lines: CartViewLine[];
+  itemCount: number;
+  subtotalCents: number;
+  totalCents: number;
+  currency: Currency;
+}
+
+interface OrderDraftLine {
+  menuItemId: string;
+  name: string;
+  unitPriceCents: number;
+  quantity: number;
+  lineTotalCents: number;
+}
+
+type DraftStatus = 'open' | 'placed' | 'stale';
+
+interface OrderDraft {
+  draftId: string;
+  sessionId: string;
+  version: number;
+  status: DraftStatus;
+  lines: OrderDraftLine[];
+  itemCount: number;
+  subtotalCents: number;
+  totalCents: number;
+  currency: Currency;
+  cartFingerprint: string;
+  createdAt: string;
+}
+
+interface ConfirmationGrant {
+  confirmationId: string;
+  sessionId: string;
+  draftId: string;
+  draftVersion: number;
+  createdAt: string;
+  expiresAt: string;
+  consumedAt?: string;
+}
+
+type OrderStatus = 'placed';
+
+interface Order {
+  orderId: string;
+  sessionId: string;
+  draftId: string;
+  draftVersion: number;
+  status: OrderStatus;
+  lines: OrderDraftLine[];
+  itemCount: number;
+  totalCents: number;
+  currency: Currency;
+  placedAt: string;
+  idempotencyKey: string;
+}
+
+interface SessionState {
+  sessionId: string;
+  cart: CartLine[];
+  drafts: Map<string, OrderDraft>;
+  openDraftId?: string;
+  confirmations: Map<string, ConfirmationGrant>;
+  orders: Map<string, Order>;
+  nextDraftVersion: number;
+}
+```
+
+### 5.1 Money rules
+
+- All amounts are integer cents.
+- Formatting happens in `src/domain/money.ts` and the CLI renderer.
+- No tax, tip, or service charge in the MVP. `subtotalCents === totalCents`.
+- A line total is `unitPriceCents * quantity`.
+- A draft snapshots the price at draft time. Later menu price changes do not
+  alter an existing draft; the draft must be recreated if the customer wants the
+  new price.
+
+### 5.2 Cart fingerprint
+
+The fingerprint is a deterministic string derived from the cart's sorted
+`menuItemId:quantity` pairs. It lets the order service detect that the cart
+changed after the draft was created.
+
+```text
+cartFingerprint = SHA-256("itemA:2|itemB:1") // or a deterministic string join
+```
+
+A simple deterministic join is sufficient for the MVP; hashing is optional. The
+important property is equality comparison, not cryptographic strength.
+
+---
+
+## 6. Agent execution lifecycle
+
+### 6.1 Startup
+
+1. Load and validate environment variables.
+2. Create the logger.
+3. Create the menu data source.
+4. Create the session store and one business session.
+5. Create services with the store, menu data, and an injectable clock.
+6. Create the tool registry bound to the services.
+7. Create the single `Agent` with instructions, tools, and optional model.
+8. Create the SDK `Runner` with tracing configuration.
+9. Create a `MemorySession` for conversation history.
+10. Start the terminal REPL.
+
+### 6.2 One user turn
+
+```mermaid
+sequenceDiagram
+    participant U as Customer
+    participant CLI
+    participant R as AgentRunner
+    participant SDK as SDK Runner
+    participant M as OpenAI Model
+    participant T as Tool
+    participant S as Service
+
+    U->>CLI: natural-language input
+    CLI->>R: runTurn(input)
+    R->>SDK: run(agent, input, { context, session, maxTurns })
+    SDK->>M: prompt + tool definitions
+    M-->>SDK: tool call(s)
+    SDK->>T: execute(validated args, runContext)
+    T->>S: business operation
+    S-->>T: result or domain error
+    T-->>SDK: tool result envelope
+    SDK->>M: tool result(s)
+    M-->>SDK: final text or another tool call
+    SDK-->>R: RunResult
+    R-->>CLI: finalOutput or interruption
+    CLI-->>U: response + authoritative panels
+```
+
+The SDK loop is bounded by `maxTurns` (MVP: 12). The runner sets
+`toolExecution.maxFunctionToolConcurrency: 1` so cart and order mutations cannot
+race within a turn. This is a deliberate determinism choice, not a performance
+optimization.
+
+### 6.3 Tool execution
+
+For each tool call:
+
+1. The SDK validates the model's JSON arguments against the tool's Zod schema.
+2. The tool's `execute` receives parsed input and the `RunContext`.
+3. The tool reads `runContext.context.sessionId`; it never reads a session ID
+   from input.
+4. The tool calls exactly one service method.
+5. The tool maps success or a domain error into the standard envelope.
+6. The SDK sends the envelope back to the model.
+
+Unexpected exceptions are caught at the tool boundary, logged with a correlation
+ID, and returned as `INTERNAL_ERROR` without a stack trace.
+
+### 6.4 Interruptions and approval
+
+`place_order` is the only tool with `needsApproval: true`. When the model calls
+it, the SDK pauses before execution and returns `result.interruptions`.
+
+The runner:
+
+1. Verifies that every interruption is for `place_order`.
+2. Parses the proposed `draftId` with Zod.
+3. Loads the draft from the backend for the current session.
+4. Rejects immediately if the draft is missing, stale, or belongs to another
+   session.
+5. Shows the authoritative draft summary and asks for confirmation.
+6. On `yes`/`y`, calls `confirmationService.grant(...)` and approves the
+   interruption.
+7. On anything else, rejects the interruption with a safe message.
+8. Resumes with `runner.run(agent, result.state, { context, session })`.
+9. Repeats if another interruption appears.
+
+The SDK approval is necessary but not sufficient. `orderService.placeOrder`
+independently requires the backend grant.
+
+### 6.5 Conversation memory
+
+The SDK `MemorySession` stores conversation items. Business state is stored in
+`SessionStore`. They are intentionally separate:
+
+- Conversation memory answers "what was said?"
+- Business state answers "what is in the cart, which draft is open, what was
+  ordered?"
+
+Neither is persisted to disk in the MVP. Restarting the process clears both.
+
+### 6.6 Error handling in the runner
+
+The runner catches documented SDK errors and maps them to safe user messages:
+
+| Error | Handling |
+| --- | --- |
+| `MaxTurnsExceededError` | Apologize, suggest a shorter request, do not claim success |
+| `ModelBehaviorError` | Apologize, ask the customer to rephrase |
+| `ModelRefusalError` | Explain that the request cannot be completed |
+| `ModelTimeoutError` | Explain the timeout, suggest retry |
+| `ToolTimeoutError` | Explain which operation timed out, suggest retry |
+| `ToolCallError` | Log details, return a safe tool failure message |
+| `UserError` | Log configuration/usage detail, show a safe message |
+| Unknown error | Log with correlation ID, show `INTERNAL_ERROR` |
+
+The CLI stays alive after a failed turn.
+
+---
+
+## 7. Tool interaction contract
+
+All tools share one envelope:
+
+```ts
+type ToolErrorCode =
+  | 'VALIDATION_ERROR'
+  | 'MENU_ITEM_NOT_FOUND'
+  | 'ITEM_UNAVAILABLE'
+  | 'INSUFFICIENT_STOCK'
+  | 'INVALID_QUANTITY'
+  | 'CART_EMPTY'
+  | 'CART_ITEM_NOT_FOUND'
+  | 'CART_LIMIT_EXCEEDED'
+  | 'DRAFT_NOT_FOUND'
+  | 'DRAFT_STALE'
+  | 'CONFIRMATION_REQUIRED'
+  | 'CONFIRMATION_EXPIRED'
+  | 'CONFIRMATION_ALREADY_USED'
+  | 'ORDER_ALREADY_PLACED'
+  | 'SESSION_NOT_FOUND'
+  | 'UNAUTHORIZED_SESSION_ACCESS'
+  | 'INTERNAL_ERROR';
+
+type ToolResult<T> =
+  | { ok: true; data: T }
+  | {
+      ok: false;
+      error: {
+        code: ToolErrorCode;
+        message: string;
+        retryable: boolean;
+      };
+    };
+```
+
+### 7.1 Contract rules
+
+- Tool names are stable and snake_case.
+- Tool descriptions state *what* the tool does and *when* to use it.
+- Inputs use strict Zod object schemas with bounded strings, numbers, and arrays.
+- Outputs are compact JSON-serializable objects. Do not return raw SDK items.
+- The model must check `ok` before treating an operation as successful.
+- Error messages are customer-safe and actionable.
+- Tools do not expose session IDs, internal state maps, or stack traces.
+- Tools do not return prices or totals that the service did not compute.
+- `place_order` is the only tool that requires approval.
+
+The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
+
+---
+
+## 8. State management
+
+### 8.1 State categories
+
+| State | Owner | Lifetime | Persistence |
+| --- | --- | --- | --- |
+| Conversation history | SDK `MemorySession` | Process | None |
+| Business session | `SessionStore` | Process | None |
+| Cart | `SessionState.cart` | Session | None |
+| Drafts | `SessionState.drafts` | Session | None |
+| Confirmation grants | `SessionState.confirmations` | Session + TTL | None |
+| Orders | `SessionState.orders` | Session | None |
+| Logs | Logger | Process/stream | stderr only |
+| Traces | SDK tracing | Process | Opt-in, external |
+
+### 8.2 Session isolation
+
+- The composition root creates one session and passes its ID in the run context.
+  Session IDs use `sess_` + `crypto.randomUUID()`.
+- Every service method takes a `sessionId` argument, supplied by the tool from
+  the run context.
+- The session store throws `SESSION_NOT_FOUND` for unknown IDs.
+- Draft and order lookups are scoped to the session. A draft ID from another
+  session must behave as `DRAFT_NOT_FOUND`, not leak its existence.
+- Tests must create at least two sessions and verify isolation.
+
+### 8.3 Cart state
+
+- The cart stores only `menuItemId` and `quantity`.
+- Prices are resolved from the menu service when building a `CartView`.
+- The cart is validated on every mutation:
+  - item exists,
+  - item is available,
+  - quantity is an integer in `[1, 20]`,
+  - line count does not exceed 20,
+  - total item count does not exceed 50.
+- Adding an existing item merges quantities and revalidates the resulting total.
+- Any mutation marks the open draft stale.
+- A successful order clears the cart.
+
+### 8.4 Draft state
+
+- A draft is created from the current cart and is immutable.
+- It snapshots line names, unit prices, quantities, line totals, item count,
+  subtotal, total, currency, and the cart fingerprint.
+- It records a monotonically increasing version per session.
+- Creating a new draft marks the previous open draft stale.
+- A cart mutation marks the open draft stale.
+- Only an `open` draft can be placed.
+
+### 8.5 Confirmation and order state
+
+- A grant is created only by the CLI approval handler after an accepted
+  affirmative.
+- A grant is valid only for its exact `(sessionId, draftId, draftVersion)`.
+- A grant expires after 10 minutes.
+- `orderService.placeOrder` performs a synchronous check-and-commit:
+  1. Load the session.
+  2. Find the draft by ID, regardless of status.
+  3. If an order already exists for the idempotency key
+     (`draftId + ':' + version`), return it with `alreadyPlaced: true`. This must
+     happen before the `open` check so a replay of a placed draft is
+     idempotent rather than an error.
+  4. Require `status === 'open'`. A `placed` draft with no order is an internal
+     inconsistency; a `stale` draft returns `DRAFT_STALE`.
+  5. Require the cart fingerprint to match.
+  6. Re-check availability for every line.
+  7. Find an unconsumed, unexpired grant for the exact draft version.
+  8. Mark the grant consumed.
+  9. Mark the draft placed.
+  10. Create the order.
+  11. Clear the cart.
+- No `await` occurs between steps 7 and 10 in the MVP, so the operation is
+  atomic in Node's event loop. A future async store must use a transaction or
+  lock.
+- The grant requirement applies to creating a new order. An idempotent replay
+  for an order that already exists returns that order without requiring a fresh
+  grant. This is safe because the replay cannot create a second order.
+
+### 8.6 State transitions
+
+```mermaid
+stateDiagram-v2
+    [*] --> EmptyCart
+    EmptyCart --> Cart: add item
+    Cart --> Cart: add/update/remove
+    Cart --> DraftOpen: create draft
+    DraftOpen --> DraftStale: cart change
+    DraftOpen --> DraftStale: newer draft
+    DraftOpen --> Placed: place with valid grant
+    DraftStale --> DraftOpen: create new draft
+    Placed --> EmptyCart: cart cleared
+    EmptyCart --> [*]
+```
+
+The draft object itself is terminal once `placed` or `stale`; a new draft is a
+new object.
+
+---
+
+## 9. Order confirmation flow
+
+This is the most important flow in the product. It has two independent gates:
+
+1. **SDK approval gate** — `place_order` has `needsApproval: true`, so the model
+   cannot execute it without an application decision.
+2. **Backend confirmation gate** — `orderService.placeOrder` requires a valid,
+   unconsumed grant created by the CLI after the customer typed `yes`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Customer
+    participant CLI
+    participant R as AgentRunner
+    participant A as Agent
+    participant T as place_order Tool
+    participant C as ConfirmationService
+    participant O as OrderService
+    participant S as SessionStore
+
+    U->>CLI: "I'm ready to order"
+    CLI->>R: runTurn(input)
+    R->>A: run
+    A->>T: create_order_draft()
+    T->>O: createDraft(sessionId)
+    O->>S: load session + cart
+    O->>O: validate availability, snapshot, totals
+    O-->>T: draft
+    T-->>A: { ok: true, draft }
+    A-->>CLI: "Here is your draft... shall I place it?"
+    CLI-->>U: agent text + authoritative draft panel
+    U->>CLI: "yes"
+    CLI->>R: runTurn("yes")
+    R->>A: run
+    A->>T: place_order(draftId)
+    Note over T: SDK pauses because needsApproval = true
+    R-->>CLI: interruption with proposed draftId
+    CLI->>O: load draft for current session
+    O-->>CLI: authoritative draft
+    CLI-->>U: final prompt with backend totals
+    U->>CLI: "yes"
+    CLI->>C: grant(sessionId, draftId, draftVersion)
+    C-->>CLI: confirmationId
+    CLI->>R: approve interruption + resume
+    R->>T: execute(draftId)
+    T->>O: placeOrder(sessionId, draftId)
+    O->>C: consume grant
+    C-->>O: valid grant
+    O->>O: revalidate fingerprint + availability
+    O->>S: mark draft placed, create order, clear cart
+    O-->>T: order
+    T-->>A: { ok: true, order }
+    A-->>CLI: confirmation text
+    CLI-->>U: order ID + authoritative total
+```
+
+### 9.1 Decline path
+
+If the customer types anything other than `yes`/`y` at the final prompt:
+
+1. The CLI does not create a grant.
+2. The CLI calls `state.reject(interruption, { message: ... })`.
+3. The run resumes with a model-visible rejection message.
+4. The agent tells the customer the order was not placed.
+5. No order exists.
+
+### 9.2 Failure between grant and execution
+
+If the process crashes after the grant is created but before the order is
+created, the grant remains unconsumed until it expires. The customer can retry
+confirmation. This is acceptable for the MVP because state is in memory and a
+crash loses everything anyway.
+
+If the tool executes but the process crashes before the result is shown, the
+order exists in memory only until the process exits. On restart, all state is
+lost. The MVP does not claim durability.
+
+### 9.3 Why not rely on instructions alone?
+
+Instructions can be ignored, overridden by prompt injection, or misunderstood.
+The SDK approval and backend grant are code paths. A model that is fully
+compromised still cannot create an order without the application's approval and
+a valid grant.
+
+---
+
+## 10. Error handling architecture
+
+### 10.1 Error layers
+
+| Layer | Responsibility |
+| --- | --- |
+| Zod / SDK | Reject malformed tool arguments before execution |
+| Domain | Define typed errors and invariants |
+| Service | Validate state transitions and throw domain errors |
+| Tool | Catch domain errors, map to envelope, log unexpected errors |
+| Runner | Catch SDK/model errors, keep the CLI alive |
+| CLI | Show safe messages and authoritative state |
+
+### 10.2 Domain error shape
+
+```ts
+class DomainError extends Error {
+  readonly code: ToolErrorCode;
+  readonly retryable: boolean;
+  readonly safeMessage: string;
+}
+```
+
+The `message` may contain developer detail for logs; `safeMessage` is what the
+tool envelope exposes. Do not put secrets or stack traces in either.
+
+### 10.3 Error mapping rules
+
+- Known domain error -> `{ ok: false, error: { code, message: safeMessage, retryable } }`.
+- Zod validation failure -> `VALIDATION_ERROR`, `retryable: false`.
+- Unknown exception -> log with correlation ID; return `INTERNAL_ERROR`,
+  `retryable: true`.
+- Model/tool timeout -> safe timeout message; `retryable: true`.
+- Never expose raw provider errors or stack traces.
+
+### 10.4 Recovery guidance
+
+The agent should:
+
+- restate the problem in plain language,
+- suggest a concrete next step (remove an item, choose another, create a new
+  draft, retry),
+- avoid repeating the same failing call without a change,
+- never claim success after a failure.
+
+---
+
+## 11. Logging and observability
+
+### 11.1 Logging
+
+A small custom logger is sufficient. Do not add a logging framework in the MVP.
+
+- Output: stderr, one structured record per line (JSON or key=value).
+- Levels: `debug`, `info`, `warn`, `error`.
+- Default level: `info`.
+- Chat output: stdout only.
+- Correlation: a `turnId` per user input and a `sessionId` per session.
+- Events: `turn.start`, `turn.end`, `tool.start`, `tool.end`,
+  `approval.requested`, `approval.granted`, `approval.rejected`, `order.placed`,
+  `error`.
+- Fields: timestamp, level, event, turnId, sessionId, toolName, durationMs, ok,
+  errorCode.
+- Redaction: keys matching `api_key`, `apikey`, `authorization`, `token`,
+  `secret`, `password` are replaced with `[REDACTED]`.
+- Do not log full customer messages or full prompts at `info`.
+- `debug` may log truncated tool inputs/outputs only when explicitly enabled;
+  document the privacy trade-off.
+
+### 11.2 Tracing
+
+- SDK tracing is disabled by default (`TRACING_ENABLED=false`).
+- When enabled, use a workflow name such as `tablemate` and avoid exporting
+  sensitive tool inputs/outputs.
+- Tests always disable tracing.
+- Tracing is a development aid, not a source of business truth.
+
+### 11.3 Token usage
+
+`result.state.usage` can be logged at `debug` for cost awareness. It is not a
+business metric and must not affect order logic.
+
+---
+
+## 12. Security boundaries
+
+```mermaid
+flowchart LR
+    UserText[Untrusted user text] --> Model
+    Model -->|tool call arguments| Validation[Zod validation]
+    Validation -->|validated args| Tool
+    Tool -->|sessionId from RunContext| Service
+    Service -->|authoritative data| Tool
+    Tool -->|safe envelope| Model
+    Model -->|prose| CLI
+    CLI -->|authoritative panels| User
+    Approval[CLI approval] -->|grant| Confirmation
+    Confirmation -->|single-use grant| OrderService
+```
+
+Boundaries:
+
+1. **User text -> model**: untrusted; may contain injection attempts.
+2. **Model -> tool arguments**: untrusted; validated by Zod and bounded.
+3. **Tool -> service**: trusted call, but service revalidates all business rules.
+4. **Service -> state**: authoritative; only services mutate state.
+5. **Model -> customer prose**: untrusted for numbers; CLI renders authoritative
+   panels.
+6. **CLI -> confirmation service**: trusted application path; the only grant
+   issuer.
+7. **Confirmation -> order service**: grant is single-use and bound to the exact
+   draft.
+
+### 12.1 Threat model summary
+
+| Threat | Control |
+| --- | --- |
+| Prompt injection | Backend authority, no dangerous tools, session from context |
+| Price tampering | No price fields in tool inputs; backend prices |
+| Inventory lie | Backend availability checks |
+| Unauthorized order | SDK approval + backend grant |
+| Duplicate order | Draft status + idempotency key + single-use grant |
+| Stale confirmation | Draft version + cart fingerprint + staleness |
+| Cross-session access | Session-scoped store; `DRAFT_NOT_FOUND` on mismatch |
+| Secret leakage | Env-only key, redaction, safe errors |
+| Model hallucination | Tool-first instructions, authoritative panels, tests |
+| Runaway cost | `maxTurns`, input length limit, tool timeouts |
+
+---
+
+## 13. Concurrency and atomicity
+
+- Node.js runs JavaScript on one thread. Synchronous service methods cannot
+  interleave.
+- All in-memory mutations are synchronous and complete before returning.
+- `orderService.placeOrder` performs its check-and-commit without `await`.
+- The runner sets `toolExecution.maxFunctionToolConcurrency: 1` so multiple tool
+  calls in one model turn do not race on cart state.
+- If a future store is asynchronous, add a transaction or per-session mutex and
+  update this document and the tests.
+- Do not rely on timing or `setTimeout` for correctness.
+
+---
+
+## 14. Configuration
+
+Configuration is loaded once at startup and validated with Zod.
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `OPENAI_API_KEY` | Yes | none | SDK authentication |
+| `OPENAI_MODEL` | No | SDK default | Optional model override |
+| `LOG_LEVEL` | No | `info` | Log verbosity |
+| `TRACING_ENABLED` | No | `false` | Opt-in SDK tracing |
+
+Rules:
+
+- Do not read `process.env` directly outside `src/config/env.ts`.
+- Do not print the API key, even when validation fails.
+- Do not hardcode a model name in source.
+- Tests construct services directly and do not require environment variables.
+
+---
+
+## 15. Extensibility
+
+The MVP intentionally avoids infrastructure. Future extensions should fit the
+existing boundaries:
+
+| Future extension | Where it fits | Required change |
+| --- | --- | --- |
+| Persistent store | `SessionStore` interface + adapter | Async transaction/lock for order placement |
+| Multiple restaurants | Restaurant ID in context and menu service | Tenant-scoped data and session |
+| Real inventory | Availability service + reservation service | Reservation semantics and expiry |
+| Payment | New service behind a new approved tool | New security review |
+| Web/mobile client | New interface layer over the same runner/services | Do not move business rules into the client |
+| Streaming | Runner streaming API + CLI renderer | Preserve authoritative panels |
+| Multi-agent | Agent orchestration layer | Do not let specialists bypass services |
+| MCP integration | Tool adapter layer | Treat external data as untrusted |
+| Evals | Test/eval harness with a live model | Keep CI deterministic; live evals opt-in |
+
+Do not implement these without a new decision record and human approval.
+
+---
+
+## 16. Directory structure (planned)
+
+```text
+TableMate-agent/
+  AGENTS.md
+  README.md
+  package.json
+  tsconfig.json
+  tsconfig.build.json          # added in Phase 0
+  vitest.config.ts             # added in Phase 0
+  .env.example                 # filled in Phase 0
+  docs/
+    PRD.md
+    ARCHITECTURE.md
+    AGENT_DESIGN.md
+    IMPLEMENTATION_PLAN.md
+    TECHNICAL_DECISIONS.md
+    TESTING_STRATEGY.md
+  src/
+    index.ts
+    config/env.ts
+    domain/{types,money,errors}.ts
+    data/menu.ts
+    services/*.service.ts
+    session/{session-store,session-context}.ts
+    agent/{waiter-agent,instructions,runner}.ts
+    agent/tools/*.ts
+    cli/{repl,render,approval}.ts
+    logging/logger.ts
+  tests/
+    unit/
+    integration/
+    agent/
+    security/
+    cli/
+```
+
+The `src/` tree does not exist yet. It is the approved target layout for
+implementation, not a claim about the current repository.
+
+---
+
+## 17. Verification notes
+
+The following SDK capabilities were verified in the installed
+`@openai/agents@0.22.0` type definitions or official documentation:
+
+- `Agent` configuration with `name`, `instructions`, `tools`, and optional
+  `model`.
+- `tool()` with Zod `parameters`, `execute(input, runContext)`, `needsApproval`,
+  `timeoutMs`, and `errorFunction`.
+- `run(agent, input, options)` and `Runner` with `context`, `session`,
+  `maxTurns`, and `toolExecution.maxFunctionToolConcurrency`.
+- `MemorySession` for in-process conversation history.
+- `result.interruptions`, `result.state.approve(...)`,
+  `result.state.reject(...)`, and resuming with `run(agent, result.state, ...)`.
+- `ScriptedModel`, `assistantMessage`, and `functionCall` from
+  `@openai/agents/testing`. `functionCall` requires a `callId` option.
+- `Runner({ tracingDisabled: true })` for tests. `RunConfig` also exposes
+  `traceIncludeSensitiveData`, which keeps spans but omits sensitive payloads.
+- `new RunContext(context)` for tests that invoke tool callbacks directly.
+
+Items that still require implementation-time verification:
+
+- Whether `ScriptedModel` can express the exact approval/resume flow end to end.
+  If not, use a small fake `Model` and document why.
+- The exact default model name and model availability. Do not hardcode it.
+- The installed Vitest version and its compatibility with the current toolchain.
+  Verify in Phase 0 before writing application code.

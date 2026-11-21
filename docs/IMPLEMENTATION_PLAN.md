@@ -1,0 +1,913 @@
+# TableMate — Implementation Plan
+
+**Status:** Proposed, awaiting human approval. No task in this plan may be
+started before approval.
+**Version:** 1.0
+**Date:** 2026-11-21
+**Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
+`docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
+`docs/TESTING_STRATEGY.md`
+
+---
+
+## 1. How to use this plan
+
+- Tasks are small, ordered, and independently reviewable.
+- Every task has explicit acceptance criteria and named tests.
+- A task is complete only when `npm run typecheck` and `npm test` pass.
+- Do not merge tasks. Do not start a task whose dependencies are incomplete.
+- Requirement IDs (`FR-*`, `SEC-*`, `BLR-*`) refer to `docs/PRD.md`.
+- If a task reveals a design conflict, stop and ask the human owner.
+
+Estimated effort is expressed in relative size, not hours:
+
+| Size | Meaning |
+| --- | --- |
+| S | One small file or a focused change |
+| M | A service or module with tests |
+| L | A cross-cutting module with several tests |
+
+The whole plan is 34 tasks across 8 phases. Phases 0-4 build the
+deterministic core. Phases 5–7 add the agent and terminal.
+
+---
+
+## 2. Phase overview
+
+| Phase | Goal | Exit criterion |
+| --- | --- | --- |
+| 0 | Tooling and configuration | Typecheck, tests, and build run; env is validated |
+| 1 | Domain and menu data | Menu can be listed and fetched with authoritative prices |
+| 2 | Availability, recommendations, sessions | Deterministic filtering and session isolation work |
+| 3 | Cart | Cart mutations, limits, and draft invalidation work |
+| 4 | Draft, confirmation, order | Full order workflow enforced and tested without a model |
+| 5 | Tools | Every tool validates input and returns the standard envelope |
+| 6 | Agent and runner | Agent talks, calls tools, and handles approval interruptions |
+| 7 | CLI and composition root | A customer can complete the flow in a terminal |
+
+Dependency chain:
+
+```text
+Phase 0 -> Phase 1 -> Phase 2 -> Phase 3 -> Phase 4 -> Phase 5 -> Phase 6 -> Phase 7
+```
+
+Phase 2 session work can begin once Phase 1 types exist. Phase 5 tool tests can
+be written against services before the agent exists. Do not begin Phase 6 before
+Phase 5 is complete.
+
+---
+
+## 3. Phase 0 — Tooling and configuration
+
+**Goal:** Make the repository buildable and testable before any business code is
+written.
+
+### T0.1 — Package scripts, ESM, and Vitest
+
+- **Size:** S
+- **Files:** `package.json`, `package-lock.json`
+- **Depends on:** none
+- **Changes:**
+  - Set `"type": "module"`.
+  - Add scripts: `dev`, `build`, `start`, `typecheck`, `test`, `test:watch`,
+    `check`.
+  - Add `vitest` as a dev dependency. This is the only new dependency in the
+    phase and is required by the project brief.
+  - Keep `@openai/agents`, `zod`, `dotenv`, `tsx`, `typescript`,
+    `@types/node`.
+- **Acceptance:**
+  - `npm run typecheck` runs and fails only on missing source files, not on
+    configuration.
+  - `npm test` invokes Vitest.
+  - `npm ls vitest` shows an installed version.
+- **Tests:** none yet; verified by running the scripts.
+- **Notes:** Record the installed Vitest version in
+  `docs/TECHNICAL_DECISIONS.md` if it differs from the planned major.
+
+### T0.2 — TypeScript build and typecheck configuration
+
+- **Size:** S
+- **Files:** `tsconfig.json`, `tsconfig.build.json`
+- **Depends on:** T0.1
+- **Changes:**
+  - `module: "nodenext"`, `moduleResolution: "nodenext"`, `target: "ES2023"`.
+  - `strict: true`, `noUncheckedIndexedAccess: true`,
+    `exactOptionalPropertyTypes: true`, `verbatimModuleSyntax: true`,
+    `noImplicitOverride: true`, `noFallthroughCasesInSwitch: true`.
+  - `rootDir: "src"`, `outDir: "dist"` in the build config only.
+  - Include `src` in the build config and `src`, `tests`, `vitest.config.ts` in
+    the typecheck config.
+  - Set `types: ["node"]`.
+- **Acceptance:**
+  - `npm run typecheck` passes on an empty `src/index.ts` placeholder.
+  - `npm run build` emits `dist/index.js`.
+  - Strict flags are not weakened to make code pass.
+- **Tests:** none; verified by commands.
+
+### T0.3 — Vitest configuration and test setup
+
+- **Size:** S
+- **Files:** `vitest.config.ts`, `tests/setup.ts`
+- **Depends on:** T0.1, T0.2
+- **Changes:**
+  - Configure the `node` environment, include `tests/**/*.test.ts`, and set a
+    reasonable timeout.
+  - In setup, disable SDK tracing
+    (`OPENAI_AGENTS_DISABLE_TRACING=1` and/or `setTracingDisabled(true)`).
+  - Do not load `.env` in tests.
+- **Acceptance:**
+  - `npm test` runs zero tests successfully.
+  - A temporary smoke test that asserts `1 + 1 === 2` passes and is then
+    removed.
+  - No test requires `OPENAI_API_KEY`.
+- **Tests:** configuration only.
+
+### T0.4 — Environment configuration
+
+- **Size:** S
+- **Files:** `src/config/env.ts`, `.env.example`
+- **Depends on:** T0.2
+- **Changes:**
+  - Load `.env` with `dotenv` only in the app entry path, not in tests.
+  - Validate with Zod:
+    - `OPENAI_API_KEY` required, non-empty, never logged.
+    - `OPENAI_MODEL` optional string.
+    - `LOG_LEVEL` enum `debug | info | warn | error`, default `info`.
+    - `TRACING_ENABLED` boolean from `"true"`/`"false"`, default `false`.
+  - Export a typed `AppConfig`.
+  - Fail fast with a safe message that does not include the key.
+- **Acceptance:**
+  - Missing key produces a clear error naming the variable only.
+  - Invalid `LOG_LEVEL` is rejected.
+  - `.env.example` documents every variable with placeholders.
+- **Tests:** `tests/unit/config/env.test.ts`
+  - valid config parses,
+  - missing key rejected,
+  - invalid level rejected,
+  - error text does not contain the key value.
+
+### T0.5 — Structured logger
+
+- **Size:** M
+- **Files:** `src/logging/logger.ts`
+- **Depends on:** T0.2
+- **Changes:**
+  - Levels and a `log(level, event, fields)` API.
+  - Write one line per record to stderr.
+  - Redact keys matching `api_key`, `apikey`, `authorization`, `token`,
+    `secret`, `password`.
+  - Support a child logger with `sessionId` and `turnId`.
+  - Never write to stdout.
+- **Acceptance:**
+  - A log record is valid JSON with timestamp, level, event, and fields.
+  - Secrets are replaced with `[REDACTED]`.
+  - `LOG_LEVEL` filters records.
+- **Tests:** `tests/unit/logging/logger.test.ts`
+  - level filtering,
+  - redaction of nested keys,
+  - stdout is untouched.
+
+**Phase 0 exit:** `npm run typecheck`, `npm test`, and `npm run build` pass with
+only tooling and config in place.
+
+---
+
+## 4. Phase 1 — Domain and menu data
+
+**Goal:** Establish the types, money rules, error taxonomy, and authoritative
+menu.
+
+### T1.1 — Domain types
+
+- **Size:** M
+- **Files:** `src/domain/types.ts`
+- **Depends on:** T0.2
+- **Changes:** Define `Currency`, `MenuCategory`, `DietaryTag`, `Allergen`,
+  `PreferenceTag`, `MenuItem`, `CartLine`, `CartView`, `OrderDraftLine`,
+  `OrderDraft`, `DraftStatus`, `ConfirmationGrant`, `Order`, `SessionState`,
+  and the tool result envelope types from `docs/AGENT_DESIGN.md`.
+- **Acceptance:**
+  - No imports from `@openai/agents`, `src/agent`, `src/cli`, `fs`, or
+    `process`.
+  - Types match the contracts in `docs/ARCHITECTURE.md` and
+    `docs/AGENT_DESIGN.md`.
+- **Tests:** compile-time only; no runtime test needed.
+
+### T1.2 — Money helpers
+
+- **Size:** S
+- **Files:** `src/domain/money.ts`
+- **Depends on:** T1.1
+- **Changes:** `lineTotalCents(unitPriceCents, quantity)`,
+  `sumCents(values)`, `formatUsd(cents)`, and a guard that rejects
+  non-integer or negative cents.
+- **Acceptance:**
+  - All arithmetic uses integers.
+  - `formatUsd(1250)` returns `"$12.50"`.
+  - Non-integer input throws a domain error, not a silent rounding.
+- **Tests:** `tests/unit/domain/money.test.ts`
+  - line totals,
+  - summation,
+  - formatting including `0` and large values,
+  - invalid input rejected.
+
+### T1.3 — Error taxonomy
+
+- **Size:** M
+- **Files:** `src/domain/errors.ts`
+- **Depends on:** T1.1
+- **Changes:** `ToolErrorCode` union, `DomainError` class with `code`,
+  `retryable`, `safeMessage`, and factory helpers for each code.
+- **Acceptance:**
+  - Every code in `docs/AGENT_DESIGN.md` section 4.2 exists.
+  - `DomainError` is the only error type services throw.
+  - `safeMessage` never includes stack traces or paths.
+- **Tests:** `tests/unit/domain/errors.test.ts`
+  - code/retryable mapping,
+  - safe message defaults,
+  - `instanceof DomainError` behavior across the union.
+
+### T1.4 — Mock menu data
+
+- **Size:** M
+- **Files:** `src/data/menu.ts`
+- **Depends on:** T1.1
+- **Changes:** At least 12 items across starters, mains, desserts, and drinks.
+  Include vegetarian, vegan, gluten-free, dairy-free, nut-free, and halal
+  coverage, several allergens, a few out-of-stock items, and realistic USD
+  prices in cents.
+- **Acceptance:**
+  - IDs are stable slugs.
+  - At least one item has `stockQuantity: 0`.
+  - At least one item is high-stock for quantity tests.
+  - Data is immutable (frozen or `readonly`).
+  - No real brand names or personal data.
+- **Tests:** `tests/unit/data/menu.test.ts`
+  - unique IDs,
+  - positive integer prices,
+  - valid enums,
+  - at least one item per category,
+  - at least one unavailable item.
+
+### T1.5 — Menu service
+
+- **Size:** M
+- **Files:** `src/services/menu.service.ts`
+- **Depends on:** T1.1, T1.3, T1.4
+- **Changes:** `listMenu(filters)`, `getMenuItem(id)`, `getMenuItems(ids)`.
+  Filter by category, availability, and a case-insensitive query over name and
+  description. Deterministic ordering.
+- **Acceptance:**
+  - Unknown ID throws `MENU_ITEM_NOT_FOUND`.
+  - Filters compose.
+  - Ordering is category then name.
+  - `limit` is applied after filtering, and a `truncated` flag is reported.
+- **Tests:** `tests/unit/services/menu.service.test.ts`
+  - list all,
+  - category filter,
+  - query filter,
+  - available-only filter,
+  - unknown ID,
+  - limit and truncation.
+
+**Phase 1 exit:** Menu data and prices can be retrieved deterministically with
+no model or SDK involvement.
+
+---
+
+## 5. Phase 2 — Availability, recommendations, and sessions
+
+**Goal:** Deterministic filtering and session-scoped state.
+
+### T2.1 — Availability service
+
+- **Size:** S
+- **Files:** `src/services/availability.service.ts`
+- **Depends on:** T1.5
+- **Changes:** `checkAvailability(itemId, quantity)` returning
+  `available | insufficient_stock | unavailable`, plus
+  `assertAvailable(itemId, quantity)` that throws `ITEM_UNAVAILABLE` or
+  `INSUFFICIENT_STOCK`.
+- **Acceptance:**
+  - `stockQuantity: 0` is `unavailable`.
+  - Quantity above stock is `insufficient_stock`.
+  - Unknown ID throws `MENU_ITEM_NOT_FOUND`.
+  - No stock is reserved or decremented.
+- **Tests:** `tests/unit/services/availability.service.test.ts`
+  - each status,
+  - boundary quantity equal to stock,
+  - unknown item,
+  - no mutation of menu data.
+
+### T2.2 — Recommendation service
+
+- **Size:** L
+- **Files:** `src/services/recommendation.service.ts`
+- **Depends on:** T1.5, T2.1
+- **Changes:** Apply required dietary tags (conjunctive), excluded allergens
+  (conjunctive), preferred tags, max price per item, and category. Exclude
+  unavailable items. Score by preferred-tag matches. Sort by score desc, then
+  price asc, then name. Build deterministic `matchReasons`. Return an
+  `allergenDisclaimer`.
+- **Acceptance:**
+  - Required tags and excluded allergens are enforced.
+  - No matches returns an empty list, not an error.
+  - Ties are broken deterministically.
+  - `matchReasons` are derived from data, not prose generation.
+  - No more than `limit` candidates.
+- **Tests:** `tests/unit/services/recommendation.service.test.ts`
+  - vegetarian filter,
+  - allergen exclusion,
+  - budget filter,
+  - combined filters,
+  - empty result,
+  - deterministic ordering and reasons,
+  - unavailable items excluded.
+
+### T2.3 — Session store and context
+
+- **Size:** M
+- **Files:** `src/session/session-store.ts`, `src/session/session-context.ts`
+- **Depends on:** T1.1, T1.3
+- **Changes:** In-memory map of `sessionId -> SessionState`. `createSession()`,
+  `getSession(id)` (throws `SESSION_NOT_FOUND`), `updateSession(id, mutator)`.
+  Define `TableMateContext { sessionId, turnId }`.
+- **Acceptance:**
+  - Creating two sessions yields distinct state.
+  - Unknown session throws `SESSION_NOT_FOUND`.
+  - No cross-session references.
+  - Session IDs use `sess_` + UUID, generated by the composition root. The
+    prefix makes logs and test failures readable.
+- **Tests:** `tests/unit/session/session-store.test.ts`
+  - create and retrieve,
+  - isolation between sessions,
+  - unknown session,
+  - mutator isolation.
+
+**Phase 2 exit:** Recommendations and sessions are deterministic and isolated.
+
+---
+
+## 6. Phase 3 — Cart
+
+**Goal:** Authoritative cart state with limits and draft invalidation.
+
+### T3.1 — Cart read and add
+
+- **Size:** M
+- **Files:** `src/services/cart.service.ts`
+- **Depends on:** T2.1, T2.3
+- **Changes:** `getCart(sessionId)` returns a `CartView` with resolved prices and
+  totals. `addItem(sessionId, itemId, quantity)` validates item existence and
+  availability, merges quantities, enforces limits, and returns the new view.
+- **Acceptance:**
+  - Prices come from the menu service.
+  - `lineTotalCents` and `totalCents` are computed by the service.
+  - Adding an existing item merges.
+  - Unavailable or insufficient stock is rejected.
+  - Session isolation holds.
+- **Tests:** `tests/unit/services/cart.service.add.test.ts`
+  - add new item,
+  - merge quantities,
+  - unknown item,
+  - unavailable item,
+  - insufficient stock,
+  - totals,
+  - two-session isolation.
+
+### T3.2 — Cart update, remove, and limits
+
+- **Size:** M
+- **Files:** `src/services/cart.service.ts`
+- **Depends on:** T3.1
+- **Changes:** `updateQuantity(sessionId, itemId, quantity)` and
+  `removeItem(sessionId, itemId)`. Enforce 1–20 per line, 20 lines, 50 items.
+  Return the new view.
+- **Acceptance:**
+  - Quantity 0, negative, fractional, or above 20 is rejected with
+    `INVALID_QUANTITY` and no mutation.
+  - Removing an absent item is `CART_ITEM_NOT_FOUND`.
+  - Limit violations return `CART_LIMIT_EXCEEDED` and no mutation.
+  - A failed mutation leaves the cart byte-for-byte unchanged.
+- **Tests:** `tests/unit/services/cart.service.update.test.ts`
+  - update success,
+  - invalid quantities,
+  - remove success,
+  - remove missing,
+  - line limit,
+  - item limit,
+  - no mutation on failure.
+
+### T3.3 — Draft invalidation hook
+
+- **Size:** S
+- **Files:** `src/services/cart.service.ts`, `src/session/session-store.ts`
+- **Depends on:** T3.2
+- **Changes:** Every successful cart mutation marks the session's open draft
+  stale by updating `SessionState.openDraftId`'s status. This is a state
+  transition on session data, not an import of the draft service, so the
+  dependency direction stays `cart -> session -> domain`.
+- **Acceptance:**
+  - Any successful add, update, or remove marks an open draft `stale`.
+  - A failed mutation does not change draft status.
+  - No draft is created by a cart mutation.
+  - `cart.service.ts` does not import `order-draft.service.ts`.
+- **Tests:** `tests/unit/services/cart.service.invalidation.test.ts`
+  - invalidation on each mutation type,
+  - no invalidation on failure,
+  - no-op when no draft exists.
+
+**Phase 3 exit:** The cart is authoritative, bounded, and invalidates drafts.
+
+---
+
+## 7. Phase 4 — Draft, confirmation, and order
+
+**Goal:** The security-critical workflow, fully enforced without a model.
+
+### T4.1 — Order draft service
+
+- **Size:** L
+- **Files:** `src/services/order-draft.service.ts`
+- **Depends on:** T3.3
+- **Changes:** `createDraft(sessionId)` validates a non-empty cart, re-checks
+  availability, snapshots lines and totals, computes a cart fingerprint, assigns
+  a monotonically increasing version, and marks any previous open draft stale.
+  `getDraft(sessionId, draftId)` is session-scoped.
+- **Acceptance:**
+  - Empty cart is `CART_EMPTY`.
+  - Any unavailable line rejects creation and names the item safely.
+  - Snapshot is immutable after creation.
+  - Version increments per session.
+  - Previous open draft becomes stale.
+  - Draft IDs use `draft_` + UUID.
+- **Tests:** `tests/unit/services/order-draft.service.test.ts`
+  - create from cart,
+  - snapshot totals match cart,
+  - empty cart,
+  - unavailable line,
+  - version increments,
+  - previous draft staled,
+  - cross-session lookup returns `DRAFT_NOT_FOUND`.
+
+### T4.2 — Confirmation service
+
+- **Size:** M
+- **Files:** `src/services/confirmation.service.ts`
+- **Depends on:** T4.1
+- **Changes:** `grant(sessionId, draftId, draftVersion)` creates a single-use
+  grant with a 10-minute TTL using an injectable clock. `consume(...)` validates
+  session, draft, version, expiry, and prior use, then marks it consumed.
+- **Acceptance:**
+  - Grants use `conf_` + UUID.
+  - A grant cannot be created for a stale, missing, or foreign draft.
+  - Expiry uses the injected clock.
+  - Consume is single-use.
+  - Wrong session, draft, or version is rejected.
+- **Tests:** `tests/unit/services/confirmation.service.test.ts`
+  - grant success,
+  - expiry at exactly TTL,
+  - reuse rejected,
+  - wrong draft/version/session rejected,
+  - stale draft rejected.
+
+### T4.3 — Order service placement
+
+- **Size:** L
+- **Files:** `src/services/order.service.ts`
+- **Depends on:** T4.2
+- **Changes:** `placeOrder(sessionId, draftId)` performs the synchronous
+  check-and-commit described in `docs/ARCHITECTURE.md` section 8.5: load session,
+  require an open draft, verify the fingerprint, re-check availability, require a
+  valid grant, return an existing order for the idempotency key, then consume the
+  grant, mark the draft placed, create the order, and clear the cart.
+- **Acceptance:**
+  - No valid grant → `CONFIRMATION_REQUIRED`, no mutation.
+  - Expired → `CONFIRMATION_EXPIRED`.
+  - Used → `CONFIRMATION_ALREADY_USED`.
+  - Stale draft → `DRAFT_STALE`.
+  - Fingerprint mismatch → `DRAFT_STALE`.
+  - Unavailable item → `ITEM_UNAVAILABLE` or `INSUFFICIENT_STOCK`, draft stale.
+  - Success creates exactly one order, consumes the grant, clears the cart.
+  - Replay returns the same order with `alreadyPlaced: true`.
+  - Order IDs use `ord_` + UUID.
+- **Tests:** `tests/unit/services/order.service.test.ts`
+  - happy path,
+  - each rejection code,
+  - cart cleared,
+  - replay idempotency,
+  - two sequential orders in one session,
+  - no `await` between validation and commit (review assertion).
+
+### T4.4 — Workflow integration tests
+
+- **Size:** M
+- **Files:** `tests/integration/order-workflow.test.ts`,
+  `tests/integration/cart-draft-invalidation.test.ts`
+- **Depends on:** T4.3
+- **Changes:** Exercise services directly, without the SDK.
+- **Acceptance:**
+  - Full add → draft → grant → place flow produces one order.
+  - Decline path (no grant) produces none.
+  - Cart change after draft blocks placement.
+  - Duplicate placement returns one order.
+  - Two sessions do not interfere.
+- **Tests:** as listed above.
+- **Notes:** These are the primary evidence that the confirmation gate works
+  independently of the model.
+
+**Phase 4 exit:** The order workflow is enforced by services and proven by
+tests. No model is involved.
+
+---
+
+## 8. Phase 5 — Tools
+
+**Goal:** Thin, validated adapters over the services.
+
+### T5.1 — Tool result helper
+
+- **Size:** M
+- **Files:** `src/agent/tools/result.ts`
+- **Depends on:** T1.3
+- **Changes:** `ok(data)`, `fail(error)`, `mapError(err, logger, context)`, and a
+  `defineTool` wrapper that resolves the session from `RunContext`, calls one
+  service, and maps results.
+- **Acceptance:**
+  - `DomainError` maps to its code and safe message.
+  - Unknown errors map to `INTERNAL_ERROR` and are logged with a correlation ID.
+  - Stack traces never appear in the envelope.
+  - Missing context yields `SESSION_NOT_FOUND`.
+- **Tests:** `tests/unit/agent/tools/result.test.ts`
+  - success envelope,
+  - domain error mapping,
+  - unknown error mapping,
+  - redaction and no stack traces.
+
+### T5.2 — Menu, availability, and recommendation tools
+
+- **Size:** M
+- **Files:** `src/agent/tools/menu.tools.ts`,
+  `src/agent/tools/recommendation.tools.ts`
+- **Depends on:** T5.1, T2.2
+- **Changes:** Implement `list_menu`, `get_menu_item`,
+  `check_item_availability`, and `recommend_menu_items` with the schemas in
+  `docs/AGENT_DESIGN.md`.
+- **Acceptance:**
+  - Schemas are strict and bounded.
+  - Each tool calls exactly one service method.
+  - No business logic in `execute`.
+  - Tool names and descriptions match the catalog.
+- **Tests:** `tests/unit/agent/tools/menu.tools.test.ts`,
+  `tests/unit/agent/tools/recommendation.tools.test.ts`
+  - valid input happy path,
+  - unknown fields rejected,
+  - bounds rejected,
+  - service error mapped,
+  - no session ID accepted.
+
+### T5.3 — Cart tools
+
+- **Size:** M
+- **Files:** `src/agent/tools/cart.tools.ts`
+- **Depends on:** T5.1, T3.2
+- **Changes:** Implement `get_cart`, `add_to_cart`,
+  `update_cart_item_quantity`, and `remove_from_cart`.
+- **Acceptance:**
+  - Session comes only from context.
+  - Mutations return the full cart view.
+  - Errors map to the documented codes.
+  - No price or total input fields exist.
+- **Tests:** `tests/unit/agent/tools/cart.tools.test.ts`
+  - each tool happy path,
+  - session from context,
+  - injected `sessionId` rejected as an unknown field,
+  - error mapping.
+
+### T5.4 — Draft and order tools
+
+- **Size:** M
+- **Files:** `src/agent/tools/order.tools.ts`,
+  `src/agent/tools/index.ts`
+- **Depends on:** T5.1, T4.3
+- **Changes:** Implement `create_order_draft` and `place_order`. Set
+  `needsApproval: true` on `place_order` only. Export
+  `createWaiterTools(deps)`.
+- **Acceptance:**
+  - `place_order` schema accepts only `draftId` with the `draft_` prefix.
+  - `needsApproval: true` is set on `place_order`, and a test asserts that the
+    normalized `needsApproval` callback resolves to `true` while the other tools
+    resolve to `false`.
+  - No tool accepts `confirmationId`, `totalCents`, or `sessionId`.
+  - The registry returns exactly ten tools with stable names.
+- **Tests:** `tests/unit/agent/tools/order.tools.test.ts`,
+  `tests/unit/agent/tools/registry.test.ts`
+  - draft happy path,
+  - place happy path with a service fake that requires a grant,
+  - approval callback assertion for `place_order` and non-approval for the rest,
+  - registry names and count,
+  - duplicate placement returns `alreadyPlaced`.
+
+**Phase 5 exit:** Every tool is validated, thin, and independently tested.
+
+---
+
+## 9. Phase 6 — Agent and runner
+
+**Goal:** A conversational agent that uses the tools and respects approval.
+
+### T6.1 — Instructions
+
+- **Size:** S
+- **Files:** `src/agent/instructions.ts`
+- **Depends on:** none
+- **Changes:** Add the exact system instruction from `docs/AGENT_DESIGN.md`
+  section 3.
+- **Acceptance:**
+  - The text contains no prices, item names, or session IDs.
+  - The text is exported as a constant.
+  - A test asserts key invariants are present (tool-first, no totals, no allergen
+    guarantee, confirmation).
+- **Tests:** `tests/unit/agent/instructions.test.ts`
+  - required phrases present,
+  - no digits resembling prices,
+  - no `sessionId`.
+
+### T6.2 — Agent definition
+
+- **Size:** S
+- **Files:** `src/agent/waiter-agent.ts`
+- **Depends on:** T5.4, T6.1
+- **Changes:** `createWaiterAgent({ tools, model? })` returns an `Agent` with
+  name `TableMate Waiter`, the instructions, and the tools.
+- **Acceptance:**
+  - One agent only.
+  - Model is optional and never hardcoded.
+  - No business rules in the file.
+- **Tests:** `tests/unit/agent/waiter-agent.test.ts`
+  - name, instructions, tool count,
+  - no model set when omitted.
+
+### T6.3 — Runner wrapper and error mapping
+
+- **Size:** L
+- **Files:** `src/agent/runner.ts`
+- **Depends on:** T6.2
+- **Changes:** Wrap `run`/`Runner` with `maxTurns: 12`,
+  `toolExecution.maxFunctionToolConcurrency: 1`, context and `MemorySession`
+  passthrough, tracing configuration, and mapping of documented SDK errors to
+  safe messages.
+- **Acceptance:**
+  - The CLI never sees a raw SDK error.
+  - Each documented error maps to a distinct safe message.
+  - The runner is usable in tests without an API key when a scripted model is
+    injected.
+  - `turnId` is attached to logs.
+- **Tests:** `tests/unit/agent/runner.test.ts`
+  - max turns mapping,
+  - model behavior mapping,
+  - timeout mapping,
+  - unknown error mapping,
+  - no stack traces in user-facing text.
+
+### T6.4 — Approval interruption loop
+
+- **Size:** L
+- **Files:** `src/agent/runner.ts`, `src/cli/approval.ts` (interface only)
+- **Depends on:** T6.3, T4.2
+- **Changes:** Detect `result.interruptions`, validate the tool name and
+  `draftId`, load the authoritative draft, delegate to an injected approval
+  callback, create a grant on acceptance, approve or reject, and resume. Bound
+  the loop.
+- **Acceptance:**
+  - Only `place_order` interruptions are accepted.
+  - Draft data shown to the customer comes from the backend.
+  - Acceptance creates a grant before approval.
+  - Rejection creates no grant and no order.
+  - A foreign or stale draft is rejected without leaking existence.
+  - The loop cannot run forever.
+- **Tests:** `tests/agent/approval-flow.test.ts`
+  - approve path creates one order,
+  - decline path creates none,
+  - stale draft rejected,
+  - foreign draft rejected,
+  - repeated interruption bounded.
+
+### T6.5 — Scripted agent behavior tests
+
+- **Size:** L
+- **Files:** `tests/agent/*.test.ts`
+- **Depends on:** T6.4
+- **Changes:** Implement the scenarios in `docs/AGENT_DESIGN.md` section 12
+  using `ScriptedModel` and `model.assertComplete()`.
+- **Acceptance:**
+  - No live model call.
+  - Each test asserts the tool sequence and final output.
+  - Prompt injection scenario makes no unauthorized call.
+  - Tracing disabled.
+- **Tests:** menu, recommendation, cart, draft, decline, direct `place_order`,
+  tool error, injection, max turns.
+- **Notes:** If `ScriptedModel` cannot express the approval/resume path, use a
+  small fake `Model`, document why in `docs/TECHNICAL_DECISIONS.md`, and keep the
+  test deterministic.
+
+**Phase 6 exit:** The agent converses, calls tools, and cannot bypass approval.
+
+---
+
+## 10. Phase 7 — CLI and composition root
+
+**Goal:** A usable terminal application.
+
+### T7.1 — Renderer
+
+- **Size:** M
+- **Files:** `src/cli/render.ts`
+- **Depends on:** T3.2, T4.1, T4.3
+- **Changes:** `renderCart`, `renderDraft`, `renderOrder` produce plain-text
+  panels from service data. Include line quantities, unit prices, line totals,
+  item count, and total.
+- **Acceptance:**
+  - Numbers come from the backend, never from arguments supplied by the agent.
+  - Output is plain ASCII, no ANSI-dependent meaning.
+  - Empty cart renders a short message.
+- **Tests:** `tests/cli/render.test.ts`
+  - cart panel,
+  - draft panel,
+  - order panel,
+  - formatting and alignment.
+
+### T7.2 — Approval prompt
+
+- **Size:** M
+- **Files:** `src/cli/approval.ts`
+- **Depends on:** T7.1, T4.2
+- **Changes:** Show the draft, ask for `yes`/`y`, accept case-insensitively,
+  treat everything else as decline, and create the grant only on acceptance.
+- **Acceptance:**
+  - Only `yes` and `y` create a grant.
+  - `no`, empty input, EOF, and anything else decline.
+  - The prompt shows the authoritative total.
+  - The prompt is injectable for tests (no real stdin required).
+- **Tests:** `tests/cli/approval.test.ts`
+  - accepted answers,
+  - declined answers,
+  - case and whitespace handling,
+  - EOF,
+  - no grant on decline.
+
+### T7.3 — REPL
+
+- **Size:** M
+- **Files:** `src/cli/repl.ts`
+- **Depends on:** T7.2, T6.4
+- **Changes:** `readline/promises` loop, `/help`, `/exit`, empty-input skip,
+  2,000-character limit, Ctrl+C and EOF handling, and post-turn rendering of
+  authoritative panels.
+- **Acceptance:**
+  - Empty input does not call the model.
+  - `/help` prints commands without a model call.
+  - `/exit` and Ctrl+C exit cleanly.
+  - A failed turn does not end the loop.
+  - Long input is rejected with a short message.
+- **Tests:** `tests/cli/repl.test.ts`
+  - command handling,
+  - empty input,
+  - long input,
+  - EOF,
+  - failed turn survival.
+
+### T7.4 — Composition root
+
+- **Size:** M
+- **Files:** `src/index.ts`
+- **Depends on:** T7.3, T0.4, T0.5
+- **Changes:** Load config, create logger, menu source, session store, services
+  with an injectable clock, tool registry, agent, runner, and REPL. Start the
+  app. Handle startup failures safely.
+- **Acceptance:**
+  - Only this file constructs concrete dependencies.
+  - Missing config fails fast with a safe message.
+  - Startup order matches `docs/ARCHITECTURE.md` section 6.1.
+  - No business rules in this file.
+- **Tests:** `tests/integration/startup.test.ts`
+  - wiring creates one session,
+  - missing key fails safely,
+  - no duplicate service instances.
+
+### T7.5 — README and final verification
+
+- **Size:** S
+- **Files:** `README.md`, `.env.example`
+- **Depends on:** T7.4
+- **Changes:** Document setup, commands, environment variables, architecture
+  links, and the confirmation flow. Remove the "pre-development" status once the
+  MVP is implemented and verified.
+- **Acceptance:**
+  - A new developer can run the app from the README alone.
+  - No secrets are committed.
+  - Docs match behavior.
+- **Tests:** none; manual run plus full suite.
+
+**Phase 7 exit:** A customer can complete the full flow in a terminal, and every
+acceptance criterion in `docs/PRD.md` section 13 is demonstrated.
+
+---
+
+## 11. Critical task detail: order placement
+
+T4.3 is the highest-risk task. Implementation order inside it:
+
+1. Define the idempotency key helper (`draftId + ':' + version`).
+2. Load the session and the draft by ID, regardless of status.
+3. Look up an existing order by idempotency key; return it with
+   `alreadyPlaced: true` if present. This must precede the `open` check so a
+   replay is idempotent, not an error.
+4. Require the draft to be `open`. A `stale` draft returns `DRAFT_STALE`; a
+   `placed` draft without an order is an internal inconsistency.
+5. Compare the stored cart fingerprint with the current cart.
+6. Re-check availability for every line.
+7. Require an unconsumed, unexpired grant for the exact version.
+8. Consume the grant.
+9. Mark the draft `placed`.
+10. Create the order and insert it into the session.
+11. Clear the cart.
+12. Return the order.
+
+No `await` between steps 7 and 10. Tests must cover each failure before step 8
+and assert that state is unchanged.
+
+## 12. Critical task detail: approval loop
+
+T6.4 must not trust the interruption payload for anything except the `draftId`.
+The prompt and totals come from `OrderDraftService`. The grant is created by the
+approval callback, which is CLI-owned, not model-owned. The runner must reject
+an interruption for any tool other than `place_order`.
+
+---
+
+## 13. Risks and mitigations
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| Business logic leaks into tools | Untestable, bypassable rules | Review every `execute`; tools call one service only |
+| Confirmation bypass | Unauthorized order | SDK approval + backend grant + security tests |
+| Duplicate orders | Wrong charges/state | Idempotency key + draft status + tests |
+| Stale draft placed | Wrong contents | Fingerprint + version + invalidation tests |
+| Prompt injection | Unauthorized action | Backend authority; no dangerous tools |
+| SDK API drift | Broken code | Verify against installed types; mark unverified items |
+| `ScriptedModel` cannot express approval | Test gap | Fake `Model` fallback, documented |
+| Scope creep | Delayed learning goal | Non-goals in PRD; no new dependencies without approval |
+| Windows path/line-ending issues | Flaky scripts | ESM + NodeNext, LF in source, no shell-specific scripts |
+| Hidden secret leakage | Security | Redaction tests, safe error tests |
+
+---
+
+## 14. Verification commands
+
+Run before claiming any task complete:
+
+```bash
+npm run typecheck
+npm test
+```
+
+Run before claiming a phase complete:
+
+```bash
+npm run build
+```
+
+Run a focused test while developing:
+
+```bash
+npx vitest run tests/unit/services/cart.service.add.test.ts
+```
+
+Report the exact commands and their outcomes.
+
+---
+
+## 15. Definition of done for the plan
+
+The implementation plan is complete when:
+
+- All 34 tasks are implemented or explicitly deferred with approval.
+- `npm run typecheck`, `npm test`, and `npm run build` pass.
+- Every acceptance criterion in `docs/PRD.md` section 13 is demonstrated.
+- Coverage targets in `docs/TESTING_STRATEGY.md` are met.
+- `docs/` reflects the implemented behavior.
+- No secrets or sensitive data are present in the repository.
+
+---
+
+## 16. Recommended first task
+
+**T0.1 — Package scripts, ESM, and Vitest.**
+
+It is the smallest change that unblocks everything else, it does not touch
+business logic, and it produces immediate verifiable evidence (`npm run
+typecheck`, `npm test`). After it, T0.2 and T0.3 can proceed.
+
+Do not start T0.1 until the human owner approves this plan and confirms the
+open questions in `docs/PRD.md` section 16 that affect tooling or scope.

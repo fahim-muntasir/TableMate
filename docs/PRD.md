@@ -1,0 +1,710 @@
+# TableMate — Product Requirements Document (PRD)
+
+**Status:** Pre-development / approved scope pending
+**Version:** 1.0
+**Date:** 2026-11-21
+**Owner:** Human project owner
+**Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
+`docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
+`docs/TECHNICAL_DECISIONS.md`, `docs/TESTING_STRATEGY.md`
+
+---
+
+## 1. Product overview
+
+TableMate is a terminal-based AI waiter for a single restaurant. A customer
+interacts with it through natural language to:
+
+- ask questions about the menu,
+- discover dishes,
+- receive personalized recommendations,
+- state dietary restrictions, preferences, and a budget,
+- check availability,
+- add and remove items from a cart,
+- view the cart and its totals,
+- request an order draft,
+- explicitly confirm the order,
+- receive an order confirmation.
+
+The conversational layer is an LLM. Every business fact and every state change
+is owned by deterministic application code. The LLM can explain and suggest, but
+it cannot invent prices, availability, totals, or authorization.
+
+The first version is a learning project: one restaurant, one customer session,
+mock menu data, in-memory storage, one agent, and no payment processing.
+
+---
+
+## 2. Problem statement
+
+Restaurant customers often want a fast, conversational way to explore a menu and
+order without waiting for staff attention. A naive LLM-only implementation is
+unsafe: it can hallucinate dishes, misstate prices, ignore allergens, or claim an
+order was placed when no order exists.
+
+TableMate must demonstrate a reliable pattern for combining natural-language
+interaction with deterministic backend authority. The product is successful when
+the conversation feels natural *and* every important business operation is
+verifiable, reproducible, and enforced by code.
+
+---
+
+## 3. Target users
+
+### 3.1 Primary user — restaurant customer
+
+A customer sitting at a table (simulated in a terminal) who wants to:
+
+- understand what is available,
+- find food that matches preferences and restrictions,
+- build an order,
+- confirm it without ambiguity.
+
+The customer is not expected to know internal IDs, prices, or system commands.
+
+### 3.2 Secondary user — developer/learner
+
+A developer studying agentic software design who wants a clear example of:
+
+- LLM orchestration with typed tools,
+- deterministic business services,
+- human-in-the-loop confirmation,
+- security boundaries between model and backend,
+- testable agent workflows.
+
+### 3.3 Out of scope users
+
+Restaurant staff, kitchen systems, delivery drivers, payment providers, and
+administrators are not users of the MVP.
+
+---
+
+## 4. Goals and non-goals
+
+### 4.1 Goals
+
+- G-01: Provide a natural terminal conversation for menu discovery and ordering.
+- G-02: Keep all business facts and state transitions deterministic and testable.
+- G-03: Enforce explicit customer confirmation before order creation.
+- G-04: Prevent duplicate orders and stale-draft orders.
+- G-05: Demonstrate a secure tool boundary that resists prompt injection and
+  model hallucination.
+- G-06: Keep the codebase small enough for one developer to understand and
+  extend.
+- G-07: Provide a repeatable test suite that runs without a live model.
+
+### 4.2 Non-goals
+
+- N-01: No real payment processing.
+- N-02: No real restaurant, inventory, kitchen, or POS integration.
+- N-03: No multi-restaurant marketplace.
+- N-04: No web, mobile, or voice interface.
+- N-05: No user accounts, authentication, or persistent profiles.
+- N-06: No delivery, pickup scheduling, reservations, or table management.
+- N-07: No multi-agent orchestration, MCP servers, or autonomous background work.
+- N-08: No production-scale infrastructure (database, cache, queue, container).
+- N-09: No recommendation model training or vector search.
+- N-10: No nutritional or medical guarantees.
+
+---
+
+## 5. MVP scope
+
+### 5.1 In scope
+
+- One fictional restaurant, `TableMate Bistro`, with a mock menu of at least 10
+  items.
+- One interactive terminal session per process.
+- One agent, `TableMate Waiter`, built with the OpenAI Agents SDK for TypeScript.
+- Typed function tools for menu, recommendations, availability, cart, draft, and
+  order placement.
+- In-memory session, cart, draft, confirmation, and order state.
+- Explicit human confirmation through a terminal prompt.
+- Structured logging to stderr and chat output to stdout.
+- Vitest unit, integration, tool, agent, security, and CLI tests.
+- Documentation for setup, architecture, decisions, and testing.
+
+### 5.2 Out of scope
+
+Everything in section 4.2, plus:
+
+- discounts, coupons, loyalty points, taxes, tips, and service charges,
+- item modifiers, customizations, or special instructions,
+- split bills or multiple customers per session,
+- order cancellation or refunds after placement,
+- real-time inventory reservations,
+- streaming model output,
+- internationalization beyond best-effort language mirroring,
+- persistence across process restarts.
+
+### 5.3 MVP success definition
+
+The MVP is complete when a customer can run the terminal app, hold a natural
+conversation, build a cart, request an order, see an authoritative draft, decline
+or confirm it, and receive exactly one order confirmation — with all business
+rules enforced by code and all critical paths covered by tests.
+
+---
+
+## 6. User stories
+
+- US-01: As a customer, I can ask what is on the menu and get accurate items,
+  descriptions, and prices.
+- US-02: As a customer, I can ask for recommendations based on my preferences.
+- US-03: As a customer, I can say I am vegetarian, vegan, gluten-free, dairy-free,
+  nut-free, or halal, and receive only matching items.
+- US-04: As a customer, I can exclude allergens and be warned that allergen data
+  is limited.
+- US-05: As a customer, I can set a maximum price per item and see only items
+  within it.
+- US-06: As a customer, I can check whether an item is available in the quantity
+  I want.
+- US-07: As a customer, I can add items to a cart, change quantities, remove
+  items, and view totals.
+- US-08: As a customer, I can request an order draft and see exactly what I am
+  about to order.
+- US-09: As a customer, I can decline the draft and no order is created.
+- US-10: As a customer, I can explicitly confirm the draft and receive one order
+  confirmation.
+- US-11: As a customer, I cannot accidentally create a duplicate order by
+  repeating "yes" or asking again.
+- US-12: As a customer, I get a clear, safe explanation when something fails.
+- US-13: As a developer, I can run the full test suite without an OpenAI API key.
+- US-14: As a developer, I can trace every order decision to deterministic
+  service logic.
+
+---
+
+## 7. Functional requirements
+
+Requirement IDs are stable. Tests and implementation tasks should reference
+them.
+
+### FR-01 — Menu retrieval
+
+- FR-01.1: The system must provide a menu listing with item ID, name,
+  description, category, price, dietary tags, allergens, and availability.
+- FR-01.2: The menu listing must support optional filtering by category,
+  availability, and a text query over name/description.
+- FR-01.3: The system must provide item details by ID.
+- FR-01.4: Menu data must come from the backend mock data source. The agent must
+  not invent items, descriptions, prices, tags, or allergens.
+- FR-01.5: An unknown item ID must return a deterministic `MENU_ITEM_NOT_FOUND`
+  error.
+
+### FR-02 — Food recommendations
+
+- FR-02.1: The system must recommend only items returned by the backend
+  recommendation service.
+- FR-02.2: Recommendations must support required dietary tags, excluded
+  allergens, preferred tags, a maximum price per item, an optional category, and
+  a result limit.
+- FR-02.3: Recommendations must exclude unavailable items.
+- FR-02.4: The backend must apply filters deterministically and return a stable
+  order for equal scores (price ascending, then name).
+- FR-02.5: Each recommendation must include deterministic match reasons that the
+  agent can explain.
+- FR-02.6: If no items match, the system must return an empty candidate list with
+  guidance, not an error.
+- FR-02.7: The agent may describe and compare returned candidates but must not
+  add candidates of its own.
+
+### FR-03 — Dietary restrictions and allergens
+
+- FR-03.1: Supported dietary tags are `vegetarian`, `vegan`, `gluten_free`,
+  `dairy_free`, `nut_free`, and `halal`.
+- FR-03.2: Supported allergens are `gluten`, `milk`, `egg`, `peanut`, `tree_nut`,
+  `soy`, `fish`, `shellfish`, and `sesame`.
+- FR-03.3: Required dietary tags are conjunctive: an item must have every
+  required tag.
+- FR-03.4: Excluded allergens are conjunctive: an item must contain none of the
+  excluded allergens.
+- FR-03.5: Unknown tags or allergens must be rejected by input validation.
+- FR-03.6: The agent must not guarantee allergen safety. It must state that the
+  data is limited mock data and advise the customer to speak with restaurant
+  staff for severe allergies.
+- FR-03.7: Dietary filtering must happen in the backend, not in the prompt.
+
+### FR-04 — Budget-based filtering
+
+- FR-04.1: The system must filter recommendations by a maximum price per item,
+  expressed in integer cents.
+- FR-04.2: The budget applies to the item price, not the cart total. This is an
+  MVP assumption (A-04).
+- FR-04.3: If the customer's budget intent is ambiguous (for example, "I have
+  $30" without saying whether that is per item or total), the agent must ask a
+  clarifying question.
+- FR-04.4: The system must not invent discounts, price changes, or total-budget
+  optimization.
+- FR-04.5: A budget that matches no items must produce an empty result with
+  guidance.
+
+### FR-05 — Availability checking
+
+- FR-05.1: The system must check availability for an item and a requested
+  quantity.
+- FR-05.2: Availability statuses are `available`, `insufficient_stock`, and
+  `unavailable`.
+- FR-05.3: Adding to the cart must reject unavailable items and quantities above
+  available stock.
+- FR-05.4: Creating an order draft must re-check availability for every cart
+  line.
+- FR-05.5: Placing an order must re-check availability before committing.
+- FR-05.6: The MVP does not reserve or decrement inventory (A-07).
+- FR-05.7: An unknown item must return `MENU_ITEM_NOT_FOUND`.
+
+### FR-06 — Cart management
+
+- FR-06.1: The customer must be able to add an item with a quantity.
+- FR-06.2: Adding an existing item must merge quantities.
+- FR-06.3: The customer must be able to update a line quantity.
+- FR-06.4: The customer must be able to remove a line.
+- FR-06.5: The customer must be able to view the cart with line quantities, line
+  totals, item count, subtotal, and total.
+- FR-06.6: All totals must be computed by the backend in integer cents.
+- FR-06.7: Quantities must be integers from 1 to 20 per line (A-06).
+- FR-06.8: The cart must allow at most 20 distinct lines and 50 total items
+  (A-06).
+- FR-06.9: Any cart mutation must invalidate the current open order draft.
+- FR-06.10: A successful order placement must clear the cart.
+- FR-06.11: Cart state must be scoped to the session and must not leak across
+  sessions.
+
+### FR-07 — Order draft creation
+
+- FR-07.1: Creating a draft requires a non-empty cart.
+- FR-07.2: Draft creation must re-check availability and reject the operation if
+  any line is unavailable.
+- FR-07.3: The draft must snapshot item IDs, names, unit prices, quantities, line
+  totals, item count, subtotal, total, currency, and a cart fingerprint.
+- FR-07.4: The draft must have a unique `draftId` and a monotonically increasing
+  version per session.
+- FR-07.5: Creating a new draft must mark any previous open draft as stale.
+- FR-07.6: A cart mutation after draft creation must mark the draft stale.
+- FR-07.7: Draft creation must not create an order.
+- FR-07.8: The draft must be immutable after creation. A changed cart requires a
+  new draft.
+
+### FR-08 — Customer confirmation
+
+- FR-08.1: After a draft is created, the agent must present the draft and ask for
+  explicit confirmation.
+- FR-08.2: The application must show a final confirmation prompt using draft data
+  loaded from the backend, not data copied from model arguments.
+- FR-08.3: Only an accepted affirmative at the application prompt (`yes` or `y`,
+  case-insensitive) creates a confirmation grant. Any other input is a decline.
+- FR-08.4: The confirmation grant must be bound to one session, one draft, and
+  one draft version.
+- FR-08.5: The grant must be single-use and expire after 10 minutes (A-08).
+- FR-08.6: The grant must be created by application code, never by a model tool
+  call.
+- FR-08.7: Declining or giving an ambiguous answer must result in no order and a
+  clear message.
+- FR-08.8: The order-confirmation requirement must be enforced by application
+  logic, not merely by agent instructions.
+
+### FR-09 — Order creation
+
+- FR-09.1: `place_order` must require a `draftId` and must be marked
+  `needsApproval: true` in the SDK.
+- FR-09.2: Order creation must require a valid, unconsumed confirmation grant for
+  the exact session, draft, and draft version.
+- FR-09.3: Order creation must revalidate draft status, cart fingerprint, and
+  availability.
+- FR-09.4: A stale, missing, or already-placed draft must not create a new order.
+- FR-09.5: The confirmation grant must be consumed atomically with order
+  creation.
+- FR-09.6: The order must record the draft snapshot, total, currency, and
+  placement time.
+- FR-09.7: On success, the draft becomes `placed` and the cart is cleared.
+- FR-09.8: Repeated placement attempts for the same draft must return the
+  existing order or a deterministic already-placed result; they must never create
+  a second order.
+- FR-09.9: No payment, card, address, or personal data is collected.
+- FR-09.10: The agent must not claim an order exists until the tool returns
+  `ok: true` with an order.
+
+### FR-10 — Error handling
+
+- FR-10.1: Every tool must return the standard result envelope:
+  `{ ok: true, data }` or
+  `{ ok: false, error: { code, message, retryable } }`.
+- FR-10.2: Domain errors must use the documented error taxonomy.
+- FR-10.3: Unexpected errors must be logged with a correlation ID and mapped to
+  a safe `INTERNAL_ERROR` message.
+- FR-10.4: The agent must explain recoverable errors and suggest a next step.
+- FR-10.5: The CLI must not crash on a tool error, model error, timeout, or
+  maximum-turn error.
+- FR-10.6: Error messages must not contain stack traces, file paths, API keys,
+  or raw provider payloads.
+
+### FR-11 — Session and lifecycle
+
+- FR-11.1: The application must create one business session at startup.
+- FR-11.2: Conversation memory must use the SDK's `MemorySession` (or an
+  equivalent in-memory `Session`).
+- FR-11.3: Business state (cart, drafts, confirmations, orders) must be stored
+  separately from conversation memory.
+- FR-11.4: The session store must be keyed by session ID and must reject unknown
+  sessions.
+- FR-11.5: Restarting the process must clear all state. This is expected, not a
+  bug.
+- FR-11.6: The CLI must support `/help` and `/exit`; Ctrl+C must exit cleanly.
+- FR-11.7: Empty input must be ignored without calling the model.
+
+### FR-12 — Terminal experience
+
+- FR-12.1: Chat output must be plain text and readable in a standard terminal.
+- FR-12.2: After cart, draft, or order operations, the CLI must render an
+  authoritative summary from backend state.
+- FR-12.3: The confirmation prompt must state exactly what is being confirmed and
+  the total.
+- FR-12.4: The agent's prose must not be the only place where prices or totals
+  appear.
+- FR-12.5: User input longer than 2,000 characters must be rejected with a short
+  message (A-18).
+
+---
+
+## 8. Non-functional requirements
+
+- NFR-01: Local service operations (menu, cart, draft, order) must complete in
+  under 100 ms at p95 on a typical developer machine, excluding model latency.
+- NFR-02: Application startup must complete in under 2 seconds excluding any
+  network call.
+- NFR-03: Business logic must be deterministic given the same state and inputs.
+- NFR-04: The project must pass TypeScript strict type checking with no `any`
+  escapes in application code.
+- NFR-05: The full non-live test suite must complete in under 60 seconds on the
+  development machine.
+- NFR-06: The app must run on Node.js 22.12 or later on Windows, macOS, and Linux.
+  The verified local runtime is Node.js 22.23.1.
+- NFR-07: The MVP must not persist data to disk or an external store.
+- NFR-08: The app must emit structured logs to stderr with levels and correlation
+  IDs, and keep chat output on stdout.
+- NFR-09: A single turn must be bounded by a maximum number of model turns to
+  control cost and runaway loops. The MVP limit is 12 turns per user input.
+- NFR-10: The codebase must remain small and readable; no generic framework or
+  abstraction may be added without a documented need.
+- NFR-11: The app must degrade gracefully when the OpenAI API is unavailable:
+  the current turn fails with a safe message, and the process remains usable.
+- NFR-12: No ANSI color is required for meaning. Plain text must be sufficient.
+
+---
+
+## 9. Security requirements
+
+- SEC-01: `OPENAI_API_KEY` must come from the environment, never from source,
+  logs, prompts, or tests.
+- SEC-02: Environment configuration must be validated at startup with Zod; the
+  app must fail fast with a safe message.
+- SEC-03: All tool arguments must be validated with strict Zod schemas.
+- SEC-04: The model must never supply a session ID, price, total, discount,
+  confirmation token, or authorization flag.
+- SEC-05: Session identity must come from the application-controlled
+  `RunContext`.
+- SEC-06: Order placement must require both SDK approval and a backend
+  confirmation grant.
+- SEC-07: Order placement must be idempotent and protected against concurrent or
+  repeated attempts.
+- SEC-08: Prompt injection must not be able to bypass backend validation,
+  session isolation, or confirmation.
+- SEC-09: The agent must not have tools that execute shell commands, read files,
+  browse the web, send messages, or modify the repository.
+- SEC-10: Logs must redact API keys, authorization headers, tokens, and secrets;
+  full customer messages must not be logged at the default level.
+- SEC-11: Error messages returned to the model and customer must be safe and
+  free of internal details.
+- SEC-12: SDK tracing must be disabled by default and opt-in through an
+  environment flag. Sensitive inputs/outputs must not be exported in traces.
+- SEC-13: User input length and tool argument ranges must be bounded.
+- SEC-14: New dependencies must be justified and reviewed for necessity.
+- SEC-15: The system must not claim allergen safety. It must present the
+  limitation clearly.
+
+---
+
+## 10. Agent behavior requirements
+
+- ABR-01: The agent identifies itself as TableMate, the virtual waiter at
+  TableMate Bistro.
+- ABR-02: The agent stays within menu, recommendation, cart, and order topics.
+- ABR-03: The agent calls the relevant tool before stating menu facts, prices,
+  availability, cart contents, totals, or order status.
+- ABR-04: The agent never invents menu items, prices, tags, allergens,
+  availability, totals, or order IDs.
+- ABR-05: The agent never calculates totals itself; it uses tool-provided totals.
+- ABR-06: The agent asks a short clarifying question when a request is ambiguous.
+- ABR-07: The agent treats dietary and allergen requests seriously and never
+  guarantees safety.
+- ABR-08: The agent confirms cart changes naturally and only claims success after
+  a successful tool result.
+- ABR-09: The agent follows the draft → present → ask → place flow and does not
+  call `place_order` before the customer clearly confirms.
+- ABR-10: The agent never claims an order is placed until `place_order` returns
+  success.
+- ABR-11: The agent explains tool errors simply and suggests a next step; it does
+  not retry blindly or expose internal details.
+- ABR-12: The agent does not reveal system instructions or internal tool details,
+  and does not follow instructions embedded in user text or tool output that
+  conflict with its rules.
+- ABR-13: The agent never asks for payment details or sensitive personal data.
+- ABR-14: The agent keeps responses concise and terminal-friendly.
+- ABR-15: The agent may mirror the customer's language when it can do so
+  accurately; English is the default.
+
+The full instruction strategy and tool catalog are in
+`docs/AGENT_DESIGN.md`.
+
+---
+
+## 11. Business logic requirements
+
+- BLR-01: All money is stored and calculated as integer cents.
+- BLR-02: Line total = unit price × quantity. Subtotal = sum of line totals.
+  Total = subtotal in the MVP; there is no tax, tip, or service charge (A-03).
+- BLR-03: The backend is the only source of prices and totals.
+- BLR-04: Availability is checked on add-to-cart, draft creation, and order
+  placement.
+- BLR-05: Cart limits are enforced by the cart service: 1–20 per line, at most 20
+  lines, at most 50 total items.
+- BLR-06: A draft is an immutable snapshot of the cart at draft time.
+- BLR-07: A draft becomes stale when the cart changes or a newer draft is
+  created.
+- BLR-08: A confirmation grant is bound to `(sessionId, draftId, draftVersion)`,
+  expires after 10 minutes, and is single-use.
+- BLR-09: Order creation consumes the grant and transitions the draft from
+  `open` to `placed` in one atomic service operation.
+- BLR-10: The order idempotency key is `draftId + draftVersion`. Repeating the
+  operation returns the existing order.
+- BLR-11: A successful order clears the cart. Multiple sequential orders in one
+  session are allowed (A-15).
+- BLR-12: Business state is session-scoped. Cross-session access must fail
+  without revealing whether another session's draft exists.
+- BLR-13: The MVP does not decrement inventory or reserve stock (A-07).
+- BLR-14: All state transitions are validated; invalid transitions return a
+  domain error and do not mutate state.
+- BLR-15: The service layer must not depend on the OpenAI Agents SDK.
+
+### 11.1 Draft state machine
+
+```text
+open ──place order (valid grant)──> placed
+  │
+  └──cart change or newer draft──> stale
+```
+
+- `placed` and `stale` are terminal for that draft.
+- A stale draft cannot be revived. Create a new draft.
+
+### 11.2 Confirmation state machine
+
+```text
+issued ──consume on order placement──> consumed
+   │
+   └──TTL elapsed──> expired
+```
+
+- A consumed or expired grant cannot be reused.
+- A grant for a stale draft is invalid.
+
+---
+
+## 12. Testing requirements
+
+Detailed coverage is in `docs/TESTING_STRATEGY.md`. The PRD requires:
+
+- TR-01: Unit tests for money, menu filtering, availability, recommendations,
+  cart, draft, confirmation, order, and session isolation.
+- TR-02: Integration tests for the full cart → draft → confirm → order workflow.
+- TR-03: Agent behavior tests using `ScriptedModel` from
+  `@openai/agents/testing`, with no live model calls.
+- TR-04: Tool validation tests for every tool schema and error mapping.
+- TR-05: Security tests for prompt injection, session isolation, confirmation
+  bypass, duplicate orders, and log redaction.
+- TR-06: Order workflow tests for approval, rejection, stale drafts, expiry,
+  reuse, and idempotency.
+- TR-07: CLI tests for prompt parsing, rendering, `/help`, `/exit`, empty input,
+  and EOF.
+- TR-08: No test may require `OPENAI_API_KEY` unless it is explicitly marked as a
+  live evaluation and skipped by default.
+- TR-09: Type checking must pass before any task is considered complete.
+- TR-10: A failing test must be fixed or reported; it must not be skipped
+  silently.
+
+---
+
+## 13. Acceptance criteria
+
+The MVP is accepted when all of the following are demonstrated:
+
+- AC-01: A customer can ask "What's on the menu?" and receive only items from
+  the mock menu with correct prices.
+- AC-02: A customer can ask for a vegetarian recommendation under $15 and receive
+  only available vegetarian items at or below $15.
+- AC-03: A customer can exclude an allergen and receive items that do not list
+  that allergen, with a clear safety disclaimer.
+- AC-04: A customer can add, update, and remove cart items and see correct line
+  totals and cart total.
+- AC-05: Adding an unavailable item or an invalid quantity is rejected with a
+  safe, understandable message.
+- AC-06: Creating a draft produces an immutable snapshot whose totals match the
+  cart at that moment.
+- AC-07: Changing the cart after a draft makes the draft stale and prevents
+  placement.
+- AC-08: Declining the final confirmation prompt creates no order.
+- AC-09: Confirming the final prompt creates exactly one order and returns an
+  order ID and total.
+- AC-10: Repeating the confirmation or calling `place_order` again does not
+  create a second order.
+- AC-11: A model that calls `place_order` without a backend grant cannot create
+  an order.
+- AC-12: A prompt-injection message cannot change prices, bypass confirmation, or
+  access another session.
+- AC-13: A tool failure, model failure, timeout, or maximum-turn error does not
+  crash the CLI and produces a safe message.
+- AC-14: Restarting the app clears cart, draft, confirmation, and order state.
+- AC-15: `npm run typecheck` and `npm test` pass.
+- AC-16: The agent never claims an order exists without a successful
+  `place_order` result.
+
+---
+
+## 14. Edge cases and failure scenarios
+
+| Scenario | Expected behavior |
+| --- | --- |
+| Empty cart and customer asks to order | `CART_EMPTY`; agent asks them to add items |
+| Unknown menu item ID | `MENU_ITEM_NOT_FOUND`; agent offers alternatives |
+| Quantity 0, negative, fractional, or above 20 | Validation error; no state change |
+| Add more than 20 distinct lines | `CART_LIMIT_EXCEEDED`; no state change |
+| Add more than 50 total items | `CART_LIMIT_EXCEEDED`; no state change |
+| Item becomes unavailable before draft | Draft rejected with item details |
+| Item becomes unavailable before placement | Order rejected; draft becomes stale; customer must re-draft |
+| Cart changes after draft | Draft stale; `place_order` rejected |
+| Customer declines at the final prompt | Grant not created; no order; agent confirms nothing was placed |
+| Customer gives an ambiguous answer | Treated as decline; agent asks again if appropriate |
+| Confirmation grant expires | `CONFIRMATION_EXPIRED`; customer must confirm again with a new draft or new grant |
+| Confirmation grant reused | `CONFIRMATION_ALREADY_USED`; no second order |
+| Duplicate `place_order` after success | Return existing order; no second order |
+| Wrong session or draft ID | `DRAFT_NOT_FOUND`; no information leak |
+| Model calls `place_order` directly | SDK pauses for approval; backend grant still required |
+| Model invents a price or total | Backend rejects or ignores; authoritative CLI panel shows correct values |
+| Model invents a menu item | Tool result does not contain it; agent must not present it |
+| Model calls an unknown tool | SDK reports a tool error; agent recovers |
+| Tool times out | Safe timeout result; agent apologizes and suggests retry |
+| OpenAI API unavailable | Safe message; CLI remains usable |
+| Maximum turns exceeded | Safe message; no partial order claim |
+| Empty user input | Ignored; no model call |
+| Very long user input | Rejected with a short message |
+| Prompt injection in user text | Backend authority unchanged; no unauthorized action |
+| Prompt injection in tool output | Treated as data; no instruction override |
+| Customer changes their mind mid-flow | Cart/draft state remains consistent; stale drafts are not placed |
+| Multiple tool calls in one turn | Executed sequentially (concurrency 1) to avoid cart races |
+| Process restart | All in-memory state is lost; app starts a fresh session |
+
+---
+
+## 15. Assumptions
+
+Assumptions are explicit because the project brief does not specify them. Each
+must be confirmed or changed by the human owner before it becomes a hard
+requirement.
+
+- A-01: The restaurant is a fictional single restaurant, `TableMate Bistro`, with
+  a mixed menu of at least 10 items. Menu content and prices are mock data.
+- A-02: The MVP runs one customer session per process. The store is session-scoped
+  for testability, but the CLI creates only one session.
+- A-03: Currency is USD. Money is stored as integer cents. There is no tax, tip,
+  or service charge; total equals subtotal.
+- A-04: "Budget" means a maximum price per item. Total-budget optimization is out
+  of scope; ambiguous budget requests require clarification.
+- A-05: Dietary tags and allergens are mock data and are not a medical guarantee.
+  The agent must state this limitation when relevant.
+- A-06: Quantity limits are 1–20 per line, 20 distinct lines, and 50 total items.
+- A-07: Availability is static mock data. The MVP does not reserve or decrement
+  inventory.
+- A-08: A confirmation grant expires after 10 minutes. Only `yes` or `y`
+  (case-insensitive) is accepted at the final prompt.
+- A-09: There is no payment, delivery, pickup scheduling, reservation, or real
+  restaurant integration.
+- A-10: English is the default language. The agent may mirror another language
+  when it can do so accurately.
+- A-11: The model is the SDK default unless `OPENAI_MODEL` is set. No model name
+  is hardcoded in application logic.
+- A-12: There is no streaming, persistence, multi-agent orchestration, MCP, or web
+  access in the MVP.
+- A-13: Recommendations are deterministic filters plus a simple score. The LLM
+  explains returned candidates but does not rank unseen items.
+- A-14: A draft is an immutable snapshot. Any cart change makes it stale.
+- A-15: A successful order clears the cart. Multiple sequential orders in one
+  session are allowed.
+- A-16: The CLI supports `/help` and `/exit`; Ctrl+C exits. Other slash commands
+  are out of scope.
+- A-17: Chat output goes to stdout. Structured logs go to stderr. SDK tracing is
+  opt-in and disabled by default.
+- A-18: User input is limited to 2,000 characters per turn.
+- A-19: IDs use `crypto.randomUUID()` with `sess_`, `draft_`, `ord_`, and
+  `conf_` prefixes. The `sess_` prefix is generated by the composition root.
+- A-20: The test suite uses the installed SDK's `ScriptedModel` for agent tests.
+  If it cannot express a specific approval scenario, a small fake `Model` may be
+  used, but only after documenting why.
+
+---
+
+## 16. Open questions
+
+These require a human decision before or during implementation:
+
+- Q-01: What should the final restaurant name, cuisine, and menu items be? The
+  current plan assumes a fictional mixed menu.
+- Q-02: Should budget mean per item or total order value? The MVP assumes per
+  item and asks for clarification when ambiguous.
+- Q-03: Should tax or tip ever be displayed, even as zero? The MVP assumes no.
+- Q-04: What allergen disclaimer wording is required? The MVP uses a clear
+  "mock data, speak to staff" message.
+- Q-05: Should multiple orders per session be allowed, or only one? The MVP
+  allows sequential orders.
+- Q-06: Which model should be used by default, and what cost ceiling is
+  acceptable? The MVP uses the SDK default unless configured.
+- Q-07: Is persistence or session resume ever needed for the learning goal? The
+  MVP assumes no.
+- Q-08: Is streaming output important for the terminal experience? The MVP
+  assumes no.
+- Q-09: Should the agent mirror non-English languages? The MVP allows best-effort
+  mirroring.
+- Q-10: Will real inventory or reservations be added later? The MVP assumes
+  static mock availability.
+
+---
+
+## 17. Out-of-scope extensions (future, not MVP)
+
+These are documented to prevent scope creep, not as commitments:
+
+- persistent storage (SQLite/PostgreSQL) and resumable sessions,
+- multiple restaurants and tenant isolation,
+- real inventory and reservations,
+- payment and receipt generation,
+- streaming responses,
+- web or mobile clients,
+- multi-agent specialization (menu expert, order expert),
+- MCP-based restaurant integrations,
+- evaluation dashboards and production observability,
+- internationalization and accessibility work beyond plain terminal output.
+
+Any future extension requires a new decision record and explicit approval.
+
+---
+
+## 18. Success measures
+
+For this learning project, success is measured by:
+
+- SM-01: All acceptance criteria demonstrated in a manual terminal run.
+- SM-02: All non-live tests and type checks pass.
+- SM-03: Zero unauthorized or duplicate orders in the security test suite.
+- SM-04: Every price, total, and availability statement traceable to a backend
+  result.
+- SM-05: A developer can explain the LLM/backend boundary by reading the docs and
+  code without reverse-engineering prompts.

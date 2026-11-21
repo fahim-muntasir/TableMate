@@ -1,0 +1,675 @@
+# TableMate — Technical Decisions
+
+**Status:** Proposed, awaiting human approval
+**Version:** 1.0
+**Date:** 2026-11-21
+**Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
+`docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
+`docs/TESTING_STRATEGY.md`
+
+---
+
+## 1. Purpose and format
+
+This document records decisions that shape the implementation. Each decision
+follows a short ADR-style format:
+
+- **Context** — why a choice is needed.
+- **Decision** — what was chosen.
+- **Alternatives considered** — what was rejected and why.
+- **Consequences** — costs and constraints the team accepts.
+- **Status** — proposed, accepted, or superseded.
+
+Decisions marked *proposed* are not binding until the human owner approves the
+plan. Verified facts about the installed SDK are separated from assumptions.
+
+---
+
+## 2. Decision index
+
+| ID | Decision | Status |
+| --- | --- | --- |
+| ADR-001 | One agent, one restaurant, one session per process | Proposed |
+| ADR-002 | Layered architecture with deterministic services | Proposed |
+| ADR-003 | Tools are thin adapters with a standard result envelope | Proposed |
+| ADR-004 | Session identity comes only from `RunContext` | Proposed |
+| ADR-005 | Drafts are immutable priced snapshots | Proposed |
+| ADR-006 | Two independent confirmation gates | Proposed |
+| ADR-007 | Idempotency keyed by draft ID and draft version | Proposed |
+| ADR-008 | In-memory state with synchronous service mutations | Proposed |
+| ADR-009 | Integer cents and USD only | Proposed |
+| ADR-010 | Conversation memory is separate from business state | Proposed |
+| ADR-011 | SDK default model, no hardcoded model name | Proposed |
+| ADR-012 | Serial tool execution within a turn | Proposed |
+| ADR-013 | No streaming in the MVP | Proposed |
+| ADR-014 | Small custom logger instead of a logging framework | Proposed |
+| ADR-015 | Vitest and `ScriptedModel` for deterministic tests | Proposed |
+| ADR-016 | ESM, NodeNext, strict TypeScript | Proposed |
+| ADR-017 | Static availability with no inventory reservation | Proposed |
+| ADR-018 | Deterministic recommendation scoring | Proposed |
+| ADR-019 | CLI renders authoritative state, not model prose | Proposed |
+| ADR-020 | SDK tracing disabled by default | Proposed |
+| ADR-021 | Minimal dependency set | Proposed |
+
+---
+
+## 3. ADR-001 — One agent, one restaurant, one session per process
+
+**Context.** The project is a learning exercise about reliable agentic design.
+Multiple agents, tenants, or sessions add coordination and isolation problems
+that obscure the core lesson.
+
+**Decision.** The MVP has exactly one agent (`TableMate Waiter`), one fictional
+restaurant (`TableMate Bistro`), one mock menu, and one customer session per
+process. The session store is still keyed by session ID so isolation can be
+tested with two sessions.
+
+**Alternatives considered.**
+
+- Multi-agent specialization (menu expert, order expert): rejected as scope
+  creep and a source of ambiguous authority.
+- Multi-tenant restaurant support: rejected; it requires tenancy in every
+  service and has no learning value for the MVP.
+- Multiple concurrent customer sessions in one process: rejected for the CLI,
+  but the store API supports it for tests.
+
+**Consequences.**
+
+- Simple wiring and a small surface area.
+- Session isolation must be proven by tests even though the CLI creates one
+  session.
+- Adding tenants later requires a restaurant ID in context and services.
+
+---
+
+## 4. ADR-002 — Layered architecture with deterministic services
+
+**Context.** LLMs are probabilistic. Prices, availability, totals, and order
+authorization must be reproducible and auditable.
+
+**Decision.** Use the layers defined in `docs/ARCHITECTURE.md`:
+
+```text
+cli -> agent -> services -> domain
+cli -> services
+services -> domain, data, session
+agent -> domain, services, session, SDK, zod
+domain -> no app-layer imports
+```
+
+Only `src/index.ts` constructs concrete dependencies. Services never import the
+SDK. Tools never contain business rules.
+
+**Alternatives considered.**
+
+- Business logic inside tool `execute` functions: rejected because it couples
+  rules to the model interface and makes them hard to test.
+- A single "agent service" that owns everything: rejected; it hides the
+  authority boundary.
+- Framework-style dependency injection container: rejected as unnecessary for a
+  small codebase.
+
+**Consequences.**
+
+- More files, but each is small and testable.
+- Import direction must be reviewed; a lint rule is optional and not planned.
+- The CLI can be replaced without touching business logic.
+
+---
+
+## 5. ADR-003 — Tools are thin adapters with a standard result envelope
+
+**Context.** Tool results are the model's only window into business state. They
+must be predictable, compact, and safe.
+
+**Decision.** Every tool:
+
+1. validates input with a strict Zod schema,
+2. reads `sessionId` from `RunContext`,
+3. calls exactly one service method,
+4. returns `{ ok: true, data }` or
+   `{ ok: false, error: { code, message, retryable } }`.
+
+Tools accept no session, price, total, discount, or confirmation token.
+
+**Alternatives considered.**
+
+- Throwing exceptions into the SDK: rejected; error shapes vary and may leak
+  internals.
+- Returning raw domain objects with methods: rejected; not JSON-serializable and
+  leaks internals.
+- One mega-tool with an `action` field: rejected; weaker schemas and worse model
+  guidance.
+
+**Consequences.**
+
+- The model must check `ok`; the instruction says so and tests assert it.
+- Error codes become a stable contract shared by services, tools, and tests.
+- Adding a tool means adding a schema, a service call, and tests.
+
+---
+
+## 6. ADR-004 — Session identity comes only from `RunContext`
+
+**Context.** A model can be tricked into supplying any session ID. Accepting one
+would break isolation.
+
+**Decision.** Tool schemas have no `sessionId` field. Tools read
+`runContext.context.sessionId`. Services require a session ID argument supplied
+by the tool. Unknown sessions throw `SESSION_NOT_FOUND`. Cross-session draft
+lookups return `DRAFT_NOT_FOUND` to avoid leaking existence.
+
+**Alternatives considered.**
+
+- A session ID in tool input: rejected as a direct security hole.
+- A global mutable "current session": rejected; hidden state and unsafe in
+  tests.
+- Passing the session through the conversation: rejected; the model could
+  tamper with it.
+
+**Consequences.**
+
+- Tools are slightly less convenient to call in isolation; tests construct a
+  `RunContext` or call services directly.
+- Session isolation is testable and explicit.
+
+---
+
+## 7. ADR-005 — Drafts are immutable priced snapshots
+
+**Context.** A customer confirms specific contents at a specific price. If the
+cart or menu changes underneath, the confirmation is meaningless.
+
+**Decision.** `create_order_draft` snapshots line names, unit prices, quantities,
+line totals, item count, subtotal, total, currency, and a cart fingerprint. The
+draft is immutable. A cart mutation or a newer draft marks the open draft
+`stale`. Only an `open` draft can be placed.
+
+**Alternatives considered.**
+
+- Recompute the order from the live cart at placement: rejected; the customer
+  would confirm one thing and receive another.
+- Store only a cart reference: rejected; later cart edits would silently change
+  the order.
+- Allow draft mutation: rejected; it complicates confirmation and idempotency.
+
+**Consequences.**
+
+- A price change requires a new draft.
+- Stale drafts are a normal, expected state, not an error condition in the UI.
+- Draft storage is slightly larger; irrelevant in memory.
+
+---
+
+## 8. ADR-006 — Two independent confirmation gates
+
+**Context.** Instructions can be ignored or overridden. SDK approval is a
+framework feature and could be misconfigured. Order placement is the highest-risk
+operation.
+
+**Decision.** Require both:
+
+1. `place_order` is defined with `needsApproval: true`, so the SDK pauses for an
+   application decision.
+2. `orderService.placeOrder` requires a valid, single-use grant bound to
+   `(sessionId, draftId, draftVersion)`, issued only by the CLI after the
+   customer types `yes` or `y`.
+
+The grant expires after 10 minutes and is consumed atomically with order
+creation. Approval alone is not authorization.
+
+**Alternatives considered.**
+
+- SDK approval only: rejected; a single misconfiguration or a code path that
+  bypasses the runner would remove the gate.
+- Backend grant only: rejected; the model could call `place_order` without the
+  customer seeing a prompt.
+- Instruction-only confirmation: rejected outright; it is not a control.
+- A confirmation token supplied by the model: rejected; the model must not hold
+  authorization.
+
+**Consequences.**
+
+- Slightly more complex runner and order service.
+- Two failure modes to test: missing approval and missing grant.
+- The design survives a fully compromised model.
+
+---
+
+## 9. ADR-007 — Idempotency keyed by draft ID and draft version
+
+**Context.** Users repeat "yes". Networks retry. A duplicate order is a serious
+bug.
+
+**Decision.** The idempotency key is `draftId + ':' + draftVersion`. If an order
+already exists for the key, `placeOrder` returns it with `alreadyPlaced: true`
+instead of creating another. The grant is single-use, and the draft transitions
+to `placed` before returning.
+
+**Alternatives considered.**
+
+- Idempotency by cart contents: rejected; identical carts can be legitimately
+  ordered twice at different times.
+- A client-supplied request ID: rejected; the model must not supply
+  authorization-adjacent values, and the CLI does not need one.
+- No idempotency, rely on UI: rejected; not a guarantee.
+
+**Consequences.**
+
+- Replays are safe and observable.
+- A draft can produce at most one order for its lifetime.
+- Sequential orders require a new draft, which is the intended flow.
+
+---
+
+## 10. ADR-008 — In-memory state with synchronous service mutations
+
+**Context.** The MVP must be simple and deterministic. A database adds setup,
+transactions, and failure modes.
+
+**Decision.** Store sessions, carts, drafts, grants, and orders in an in-memory
+`Map`. Service methods are synchronous and complete their check-and-commit
+without `await`. Order placement validates and commits in one synchronous
+sequence. SDK tool execution is serialized with
+`maxFunctionToolConcurrency: 1`.
+
+**Alternatives considered.**
+
+- SQLite: rejected for the MVP; persistence is out of scope and adds schema and
+  migration work.
+- Async store with locks: rejected; unnecessary for a single-threaded in-memory
+  store.
+- File-based JSON: rejected; concurrency and corruption risks without learning
+  value.
+
+**Consequences.**
+
+- Restarting loses all state. This is documented and expected.
+- A future async store must add a transaction or per-session mutex and update
+  the atomicity tests.
+- Tests are fast and deterministic.
+
+---
+
+## 11. ADR-009 — Integer cents and USD only
+
+**Context.** Floating-point money produces rounding errors and ambiguous
+totals.
+
+**Decision.** All amounts are integer cents. A `Currency` type is fixed to
+`'USD'`. Formatting happens only in `src/domain/money.ts` and the CLI renderer.
+There is no tax, tip, or service charge; `totalCents === subtotalCents`.
+
+**Alternatives considered.**
+
+- Floating-point dollars: rejected; incorrect for money.
+- A decimal library: rejected; integer cents are sufficient and dependency-free.
+- Multi-currency: rejected; out of scope.
+
+**Consequences.**
+
+- All arithmetic is exact.
+- Menu data and tests use cents, which is slightly less readable; formatting
+  helpers mitigate this.
+- Changing currency later requires a deliberate data migration.
+
+---
+
+## 12. ADR-010 — Conversation memory is separate from business state
+
+**Context.** The SDK can store conversation history. Business state must be
+authoritative and inspectable.
+
+**Decision.** Use the SDK `MemorySession` for conversation items. Use
+`SessionStore` for cart, drafts, grants, and orders. Never derive a business fact
+from conversation history.
+
+**Alternatives considered.**
+
+- Store business state in conversation memory: rejected; it is model-facing and
+  not a reliable store.
+- Disable conversation memory: rejected; multi-turn references ("the second
+  one") need history.
+- Persist conversation memory: rejected; no persistence in the MVP.
+
+**Consequences.**
+
+- Two stores to wire, with a clear split of responsibility.
+- Tests can exercise business state without any conversation.
+
+---
+
+## 13. ADR-011 — SDK default model, no hardcoded model name
+
+**Context.** Model names change and availability varies by account. Hardcoding
+one creates unnecessary breakage.
+
+**Decision.** Omit `model` unless `OPENAI_MODEL` is set. The config module
+validates the variable. No model identifier appears in business code.
+
+**Alternatives considered.**
+
+- Hardcode a specific model: rejected; brittle and outside the product concern.
+- Require `OPENAI_MODEL`: rejected; adds setup friction with no MVP benefit.
+
+**Consequences.**
+
+- Behavior may vary with the SDK default. Agent tests use a scripted model, so
+  they are unaffected.
+- Cost and latency depend on the default; document it at implementation time.
+
+**Unverified.** The exact default model identifier in `@openai/agents@0.22.0`
+must be confirmed from the installed package or official docs before it is
+documented as fact.
+
+---
+
+## 14. ADR-012 — Serial tool execution within a turn
+
+**Context.** A model can request several tool calls in one turn. Parallel cart
+mutations could interleave or produce surprising orderings.
+
+**Decision.** Set `toolExecution.maxFunctionToolConcurrency: 1`. Tools execute
+sequentially in the order requested.
+
+**Alternatives considered.**
+
+- Parallel execution: rejected; the performance gain is irrelevant for in-memory
+  operations and the determinism loss is real.
+- Per-tool locking: rejected; unnecessary complexity when serialization is
+  available.
+
+**Consequences.**
+
+- Slightly slower turns with many tool calls.
+- Cart and draft transitions have a single, obvious order.
+- Tests can assert tool sequences deterministically.
+
+---
+
+## 15. ADR-013 — No streaming in the MVP
+
+**Context.** Streaming improves perceived latency but complicates the CLI,
+approval flow, and authoritative rendering.
+
+**Decision.** The runner returns a complete response per turn. No token
+streaming.
+
+**Alternatives considered.**
+
+- Stream model text: rejected for the MVP; the draft/approval flow needs a
+  stable point to render authoritative panels.
+- Stream only long menu lists: rejected; inconsistent UX.
+
+**Consequences.**
+
+- Higher perceived latency for long answers.
+- Simpler error handling and testing.
+- Streaming can be added later without changing services.
+
+---
+
+## 16. ADR-014 — Small custom logger instead of a logging framework
+
+**Context.** The app needs structured logs, levels, and redaction. A framework
+adds a dependency and configuration.
+
+**Decision.** Implement `src/logging/logger.ts` with JSON lines to stderr,
+levels, child contexts, and key-based redaction. Chat output stays on stdout.
+
+**Alternatives considered.**
+
+- `pino` or `winston`: rejected; unnecessary for a learning MVP and subject to
+  the dependency policy.
+- `console.log`: rejected; no levels, no redaction, wrong stream.
+
+**Consequences.**
+
+- About 100 lines to own and test.
+- Redaction is key-based, not content-based; documented as a limitation.
+- Swapping in a framework later is localized.
+
+---
+
+## 17. ADR-015 — Vitest and `ScriptedModel` for deterministic tests
+
+**Context.** Agent tests must run in CI without an API key and without
+nondeterminism.
+
+**Decision.** Use Vitest as the runner. Use `ScriptedModel`,
+`assistantMessage`, and `functionCall` from `@openai/agents/testing` for agent
+tests, finishing with `model.assertComplete()`. Disable tracing in tests.
+
+**Alternatives considered.**
+
+- Jest: rejected; the project brief requires Vitest and Vitest fits the ESM/TS
+  setup.
+- Live model tests in CI: rejected; cost, flakiness, and secret handling.
+- Hand-rolled fake SDK: rejected; the SDK provides a documented testing surface.
+
+**Consequences.**
+
+- Vitest must be installed in Phase 0.
+- If `ScriptedModel` cannot express the approval/resume flow, a small fake
+  `Model` is allowed with a documented reason.
+- Coverage tooling comes from Vitest's built-in coverage.
+
+**Unverified.** The installed Vitest version, its Node 22 support, and its
+compatibility with TypeScript 7.0.2 must be confirmed in Phase 0. The planned
+major version must not be asserted until installed.
+
+---
+
+## 18. ADR-016 — ESM, NodeNext, strict TypeScript
+
+**Context.** The project uses modern Node and the SDK ships ESM-friendly types.
+Module configuration mistakes cause runtime failures that typechecking misses.
+
+**Decision.** `"type": "module"`, `module: "nodenext"`,
+`moduleResolution: "nodenext"`, relative imports with `.js` extensions,
+`verbatimModuleSyntax: true`, and strict flags including
+`noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`.
+
+**Alternatives considered.**
+
+- CommonJS: rejected; the SDK and modern tooling favor ESM.
+- Bundler resolution: rejected; this is a Node CLI, not a bundled app.
+- Relaxing strict flags: rejected; they catch real bugs in state transitions.
+
+**Consequences.**
+
+- `.js` extensions in TypeScript imports look unusual but are required.
+- Some third-party types may need care; none are expected in the MVP.
+- Build and typecheck use separate configs.
+
+**Verified.** The repository currently has TypeScript `7.0.2`, Node `v22.23.1`,
+and npm `10.9.8`. The exact flag behavior under TypeScript 7 must be confirmed in
+Phase 0, since this is a new major version.
+
+---
+
+## 19. ADR-017 — Static availability with no inventory reservation
+
+**Context.** Real inventory requires reservations, expiry, and reconciliation.
+The product lesson is the authority boundary, not inventory management.
+
+**Decision.** `stockQuantity` is static mock data. Availability is checked on
+add-to-cart, draft creation, and placement. Stock is never decremented or
+reserved.
+
+**Alternatives considered.**
+
+- Decrement on order: rejected; makes tests order-dependent and implies
+  durability the MVP does not have.
+- Reserve at draft time with expiry: rejected; adds a second expiry mechanism.
+
+**Consequences.**
+
+- The same item can be ordered repeatedly in a session.
+- Availability checks are still meaningful for unavailable and low-stock items.
+- Real inventory is a documented future extension.
+
+---
+
+## 20. ADR-018 — Deterministic recommendation scoring
+
+**Context.** Recommendations should feel helpful but must be explainable and
+reproducible.
+
+**Decision.** Filter deterministically, then score by preferred-tag matches.
+Sort by score descending, price ascending, then name. Generate `matchReasons`
+from the applied rules. The model explains results; it does not rank or add
+items.
+
+**Alternatives considered.**
+
+- Let the model choose from the full menu: rejected; hallucination and
+  inconsistent filtering.
+- Embeddings or vector search: rejected; out of scope and nondeterministic.
+- Random tie-breaking: rejected; tests and UX need stability.
+
+**Consequences.**
+
+- Recommendations are modest but trustworthy.
+- The model's role is explanation, which is easy to test.
+- Better ranking can be added behind the same tool contract.
+
+---
+
+## 21. ADR-019 — CLI renders authoritative state, not model prose
+
+**Context.** A model can misstate a total even when the tool returned the right
+one.
+
+**Decision.** After cart, draft, and order operations, the CLI renders panels
+built from service data. Prices and totals appear there. The model's prose is
+conversational and never the only source of numbers.
+
+**Alternatives considered.**
+
+- Trust the model to quote tool output: rejected; no guarantee.
+- Suppress model prose entirely: rejected; the conversation is the product.
+- Render only on request: rejected; confirmation needs a stable summary.
+
+**Consequences.**
+
+- Slightly more CLI code and tests.
+- The customer always sees the truth, even if the model errs.
+- The renderer must not accept numbers from model arguments.
+
+---
+
+## 22. ADR-020 — SDK tracing disabled by default
+
+**Context.** Tracing can export prompts and tool payloads to an external
+service. That is a privacy and secret-handling risk.
+
+**Decision.** Default `TRACING_ENABLED=false`. Tests always disable tracing.
+When enabled, use a workflow name and avoid sensitive payloads.
+
+**Alternatives considered.**
+
+- Tracing on by default: rejected; unexpected data export.
+- No tracing support at all: rejected; it is a useful development aid.
+
+**Consequences.**
+
+- Debugging model behavior requires an explicit opt-in.
+- The exact option for excluding sensitive payloads must be verified against the
+  installed SDK before enabling tracing in documentation.
+
+---
+
+## 23. ADR-021 — Minimal dependency set
+
+**Context.** Every dependency adds maintenance, security surface, and setup
+cost. The project brief names the approved stack.
+
+**Decision.** Runtime dependencies: `@openai/agents`, `zod`, `dotenv`.
+Development: `typescript`, `tsx`, `@types/node`, `vitest`. No others without a
+written justification in this document and human approval.
+
+**Alternatives considered.**
+
+- CLI frameworks (`commander`, `ink`): rejected; `readline/promises` is
+  sufficient.
+- Validation alternatives (`ajv`, `valibot`): rejected; Zod is already required
+  by the SDK integration.
+- Test doubles libraries: rejected; Vitest and the SDK testing surface suffice.
+
+**Consequences.**
+
+- A little more hand-written code for the REPL and logger.
+- A small, auditable dependency tree.
+- Any new dependency requires an ADR entry.
+
+---
+
+## 24. Verified SDK facts
+
+Verified against installed type definitions or official documentation at
+documentation time:
+
+| Capability | Verified detail |
+| --- | --- |
+| Package | `@openai/agents@0.22.0` installed |
+| Agent | `Agent` accepts `name`, `instructions`, `tools`, optional `model` |
+| Tool | `tool()` accepts `name`, `description`, `parameters` (Zod), `execute`, `needsApproval`, `timeoutMs`, `errorFunction` |
+| Execution | `run(agent, input, options)` and `Runner`; options include `context`, `session`, `maxTurns` |
+| Concurrency | `toolExecution.maxFunctionToolConcurrency` exists |
+| Sessions | `MemorySession` provides in-process history |
+| Interruptions | `result.interruptions`, `result.state.approve(...)`, `result.state.reject(...)`, resume with `run(agent, result.state, ...)` |
+| Testing | `ScriptedModel`, `assistantMessage`, `functionCall` exported from `@openai/agents/testing`; `functionCall` requires a `callId` |
+| Tracing | `Runner({ tracingDisabled: true })`, `setTracingDisabled(true)`, tracing-disable environment support, and `RunConfig.traceIncludeSensitiveData` |
+| Context | `new RunContext(context)` can be constructed in tests to invoke tool callbacks directly |
+| Approval normalization | `tool({ needsApproval: true })` normalizes the returned tool's `needsApproval` to an async function |
+
+## 25. Unverified items
+
+These must be confirmed during Phase 0 or the relevant task. Do not present them
+as facts until verified.
+
+1. Whether `ScriptedModel` can drive the full approval/interruption/resume flow.
+   Fallback: a small fake `Model`, documented here.
+2. The exact default model identifier used when `model` is omitted.
+3. Whether strict object schemas reject unknown fields end to end through the
+   SDK's JSON-schema conversion. Test with an injected extra field.
+4. Exact behavior of `result.state.reject` messages as seen by the model.
+5. Whether `maxTurns` counts tool-call rounds or model responses; the runner
+   behavior must be tested, not assumed.
+6. The installed Vitest version, its Node 22 support, and its compatibility with
+   TypeScript 7.0.2. Confirm in Phase 0; do not assert a major version before
+   installing it.
+
+---
+
+## 26. Rejected global alternatives
+
+| Alternative | Why rejected |
+| --- | --- |
+| Next.js or Express UI | Out of scope; the product is a terminal app |
+| PostgreSQL or Redis | Persistence is out of scope; in-memory is sufficient |
+| LangGraph or another orchestration framework | Adds a second abstraction over the SDK with no MVP need |
+| MCP servers | Explicitly excluded; introduces external tools and trust boundaries |
+| Docker | Local Node app; no deployment target in the MVP |
+| Multi-agent architecture | Ambiguous authority and unnecessary coordination |
+| Payment integration | Security and compliance scope far beyond the learning goal |
+| Client-side price calculation | Violates backend authority |
+
+---
+
+## 27. Future decisions (not approved)
+
+If the product grows, these will need new ADRs:
+
+- persistence adapter and transaction strategy,
+- multi-tenant restaurant scoping,
+- real inventory reservation semantics,
+- streaming and incremental rendering,
+- evaluation harness with live models,
+- observability export,
+- internationalization,
+- accessibility for terminal users.
+
+No future decision may weaken the confirmation gate or move business authority
+into the model.
