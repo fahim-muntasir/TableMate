@@ -1,10 +1,10 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: PRE-DEVELOPMENT.**
-> This repository contains product, architecture, and implementation-planning
-> documents only. Do not implement application features, generate the agent
-> runtime, create tools, or add business logic until the human owner explicitly
-> approves the implementation plan.
+> **Status: PHASE 0 COMPLETE (application foundation).**
+> Tooling, configuration, logging, and a minimal entry point are implemented and
+> verified. Restaurant features, domain logic, services, tools, and the agent
+> runtime are not implemented. Do not start Phase 1 or any later milestone
+> without explicit approval from the human owner.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -47,18 +47,22 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified before this documentation set was written:
+Verified after Phase 0 (2026-11-22):
 
-- `package.json` exists with `@openai/agents@^0.22.0`, `zod@^4.6.7`, `dotenv`,
-  `tsx`, TypeScript, and `@types/node`.
-- No `src/` directory and no application code exist.
-- No test framework is installed. Vitest is required by the project brief and
-  must be added in Phase 0 of the implementation plan.
-- `tsconfig.json` is a starter configuration. It has `types: []`, no `rootDir`
-  or `outDir`, and no build/test split. Phase 0 fixes this.
-- `.env.example` exists but is empty. Phase 0 documents the required variables.
-- The repository is not currently a git repository. Do not assume git commands
-  work.
+- `package.json` is ESM (`"type": "module"`) with scripts for `dev`, `build`,
+  `start`, `typecheck`, `test`, `test:watch`, and `check`.
+- Installed: `@openai/agents@0.22.0`, `zod@4.6.7`, `dotenv@18.0.10`,
+  `typescript@7.0.2`, `tsx`, `@types/node@^22.12.0`, and `vitest@5.1.1`.
+- `src/` contains only foundation modules: `config/log-level.ts`,
+  `config/env.ts`, `logging/logger.ts`, and `index.ts`. There is no restaurant
+  domain, service, tool, agent, or CLI code yet.
+- `tests/` contains foundation unit tests for configuration and logging.
+- `tsconfig.json` is the strict typecheck configuration with `noEmit`.
+  `tsconfig.build.json` emits `dist/` from `src/`.
+- `.env.example` documents `OPENAI_API_KEY`, `OPENAI_MODEL`, `LOG_LEVEL`, and
+  `TRACING_ENABLED`.
+- The repository is a git repository. A local `.env` exists and is ignored;
+  never read, print, or commit it.
 
 Do not claim that an implementation detail exists until you have verified it in
 the repository or in the installed package's type definitions.
@@ -263,7 +267,8 @@ or multi-agent frameworks to the MVP.
 
 ## 7. Testing requirements
 
-- Vitest is the test runner. Add it in Phase 0; it is not installed yet.
+- Vitest 5.1.1 is the test runner. It is installed and configured in
+  `vitest.config.ts` with `tests/setup.ts`.
 - Every business rule needs a unit test.
 - Every cross-service workflow needs an integration test.
 - Every tool contract needs a validation test and a happy-path execution test.
@@ -423,8 +428,9 @@ These rules are mandatory:
    understanding it and getting approval.
 10. **Explain important architectural decisions.** Record them in
     `docs/TECHNICAL_DECISIONS.md`.
-11. **Do not implement application features during the pre-development phase.**
-    Documentation and planning only, until the human owner approves.
+11. **Do not implement application features outside the approved milestone.**
+    Documentation and planning only, until the human owner approves each
+    milestone.
 12. **Do not invent SDK APIs, method names, configuration options, or examples.**
     Verify against the installed type definitions or official documentation. Mark
     anything unverified.
@@ -497,8 +503,10 @@ Current verified local environment:
 - npm `10.9.8`
 - `@openai/agents` `0.22.0` installed
 - Zod `4.6.7` installed
+- TypeScript `7.0.2` installed
+- Vitest `5.1.1` installed
 
-Planned scripts (to be added in Phase 0; they do not exist yet):
+Implemented scripts:
 
 ```bash
 npm run dev        # tsx src/index.ts
@@ -510,7 +518,7 @@ npm run test:watch # vitest
 npm run check      # typecheck + test
 ```
 
-Planned environment variables (documented in `.env.example` in Phase 0):
+Environment variables (documented in `.env.example`):
 
 ```bash
 OPENAI_API_KEY=sk-...        # required; never commit
@@ -519,8 +527,8 @@ LOG_LEVEL=info               # debug | info | warn | error
 TRACING_ENABLED=false        # opt-in SDK tracing
 ```
 
-Do not claim these scripts or variables are implemented until Phase 0 is
-complete and verified.
+These scripts and variables are implemented and verified as of Phase 0. Do not
+add scripts, dependencies, or coverage tooling without approval.
 
 ---
 

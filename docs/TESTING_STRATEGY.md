@@ -45,16 +45,16 @@ agent in security tests. That redundancy is intentional for the critical path.
 
 ## 3. Tooling and configuration
 
-- **Runner:** Vitest.
+- **Runner:** Vitest `5.1.1` (installed and configured).
 - **Assertions:** Vitest's `expect`.
-- **Coverage:** Vitest coverage with the V8 provider.
+- **Coverage:** planned. `@vitest/coverage-v8` is not installed in Phase 0.
 - **Type checking:** `tsc --noEmit`, run separately from tests.
 - **Agent tests:** `ScriptedModel` from `@openai/agents/testing`.
 - **Tracing:** disabled in every test.
 - **Network:** no test may make a network call. Live evaluations, if added
   later, are opt-in and skipped by default.
 
-### 3.1 `vitest.config.ts` requirements
+### 3.1 `vitest.config.ts` (implemented)
 
 ```ts
 export default defineConfig({
@@ -64,18 +64,17 @@ export default defineConfig({
     setupFiles: ['tests/setup.ts'],
     testTimeout: 10_000,
     hookTimeout: 10_000,
-    coverage: {
-      provider: 'v8',
-      include: ['src/**/*.ts'],
-      exclude: ['src/index.ts', 'src/config/env.ts'],
-    },
   },
 });
 ```
 
-`src/index.ts` is excluded because it is the composition root and is covered by a
-startup integration test instead of line coverage. `src/config/env.ts` is
-excluded because it reads the process environment; its schema is tested directly.
+Coverage is deliberately not configured in Phase 0. When coverage is approved,
+add `@vitest/coverage-v8` and a `coverage` block with provider `v8`, include
+`src/**/*.ts`, and exclude `src/index.ts` and `src/config/env.ts`.
+
+`src/index.ts` is excluded from line coverage because it is the composition root
+and is covered by startup verification. `src/config/env.ts` is exercised through
+the pure `parseEnv` function, so its schema is tested directly.
 
 ### 3.2 `tests/setup.ts` requirements
 
@@ -97,9 +96,21 @@ npm test                       # full suite
 npm run test:watch             # watch mode
 npx vitest run tests/unit      # one layer
 npx vitest run tests/unit/services/order.service.test.ts
-npx vitest run --coverage      # coverage report
 npm run typecheck              # types only
 ```
+
+Coverage commands are intentionally omitted until `@vitest/coverage-v8` is
+approved and installed.
+
+### 3.4 Phase 0 test scope (implemented)
+
+| File | Coverage |
+| --- | --- |
+| `tests/unit/config/env.test.ts` | valid parse, defaults, missing/blank key, invalid level, tracing flags, empty model, unknown variables, no secret leakage |
+| `tests/unit/logging/logger.test.ts` | record shape, level filtering, redaction, child context, circular values, error serialization, depth limit, stderr-only output |
+
+Startup behavior is verified by running the built app with valid configuration
+(exit `0`) and from a directory without `.env` or `OPENAI_API_KEY` (exit `1`).
 
 ---
 

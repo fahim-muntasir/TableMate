@@ -62,6 +62,13 @@ Phase 5 is complete.
 **Goal:** Make the repository buildable and testable before any business code is
 written.
 
+**Status: complete (2026-11-22).** Implemented `package.json` scripts, ESM,
+`tsconfig.json`, `tsconfig.build.json`, `vitest.config.ts`, `tests/setup.ts`,
+`src/config/env.ts`, `src/logging/logger.ts`, `src/index.ts`, `.env.example`, and
+foundation tests. `npm run typecheck`, `npm test`, and `npm run build` pass.
+Valid configuration starts the app with exit code `0`; missing or invalid
+configuration prints a safe error and exits with code `1`.
+
 ### T0.1 — Package scripts, ESM, and Vitest
 
 - **Size:** S
@@ -901,13 +908,12 @@ The implementation plan is complete when:
 
 ---
 
-## 16. Recommended first task
+## 16. Recommended next task
 
-**T0.1 — Package scripts, ESM, and Vitest.**
+**T1.1 — Domain types.**
 
-It is the smallest change that unblocks everything else, it does not touch
-business logic, and it produces immediate verifiable evidence (`npm run
-typecheck`, `npm test`). After it, T0.2 and T0.3 can proceed.
+Phase 0 is complete. T1.1 is the smallest change that unblocks the deterministic
+core: it defines shared types without runtime behavior. T1.2 and T1.3 follow.
 
-Do not start T0.1 until the human owner approves this plan and confirms the
-open questions in `docs/PRD.md` section 16 that affect tooling or scope.
+Do not start T1.1 until the human owner approves Phase 1 and confirms the open
+questions in `docs/PRD.md` section 16 that affect scope.

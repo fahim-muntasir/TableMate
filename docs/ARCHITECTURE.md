@@ -1,11 +1,17 @@
 # TableMate — System Architecture
 
-**Status:** Pre-development design
-**Version:** 1.0
-**Date:** 2026-11-21
+**Status:** Phase 0 (application foundation) implemented; later phases are design-only
+**Version:** 1.1
+**Date:** 2026-11-22
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
+
+**Implementation status (2026-11-22):** Phase 0 is implemented and verified:
+strict TypeScript/ESM configuration, npm scripts, Vitest, `src/config/env.ts`,
+`src/logging/logger.ts`, and a one-shot `src/index.ts`. The domain, service,
+tool, agent, and CLI layers described below remain design-only and must not be
+implemented without approval.
 
 ---
 
@@ -914,7 +920,7 @@ Do not implement these without a new decision record and human approval.
 
 ---
 
-## 16. Directory structure (planned)
+## 16. Directory structure (current and planned)
 
 ```text
 TableMate-agent/
@@ -922,9 +928,9 @@ TableMate-agent/
   README.md
   package.json
   tsconfig.json
-  tsconfig.build.json          # added in Phase 0
-  vitest.config.ts             # added in Phase 0
-  .env.example                 # filled in Phase 0
+  tsconfig.build.json          # Phase 0
+  vitest.config.ts             # Phase 0
+  .env.example                 # Phase 0
   docs/
     PRD.md
     ARCHITECTURE.md
@@ -935,6 +941,7 @@ TableMate-agent/
   src/
     index.ts
     config/env.ts
+    config/log-level.ts
     domain/{types,money,errors}.ts
     data/menu.ts
     services/*.service.ts
@@ -951,8 +958,11 @@ TableMate-agent/
     cli/
 ```
 
-The `src/` tree does not exist yet. It is the approved target layout for
-implementation, not a claim about the current repository.
+The following files exist today: `src/index.ts`, `src/config/log-level.ts`,
+`src/config/env.ts`, `src/logging/logger.ts`, `tests/setup.ts`,
+`tests/unit/config/env.test.ts`, and `tests/unit/logging/logger.test.ts`. The
+rest of the tree is the approved target layout for later phases, not a claim
+about the current repository.
 
 ---
 
@@ -975,11 +985,11 @@ The following SDK capabilities were verified in the installed
 - `Runner({ tracingDisabled: true })` for tests. `RunConfig` also exposes
   `traceIncludeSensitiveData`, which keeps spans but omits sensitive payloads.
 - `new RunContext(context)` for tests that invoke tool callbacks directly.
+- Vitest `5.1.1` runs the foundation suite on Node `v22.23.1` with TypeScript
+  `7.0.2`.
 
 Items that still require implementation-time verification:
 
 - Whether `ScriptedModel` can express the exact approval/resume flow end to end.
   If not, use a small fake `Model` and document why.
 - The exact default model name and model availability. Do not hardcode it.
-- The installed Vitest version and its compatibility with the current toolchain.
-  Verify in Phase 0 before writing application code.

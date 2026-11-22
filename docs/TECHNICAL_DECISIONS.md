@@ -49,7 +49,8 @@ plan. Verified facts about the installed SDK are separated from assumptions.
 | ADR-018 | Deterministic recommendation scoring | Proposed |
 | ADR-019 | CLI renders authoritative state, not model prose | Proposed |
 | ADR-020 | SDK tracing disabled by default | Proposed |
-| ADR-021 | Minimal dependency set | Proposed |
+| ADR-021 | Minimal dependency set | Accepted |
+| ADR-022 | Environment loading and validation | Accepted (Phase 0) |
 
 ---
 
@@ -449,14 +450,15 @@ tests, finishing with `model.assertComplete()`. Disable tracing in tests.
 
 **Consequences.**
 
-- Vitest must be installed in Phase 0.
+- Vitest `5.1.1` is installed and configured in `vitest.config.ts`.
+- `tests/setup.ts` disables SDK tracing for every test run.
 - If `ScriptedModel` cannot express the approval/resume flow, a small fake
   `Model` is allowed with a documented reason.
-- Coverage tooling comes from Vitest's built-in coverage.
+- Coverage tooling is not installed in Phase 0. Adding `@vitest/coverage-v8` and
+  coverage thresholds requires approval and a plan update.
 
-**Unverified.** The installed Vitest version, its Node 22 support, and its
-compatibility with TypeScript 7.0.2 must be confirmed in Phase 0. The planned
-major version must not be asserted until installed.
+**Verified.** Vitest `5.1.1` runs the foundation suite on Node `v22.23.1` with
+TypeScript `7.0.2`.
 
 ---
 
@@ -482,9 +484,9 @@ Module configuration mistakes cause runtime failures that typechecking misses.
 - Some third-party types may need care; none are expected in the MVP.
 - Build and typecheck use separate configs.
 
-**Verified.** The repository currently has TypeScript `7.0.2`, Node `v22.23.1`,
-and npm `10.9.8`. The exact flag behavior under TypeScript 7 must be confirmed in
-Phase 0, since this is a new major version.
+**Verified.** The repository has TypeScript `7.0.2`, Node `v22.23.1`, and npm
+`10.9.8`. `npm run typecheck`, `npm test`, and `npm run build` pass with the
+strict flags above under TypeScript 7.
 
 ---
 
@@ -575,8 +577,8 @@ When enabled, use a workflow name and avoid sensitive payloads.
 **Consequences.**
 
 - Debugging model behavior requires an explicit opt-in.
-- The exact option for excluding sensitive payloads must be verified against the
-  installed SDK before enabling tracing in documentation.
+- `RunConfig.traceIncludeSensitiveData` is verified to exist; it must be set to
+  `false` whenever tracing is enabled.
 
 ---
 
@@ -605,7 +607,60 @@ written justification in this document and human approval.
 
 ---
 
-## 24. Verified SDK facts
+## 24. ADR-022 — Environment loading and validation
+
+**Status.** Accepted (Phase 0).
+
+**Context.** Configuration mistakes must fail fast, and secret values must never
+appear in logs, errors, tests, or documentation. Tests must also be independent
+of a developer's local `.env` file.
+
+**Decision.**
+
+- `.env` is loaded in exactly one place: `loadConfig()` in `src/config/env.ts`,
+  using `dotenv` with `quiet: true`.
+- `parseEnv(source)` is a pure function that validates an explicit
+  `Record<string, string | undefined>`. Tests call it directly and never load
+  `.env`.
+- The schema is Zod-based:
+  - `OPENAI_API_KEY` is required, trimmed, non-empty, and length-bounded.
+  - `OPENAI_MODEL` is optional; empty or whitespace-only becomes `undefined`.
+  - `LOG_LEVEL` is an enum with default `info`.
+  - `TRACING_ENABLED` accepts only `true` or `false` (case-insensitive), with
+    default `false`. An empty value means "use the default".
+- Validation failures throw `ConfigError`. Its message names the variable and
+  the allowed values, never the supplied value.
+- `src/index.ts` catches `ConfigError`, writes the safe message to stderr, and
+  exits with code `1`.
+- `.env` is ignored by Git; `.env.example` is tracked and documents every
+  variable with placeholders.
+
+**Alternatives considered.**
+
+- Reading `process.env` directly throughout the app: rejected; scattered,
+  untyped, and hard to test.
+- `z.coerce.boolean()` for `TRACING_ENABLED`: rejected because the string
+  `"false"` coerces to `true`.
+- Returning the raw `ZodError` or echoing supplied values: rejected; it can leak
+  secrets and internal paths.
+- Loading `.env` in test setup: rejected; tests would depend on local machine
+  state.
+- A configuration framework such as `convict`: rejected under the dependency
+  policy; Zod and `dotenv` are already present.
+
+**Consequences.**
+
+- `OPENAI_API_KEY` is required from Phase 0 onward, even though the agent does
+  not use it yet. This matches the documented contract and catches setup errors
+  early.
+- Adding a variable requires a schema change, an `.env.example` entry, and tests.
+- Configuration is read once at startup; there is no hot reload.
+- The parser deliberately ignores unknown environment variables, because
+  `process.env` always contains unrelated system values.
+
+---
+
+## 25. Verified SDK facts
 
 Verified against installed type definitions or official documentation at
 documentation time:
@@ -623,11 +678,12 @@ documentation time:
 | Tracing | `Runner({ tracingDisabled: true })`, `setTracingDisabled(true)`, tracing-disable environment support, and `RunConfig.traceIncludeSensitiveData` |
 | Context | `new RunContext(context)` can be constructed in tests to invoke tool callbacks directly |
 | Approval normalization | `tool({ needsApproval: true })` normalizes the returned tool's `needsApproval` to an async function |
+| Tooling | Node `v22.23.1`, npm `10.9.8`, TypeScript `7.0.2`, Vitest `5.1.1`, Zod `4.6.7`, `dotenv` `18.0.10` installed and verified |
 
-## 25. Unverified items
+## 26. Unverified items
 
-These must be confirmed during Phase 0 or the relevant task. Do not present them
-as facts until verified.
+These must be confirmed during the relevant task. Do not present them as facts
+until verified.
 
 1. Whether `ScriptedModel` can drive the full approval/interruption/resume flow.
    Fallback: a small fake `Model`, documented here.
@@ -637,13 +693,10 @@ as facts until verified.
 4. Exact behavior of `result.state.reject` messages as seen by the model.
 5. Whether `maxTurns` counts tool-call rounds or model responses; the runner
    behavior must be tested, not assumed.
-6. The installed Vitest version, its Node 22 support, and its compatibility with
-   TypeScript 7.0.2. Confirm in Phase 0; do not assert a major version before
-   installing it.
 
 ---
 
-## 26. Rejected global alternatives
+## 27. Rejected global alternatives
 
 | Alternative | Why rejected |
 | --- | --- |
@@ -658,7 +711,7 @@ as facts until verified.
 
 ---
 
-## 27. Future decisions (not approved)
+## 28. Future decisions (not approved)
 
 If the product grows, these will need new ADRs:
 
