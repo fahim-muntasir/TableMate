@@ -1,7 +1,8 @@
 # TableMate — Implementation Plan
 
-**Status:** Approved. Phase 0 and the Phase 1 menu work are complete; the
-read-only menu tools from Phase 5 are implemented early. Later phases remain.
+**Status:** Approved. Phase 0, Phase 1 menu work, read-only menu tools, and the
+Milestone 05 menu-only waiter agent are implemented. The broader Phase 6 order
+approval flow and Phase 7 terminal remain future work.
 **Version:** 1.2
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,

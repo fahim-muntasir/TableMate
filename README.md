@@ -6,8 +6,9 @@ recommendations, manage a cart, and place an order after explicit confirmation.
 
 ## Development status
 
-**Phase 0 (application foundation) is complete. The Phase 1 domain model and
-menu service are complete, and the read-only menu tools are implemented.**
+**Milestone 05 is implemented:** the TableMate Restaurant Waiter agent uses the
+read-only menu tools and configurable model, with scripted behavior coverage.
+The interactive terminal UI and cart/order workflow are not implemented yet.
 
 Implemented and verified:
 
@@ -29,10 +30,15 @@ Implemented and verified:
   `get_menu`, `get_menu_item`, `filter_menu`, and `check_availability`, each
   validating input with Zod and returning the shared `{ ok, data }` or
   `{ ok, error }` envelope.
+- a single `TableMate Restaurant Waiter` agent with separate, menu-only system
+  instructions, a safe runner configured through `OPENAI_MODEL`, and scripted
+  tests for menu retrieval, recommendations, availability, allergen filtering,
+  clarification, tool errors, and unregistered tools.
 
 Not implemented yet: money helpers, cart and order services, order
-confirmation, cart and order tools, the agent runtime, and the interactive
-terminal UI. The entry point is intentionally one-shot for this phase.
+confirmation, cart and order tools, and the interactive terminal UI. The entry
+point constructs the agent and reports readiness; interactive turns are not
+available until the terminal UI milestone.
 
 ## Requirements
 
@@ -56,7 +62,7 @@ cp .env.example .env
 ```
 
 Then set `OPENAI_API_KEY` in `.env`. Never commit `.env`; it is ignored by Git.
-The key is validated at startup but is not used until the agent milestone.
+The key is validated at startup and used when the agent makes model requests.
 
 ## Environment variables
 
@@ -102,7 +108,7 @@ stderr and a readiness line to stdout, then exits with code `0`:
 
 ```text
 {"timestamp":"...","level":"info","event":"app.start","fields":{...}}
-TableMate foundation ready. Configuration loaded; the interactive waiter is not implemented yet.
+TableMate Restaurant Waiter is ready. The interactive terminal UI is not implemented yet.
 ```
 
 With missing configuration it exits with code `1` and prints a safe message:
@@ -126,8 +132,11 @@ src/
   agent/tools/result.ts    Tool result envelope and error mapping
   agent/tools/menu.tools.ts Menu and availability tools
   agent/tools/index.ts     Tool-layer exports
+  agent/instructions.ts    Menu-only waiter instructions
+  agent/waiter-agent.ts    Single agent definition
+  agent/runner.ts          SDK runner and safe error mapping
   logging/logger.ts   JSON-lines logger with levels, context, and redaction
-  index.ts            Minimal entry point
+  index.ts            Composition root and startup entry point
 tests/
   setup.ts            Disables SDK tracing for every test run
   unit/config/        Configuration tests

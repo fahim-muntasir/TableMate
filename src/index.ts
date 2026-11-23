@@ -1,5 +1,8 @@
 import { ConfigError, loadConfig, parseEnv, type AppConfig } from './config/env.js';
 import { createLogger } from './logging/logger.js';
+import { createMenuService } from './services/menu.service.js';
+import { createMenuTools } from './agent/tools/index.js';
+import { createWaiterRunner } from './agent/runner.js';
 
 const APP_NAME = 'tablemate';
 
@@ -36,8 +39,22 @@ function main(): number {
     model: config.openAiModel ?? 'sdk-default',
   });
 
+  const menuService = createMenuService();
+  const menuTools = createMenuTools({ menuService, logger });
+  const waiter = createWaiterRunner({
+    tools: Object.values(menuTools),
+    model: config.openAiModel,
+    logger,
+    tracingEnabled: config.tracingEnabled,
+  });
+
+  logger.info('agent.ready', {
+    agent: waiter.agent.name,
+    toolCount: waiter.agent.tools.length,
+  });
+
   process.stdout.write(
-    'TableMate foundation ready. Configuration loaded; the interactive waiter is not implemented yet.\n',
+    'TableMate Restaurant Waiter is ready. The interactive terminal UI is not implemented yet.\n',
   );
   return 0;
 }

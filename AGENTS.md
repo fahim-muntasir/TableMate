@@ -1,11 +1,12 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: PHASE 1 IN PROGRESS (menu service and menu tools implemented).**
-> Phase 0 is complete. The domain types, Zod validation schemas, error taxonomy,
-> validated mock menu, deterministic menu service, and four read-only
-> menu/availability tools are implemented and verified. Money helpers, the
-> remaining services, the agent runtime, and the CLI are not implemented. Do not
-> start any later task or phase without explicit approval from the human owner.
+> **Status: Milestone 05 complete (menu-only restaurant agent).**
+> Phase 0 and the domain/menu foundation are complete. The validated mock menu,
+> deterministic menu service, four read-only menu/availability tools, configured
+> waiter agent, runner, and scripted menu-agent behavior tests are implemented.
+> Money helpers, cart/order services and tools, approval flow, and interactive
+> CLI are not implemented. Do not start those later tasks without explicit
+> approval from the human owner.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -59,8 +60,9 @@ Verified after the Phase 1 menu-tools task (2026-11-23):
   error taxonomy (`domain/errors.ts`), the validated mock menu (`data/menu.ts`),
   the deterministic menu service (`services/menu.service.ts`), and the tool
   layer (`agent/tools/result.ts`, `agent/tools/menu.tools.ts`,
-  `agent/tools/index.ts`). There are no other services, agent runtime, or CLI
-  modules yet.
+  `agent/tools/index.ts`), plus `agent/instructions.ts`,
+  `agent/waiter-agent.ts`, and `agent/runner.ts`. Cart/order services and tools,
+  approval flow, and CLI modules are not implemented yet.
 - `tests/` contains foundation unit tests for configuration and logging, plus
   domain validation, error-taxonomy, mock-menu, menu-service, and menu-tool
   tests. Scripted-model integration tests exercise the tools through a real SDK

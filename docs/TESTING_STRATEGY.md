@@ -1,7 +1,7 @@
 # TableMate — Testing Strategy
 
-**Status:** Approved; Phase 0 and the Phase 1 menu work complete, with the
-read-only menu tools implemented
+**Status:** Approved; Phase 0, the Phase 1 menu work, and Milestone 05's
+menu-only agent behavior tests are implemented.
 **Version:** 1.3
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
@@ -34,7 +34,7 @@ Tests assert state transitions, exact error codes, and tool call sequences.
 | Unit | `tests/unit/` | One module's rules and edge cases | No |
 | Integration | `tests/integration/` | Cross-service workflows | No |
 | Tool contract | `tests/unit/agent/tools/` | Schemas, envelopes, session source | No |
-| Agent behavior | `tests/agent/` | Tool selection and response behavior | Scripted |
+| Agent behavior | `tests/integration/agent/` | Menu-agent tool selection and response behavior | Scripted |
 | Security | `tests/security/` | Injection, isolation, bypass, leakage | Scripted |
 | CLI | `tests/cli/` | Input handling, prompts, rendering | Fake runner |
 

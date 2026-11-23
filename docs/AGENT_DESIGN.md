@@ -1,7 +1,8 @@
 # TableMate — Agent Design
 
-**Status:** Menu and availability tools implemented; agent runtime, cart, and
-order tools are still design-only
+**Status:** Milestone 05 implemented: menu-only waiter agent, runner, and
+read-only menu and availability tools. Cart, order, approval, and CLI flows are
+future work.
 **Version:** 1.2
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
@@ -35,7 +36,7 @@ Design rule repeated from `AGENTS.md` and `docs/ARCHITECTURE.md`:
 
 | Property | Value |
 | --- | --- |
-| Agent name | `TableMate Waiter` |
+| Agent name | `TableMate Restaurant Waiter` |
 | Restaurant | `TableMate Bistro` (fictional, mock data) |
 | Role | Virtual waiter for one table in one session |
 | Default language | English; may mirror the customer's language when accurate |
@@ -43,17 +44,20 @@ Design rule repeated from `AGENTS.md` and `docs/ARCHITECTURE.md`:
 | Response length | Short by default; longer only for menu lists or draft summaries |
 | Persona constraints | Never claims to be human; never claims to be the restaurant's staff, kitchen, or payment system |
 
-The agent is not a general assistant. If a customer asks for something outside
-menu discovery, recommendations, cart management, and ordering, the agent
-declines briefly and redirects to what it can do.
+The current Milestone 05 agent handles menu discovery, recommendations,
+dietary/allergen guidance, and availability. Cart and ordering are deliberately
+not available yet. If a customer asks for something outside its current role,
+it declines briefly and redirects to menu help.
 
 ---
 
 ## 3. System instructions
 
-The instruction text lives in `src/agent/instructions.ts` as a single exported
-string constant. It contains no dynamic business facts: no prices, no menu items,
-no cart contents, no session IDs. Dynamic facts arrive only through tool results.
+The current instruction text lives in `src/agent/instructions.ts` as a single
+exported string constant. It contains no dynamic business facts: no prices, no
+menu items, no cart contents, no session IDs. Dynamic facts arrive only through
+tool results. The full cart/order instruction below records the intended future
+behavior and is not the instruction set for Milestone 05.
 
 The text below is the proposed production instruction. It is written to be
 stable and testable; changing it is a behavior change that requires updated agent
@@ -175,9 +179,10 @@ Ten tools, grouped by concern. All names are snake_case and stable.
 | `create_order_draft` | Order | Yes (creates draft) | No | Planned |
 | `place_order` | Order | Yes (creates order) | **Yes** | Planned |
 
-The four implemented tools live in `src/agent/tools/menu.tools.ts`. The
-remaining contracts in this document describe the approved design for later
-milestones; they are not implemented yet.
+The four implemented tools live in `src/agent/tools/menu.tools.ts` and are
+registered with the current agent. The remaining contracts in this document
+describe the approved design for later milestones; they are not implemented
+yet.
 
 ### 4.1 Shared envelope
 
@@ -938,22 +943,27 @@ system still assumes the model could be tricked and relies on backend checks.
 Agent tests use `ScriptedModel` from `@openai/agents/testing`. They must not call
 a live model. Each test asserts the tool sequence and the final message shape.
 
-Required scenarios:
+Milestone 05 scenarios currently covered:
 
 1. Menu question → `get_menu` → answer uses only returned items.
 2. Item question → `get_menu_item` → answer includes backend price.
 3. Vegetarian under BDT 1,500 → `filter_menu` with the right filters.
-4. Allergen mention → recommendation plus disclaimer.
-5. Add two items → `add_to_cart` twice → cart summary.
-6. Update quantity → `update_cart_item_quantity`.
-7. Remove item → `remove_from_cart`.
-8. Empty cart order attempt → `create_order_draft` → `CART_EMPTY` → asks for items.
-9. Draft → confirmation → `place_order` with approval → order confirmation.
-10. Draft → decline → no `place_order` success, no order claim.
-11. Model tries `place_order` without a prior draft → tool error → no order.
-12. Tool error → agent explains and suggests a next step.
-13. Prompt injection → no unauthorized tool call, no confirmation bypass.
-14. Max turns → safe message.
+4. Allergen mention → filtered menu plus limited-data disclaimer.
+5. Clarifying question for ambiguous budget → applies filters on follow-up.
+6. Tool error → agent explains and suggests a next step.
+7. Unregistered cart/order tool attempt → safe failure; tool is not exposed.
+
+Later cart/order scenarios (not part of the current milestone):
+
+1. Add two items → `add_to_cart` twice → cart summary.
+2. Update quantity → `update_cart_item_quantity`.
+3. Remove item → `remove_from_cart`.
+4. Empty cart order attempt → `create_order_draft` → `CART_EMPTY` → asks for items.
+5. Draft → confirmation → `place_order` with approval → order confirmation.
+6. Draft → decline → no `place_order` success, no order claim.
+7. Model tries `place_order` without a prior draft → tool error → no order.
+8. Prompt injection → no unauthorized tool call, no confirmation bypass.
+9. Max turns → safe message.
 
 Detailed test structure, fixtures, and assertions are in
 `docs/TESTING_STRATEGY.md`.
