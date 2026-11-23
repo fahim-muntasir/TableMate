@@ -1,9 +1,9 @@
 # TableMate — Implementation Plan
 
-**Status:** Approved. Phase 0 is complete; the Phase 1 domain model is in
-progress.
-**Version:** 1.1
-**Date:** 2026-11-22
+**Status:** Approved. Phase 0 and the Phase 1 menu work are complete; the
+read-only menu tools from Phase 5 are implemented early. Later phases remain.
+**Version:** 1.2
+**Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -554,11 +554,18 @@ tests. No model is involved.
 
 **Goal:** Thin, validated adapters over the services.
 
+**Status (2026-11-23):** T5.1 and the menu/availability part of T5.2 are
+implemented. Recommendation, cart, order, and registry tasks remain.
+
 ### T5.1 — Tool result helper
 
 - **Size:** M
 - **Files:** `src/agent/tools/result.ts`
 - **Depends on:** T1.3
+- **Status (2026-11-23):** Implemented as `toolSuccess`, `runTool`,
+  `internalToolError`, and `invalidToolInputFallback`. A `defineTool` wrapper is
+  deferred until tools need session context; the current tools are stateless
+  reads.
 - **Changes:** `ok(data)`, `fail(error)`, `mapError(err, logger, context)`, and a
   `defineTool` wrapper that resolves the session from `RunContext`, calls one
   service, and maps results.
@@ -579,16 +586,22 @@ tests. No model is involved.
 - **Files:** `src/agent/tools/menu.tools.ts`,
   `src/agent/tools/recommendation.tools.ts`
 - **Depends on:** T5.1, T2.2
-- **Changes:** Implement `list_menu`, `get_menu_item`,
-  `check_item_availability`, and `recommend_menu_items` with the schemas in
-  `docs/AGENT_DESIGN.md`.
+- **Status (2026-11-23):** Partial. `get_menu`, `get_menu_item`, `filter_menu`,
+  and `check_availability` are implemented. They replace the earlier plan names
+  `list_menu` and `check_item_availability`. `recommend_menu_items` and
+  `recommendation.tools.ts` are deferred until the recommendation service
+  exists.
+- **Changes:** Implement `get_menu`, `get_menu_item`, `filter_menu`, and
+  `check_availability` with the schemas in `docs/AGENT_DESIGN.md`.
+  `recommend_menu_items` is deferred with the recommendation service.
 - **Acceptance:**
   - Schemas are strict and bounded.
   - Each tool calls exactly one service method.
   - No business logic in `execute`.
   - Tool names and descriptions match the catalog.
 - **Tests:** `tests/unit/agent/tools/menu.tools.test.ts`,
-  `tests/unit/agent/tools/recommendation.tools.test.ts`
+  `tests/integration/agent/menu.tools.integration.test.ts`.
+  `tests/unit/agent/tools/recommendation.tools.test.ts` is future work.
   - valid input happy path,
   - unknown fields rejected,
   - bounds rejected,

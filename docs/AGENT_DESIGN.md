@@ -1,8 +1,9 @@
 # TableMate — Agent Design
 
-**Status:** Design; no agent code exists yet
-**Version:** 1.1
-**Date:** 2026-11-22
+**Status:** Menu and availability tools implemented; agent runtime, cart, and
+order tools are still design-only
+**Version:** 1.2
+**Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/IMPLEMENTATION_PLAN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -82,11 +83,11 @@ AUTHORITY AND FACTS
   problem simply and suggest a concrete next step.
 
 TOOLS
-- Use list_menu to show or search the menu.
+- Use get_menu to show or browse the menu.
 - Use get_menu_item for details about one item.
-- Use recommend_menu_items when the customer states preferences, dietary needs,
-  or a budget.
-- Use check_item_availability before promising that a quantity is available.
+- Use filter_menu when the customer states a price limit, a spicy or vegetarian
+  preference, or ingredients to avoid.
+- Use check_availability before promising that an item is available.
 - Use get_cart to show the cart.
 - Use add_to_cart, update_cart_item_quantity, and remove_from_cart to change it.
 - Use create_order_draft when the customer wants to order or asks to review the
@@ -98,8 +99,8 @@ TOOLS
 
 DIETARY NEEDS AND ALLERGENS
 - Take dietary restrictions and allergies seriously.
-- Use recommend_menu_items or list_menu filters so the backend does the
-  filtering. Do not filter from memory.
+- Use filter_menu or get_menu so the backend does the filtering. Do not filter
+  from memory.
 - Allergen and dietary data here is limited mock data. Never guarantee that a
   dish is safe. When allergies are mentioned, say clearly that the data is
   limited and that the customer should speak with restaurant staff before
@@ -161,18 +162,22 @@ SAFETY
 
 Ten tools, grouped by concern. All names are snake_case and stable.
 
-| Tool | Group | Mutates state | Approval |
-| --- | --- | --- | --- |
-| `list_menu` | Menu | No | No |
-| `get_menu_item` | Menu | No | No |
-| `recommend_menu_items` | Recommendation | No | No |
-| `check_item_availability` | Availability | No | No |
-| `get_cart` | Cart | No | No |
-| `add_to_cart` | Cart | Yes | No |
-| `update_cart_item_quantity` | Cart | Yes | No |
-| `remove_from_cart` | Cart | Yes | No |
-| `create_order_draft` | Order | Yes (creates draft) | No |
-| `place_order` | Order | Yes (creates order) | **Yes** |
+| Tool | Group | Mutates state | Approval | Status |
+| --- | --- | --- | --- | --- |
+| `get_menu` | Menu | No | No | Implemented |
+| `get_menu_item` | Menu | No | No | Implemented |
+| `filter_menu` | Menu | No | No | Implemented |
+| `check_availability` | Availability | No | No | Implemented |
+| `get_cart` | Cart | No | No | Planned |
+| `add_to_cart` | Cart | Yes | No | Planned |
+| `update_cart_item_quantity` | Cart | Yes | No | Planned |
+| `remove_from_cart` | Cart | Yes | No | Planned |
+| `create_order_draft` | Order | Yes (creates draft) | No | Planned |
+| `place_order` | Order | Yes (creates order) | **Yes** | Planned |
+
+The four implemented tools live in `src/agent/tools/menu.tools.ts`. The
+remaining contracts in this document describe the approved design for later
+milestones; they are not implemented yet.
 
 ### 4.1 Shared envelope
 
@@ -229,10 +234,9 @@ tools, and tests.
 
 - Menu item identifiers are stable slugs, e.g. `margherita_pizza`.
 - Money inputs are integer BDT minor units (poisha). The only money input in the
-  entire catalog is `maxPriceCents` on `recommend_menu_items`. It is a
-  customer-supplied filter,
-  never an item price, line total, or order total. No tool accepts a price that
-  is used for charging.
+  entire catalog is `maxPriceCents` on `filter_menu`. It is a customer-supplied
+  filter, never an item price, line total, or order total. No tool accepts a
+  price that is used for charging.
 - No tool accepts `sessionId`, `priceCents`, `totalCents`, `confirmationId`, or
   any authorization flag. Session identity comes from the SDK `RunContext`.
 - String inputs are trimmed and length-bounded.
@@ -249,18 +253,18 @@ payload, and errors. Schemas are shown as Zod shapes for precision; the
 implementation may factor shared pieces (for example a `menuItemId` schema) into
 a small module.
 
-### 5.1 `list_menu`
+Sections 5.1–5.4 are implemented in `src/agent/tools/menu.tools.ts`. Sections
+5.5–5.10 are approved design for later milestones and are not implemented yet.
+
+### 5.1 `get_menu`
 
 **Purpose:** Return menu items with authoritative prices and metadata.
-**When to use:** The customer asks what is available, asks for a category, or
-searches by name or description.
+**When to use:** The customer asks what the restaurant serves or wants to browse
+a category.
 
 ```ts
-const listMenuInput = z.strictObject({
+const getMenuInput = z.strictObject({
   category: z.enum(['starters', 'mains', 'desserts', 'drinks']).optional(),
-  availableOnly: z.boolean().optional().default(true),
-  query: z.string().trim().min(1).max(100).optional(),
-  limit: z.number().int().min(1).max(50).optional().default(50),
 });
 ```
 
@@ -273,12 +277,12 @@ Success payload:
     name: string;
     description: string;
     category: 'starters' | 'mains' | 'desserts' | 'drinks';
-    priceCents: number;
+    priceCents: number;      // integer BDT minor units (poisha)
     currency: 'BDT';
-    dietaryTags: string[];
-    allergens: string[];
     available: boolean;
     stockQuantity: number;
+    dietaryTags: string[];
+    allergens: string[];
   }>;
   count: number;
   truncated: boolean;
@@ -289,11 +293,11 @@ Errors: `VALIDATION_ERROR`, `INTERNAL_ERROR`.
 
 Notes:
 
-- The service applies filtering; the tool does not.
-- `truncated` tells the agent whether to narrow the request instead of implying
-  the list is complete.
-- No sorting is left to the agent. The service returns a deterministic order
-  (category, then name).
+- Only available items are returned; the backend applies that filter.
+- The service applies filtering and deterministic ordering (category, then
+  name); the tool does not.
+- `truncated` reports whether more items matched than the service returned. It
+  is `false` for the current mock menu, but the field stays in the contract.
 
 ### 5.2 `get_menu_item`
 
@@ -303,41 +307,12 @@ allergen or dietary detail before answering.
 
 ```ts
 const getMenuItemInput = z.strictObject({
-  menuItemId: z.string().trim().min(1).max(64),
-});
-```
-
-Success payload: the same item shape as `list_menu`, plus
-`preferenceTags: string[]`.
-
-Errors: `VALIDATION_ERROR`, `MENU_ITEM_NOT_FOUND`, `INTERNAL_ERROR`.
-
-### 5.3 `recommend_menu_items`
-
-**Purpose:** Return deterministic candidates that match stated needs.
-**When to use:** The customer states preferences, dietary requirements, an
-allergen exclusion, or a budget.
-
-```ts
-const recommendInput = z.strictObject({
-  requiredDietaryTags: z
-    .array(z.enum(['vegetarian', 'vegan', 'gluten_free', 'dairy_free', 'nut_free', 'halal']))
-    .max(6)
-    .optional()
-    .default([]),
-  excludedAllergens: z
-    .array(z.enum(['gluten', 'milk', 'egg', 'peanut', 'tree_nut', 'soy', 'fish', 'shellfish', 'sesame']))
-    .max(9)
-    .optional()
-    .default([]),
-  preferredTags: z
-    .array(z.enum(['spicy', 'sweet', 'light', 'rich', 'high_protein']))
-    .max(5)
-    .optional()
-    .default([]),
-  maxPriceCents: z.number().int().min(0).max(100_000).optional(),
-  category: z.enum(['starters', 'mains', 'desserts', 'drinks']).optional(),
-  limit: z.number().int().min(1).max(10).optional().default(3),
+  menuItemId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[a-z0-9]+(?:_[a-z0-9]+)*$/),
 });
 ```
 
@@ -345,27 +320,90 @@ Success payload:
 
 ```ts
 {
-  candidates: Array<{
+  item: {
     menuItemId: string;
     name: string;
     description: string;
-    category: string;
-    priceCents: number;
+    category: 'starters' | 'mains' | 'desserts' | 'drinks';
+    priceCents: number;      // integer BDT minor units (poisha)
     currency: 'BDT';
+    available: boolean;
+    stockQuantity: number;
     dietaryTags: string[];
     allergens: string[];
+    isVegetarian: boolean;
+    isSpicy: boolean;
+    ingredients: string[];
+    preferenceTags: string[];
+  };
+}
+```
+
+Errors: `VALIDATION_ERROR`, `MENU_ITEM_NOT_FOUND`, `INTERNAL_ERROR`.
+
+Notes:
+
+- An ID lookup returns the item even when it is out of stock, so the agent can
+  explain why it cannot be ordered. The `available` and `stockQuantity` fields
+  are still authoritative.
+- The model must use an ID returned by `get_menu` or `filter_menu`; it must not
+  invent one.
+
+### 5.3 `filter_menu`
+
+**Purpose:** Return available menu items that match deterministic filters.
+**When to use:** The customer states a price limit, a spicy or vegetarian
+preference, or ingredients to avoid.
+
+```ts
+const filterMenuInput = z.strictObject({
+  maxPriceCents: z.number().int().nonnegative().max(10_000_000).optional(),
+  spicy: z.boolean().optional(),
+  vegetarian: z.boolean().optional(),
+  excludedIngredients: z
+    .array(z.string().trim().min(1).max(80))
+    .min(1)
+    .max(20)
+    .optional(),
+});
+```
+
+Semantics:
+
+- `maxPriceCents` is an inclusive per-item maximum in BDT minor units. The agent
+  converts a taka budget by multiplying by 100; BDT 400 is `40000`.
+- `spicy` and `vegetarian` are tri-state: `true` keeps only matching items,
+  `false` keeps only non-matching items, and omission applies no filter.
+- `excludedIngredients` matches case-insensitively against ingredient text, so
+  `milk` also excludes `milk powder`. Duplicates after trimming and
+  case-folding are rejected.
+- Only available items are returned.
+- No match is a success with `count: 0`, not an error.
+
+Success payload:
+
+```ts
+{
+  items: Array<{
+    menuItemId: string;
+    name: string;
+    description: string;
+    category: 'starters' | 'mains' | 'desserts' | 'drinks';
+    priceCents: number;      // integer BDT minor units (poisha)
+    currency: 'BDT';
     available: boolean;
-    matchReasons: string[];
+    stockQuantity: number;
+    dietaryTags: string[];
+    allergens: string[];
   }>;
   count: number;
+  truncated: boolean;
   appliedFilters: {
-    requiredDietaryTags: string[];
-    excludedAllergens: string[];
-    preferredTags: string[];
     maxPriceCents: number | null;
-    category: string | null;
+    spicy: boolean | null;
+    vegetarian: boolean | null;
+    excludedIngredients: string[];
   };
-  allergenDisclaimer: string;
 }
 ```
 
@@ -373,25 +411,28 @@ Errors: `VALIDATION_ERROR`, `INTERNAL_ERROR`.
 
 Notes:
 
-- No matches is a success with `count: 0` and a guidance string, not an error.
-- `matchReasons` are generated by the service from deterministic rules, so the
-  agent can explain why an item was suggested without inventing reasons.
-- `allergenDisclaimer` is always present so the agent can relay the limitation
-  accurately.
-- The service excludes unavailable items and applies filters before scoring.
-  Scoring is deterministic: preferred-tag matches, then price ascending, then
-  name.
+- The backend performs all filtering and ordering. The tool never re-filters
+  model output or invents items.
+- `appliedFilters` echoes the parsed values so the agent can explain the result
+  without guessing.
+- This is a deterministic filter, not a scored recommendation. Scored
+  recommendations are deferred to a later milestone.
 
-### 5.4 `check_item_availability`
+### 5.4 `check_availability`
 
-**Purpose:** Check whether an item can be ordered in a quantity.
-**When to use:** Before promising availability, and when the customer asks "do
-you have enough for six?"
+**Purpose:** Return current availability and the authoritative price of one
+item.
+**When to use:** Before promising that an item can be ordered, or when the
+customer asks whether a dish is available.
 
 ```ts
 const checkAvailabilityInput = z.strictObject({
-  menuItemId: z.string().trim().min(1).max(64),
-  quantity: z.number().int().min(1).max(20),
+  menuItemId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[a-z0-9]+(?:_[a-z0-9]+)*$/),
 });
 ```
 
@@ -401,16 +442,18 @@ Success payload:
 {
   menuItemId: string;
   name: string;
-  requestedQuantity: number;
+  available: boolean;
+  priceCents: number;      // integer BDT minor units (poisha)
+  currency: 'BDT';
   stockQuantity: number;
-  status: 'available' | 'insufficient_stock' | 'unavailable';
 }
 ```
 
 Errors: `VALIDATION_ERROR`, `MENU_ITEM_NOT_FOUND`, `INTERNAL_ERROR`.
 
-Note: "not enough stock" is a successful check with
-`status: 'insufficient_stock'`, not a tool error. The agent should explain it.
+Note: an unavailable item is a successful check with `available: false` and
+`stockQuantity: 0`, not a tool error. The agent must explain it. Quantity-aware
+stock checks are deferred to the cart and order milestones.
 
 ### 5.5 `get_cart`
 
@@ -897,9 +940,9 @@ a live model. Each test asserts the tool sequence and the final message shape.
 
 Required scenarios:
 
-1. Menu question → `list_menu` → answer uses only returned items.
+1. Menu question → `get_menu` → answer uses only returned items.
 2. Item question → `get_menu_item` → answer includes backend price.
-3. Vegetarian under BDT 1,500 → `recommend_menu_items` with the right filters.
+3. Vegetarian under BDT 1,500 → `filter_menu` with the right filters.
 4. Allergen mention → recommendation plus disclaimer.
 5. Add two items → `add_to_cart` twice → cart summary.
 6. Update quantity → `update_cart_item_quantity`.

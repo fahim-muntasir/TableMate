@@ -1,11 +1,11 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: PHASE 1 IN PROGRESS (domain model and menu service implemented).**
+> **Status: PHASE 1 IN PROGRESS (menu service and menu tools implemented).**
 > Phase 0 is complete. The domain types, Zod validation schemas, error taxonomy,
-> validated mock menu, and the deterministic menu service are implemented and
-> verified. Money helpers, the remaining services, tools, the agent runtime, and
-> the CLI are not implemented. Do not start any later task or phase without
-> explicit approval from the human owner.
+> validated mock menu, deterministic menu service, and four read-only
+> menu/availability tools are implemented and verified. Money helpers, the
+> remaining services, the agent runtime, and the CLI are not implemented. Do not
+> start any later task or phase without explicit approval from the human owner.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -48,7 +48,7 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after the Phase 1 menu-service task (2026-11-22):
+Verified after the Phase 1 menu-tools task (2026-11-23):
 
 - `package.json` is ESM (`"type": "module"`) with scripts for `dev`, `build`,
   `start`, `typecheck`, `test`, `test:watch`, and `check`.
@@ -57,10 +57,14 @@ Verified after the Phase 1 menu-service task (2026-11-22):
 - `src/` contains foundation modules (`config/log-level.ts`, `config/env.ts`,
   `logging/logger.ts`, `index.ts`), the domain model (`domain/types.ts`), the
   error taxonomy (`domain/errors.ts`), the validated mock menu (`data/menu.ts`),
-  and the deterministic menu service (`services/menu.service.ts`). There are no
-  other services, tools, agent, or CLI modules yet.
+  the deterministic menu service (`services/menu.service.ts`), and the tool
+  layer (`agent/tools/result.ts`, `agent/tools/menu.tools.ts`,
+  `agent/tools/index.ts`). There are no other services, agent runtime, or CLI
+  modules yet.
 - `tests/` contains foundation unit tests for configuration and logging, plus
-  domain validation, error-taxonomy, mock-menu, and menu-service tests.
+  domain validation, error-taxonomy, mock-menu, menu-service, and menu-tool
+  tests. Scripted-model integration tests exercise the tools through a real SDK
+  `Runner` without a live model.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`.
   `tsconfig.build.json` emits `dist/` from `src/`.
 - `.env.example` documents `OPENAI_API_KEY`, `OPENAI_MODEL`, `LOG_LEVEL`, and

@@ -1,9 +1,9 @@
 # TableMate — Product Requirements Document (PRD)
 
-**Status:** Approved scope; Phase 0 complete, Phase 1 domain model and menu
-service in progress
-**Version:** 1.2
-**Date:** 2026-11-22
+**Status:** Approved scope; Phase 0 and the Phase 1 menu work complete, with the
+read-only menu tools implemented
+**Version:** 1.3
+**Date:** 2026-11-23
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,

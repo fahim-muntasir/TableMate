@@ -1,9 +1,10 @@
 # TableMate — Technical Decisions
 
-**Status:** Phase 0 complete; the Phase 1 domain model and menu service are in
-progress. Individual ADR statuses are listed in the decision index.
-**Version:** 1.2
-**Date:** 2026-11-22
+**Status:** Phase 0 complete; the Phase 1 domain model, menu service, and
+read-only menu tools are implemented. Individual ADR statuses are listed in the
+decision index.
+**Version:** 1.3
+**Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -54,6 +55,7 @@ plan. Verified facts about the installed SDK are separated from assumptions.
 | ADR-022 | Environment loading and validation | Accepted (Phase 0) |
 | ADR-023 | Zod schemas define domain types | Accepted (Phase 1) |
 | ADR-024 | Menu filtering semantics live in the service | Accepted (Phase 1) |
+| ADR-025 | Menu tools are thin SDK adapters | Accepted (Phase 5, menu slice) |
 
 ---
 
@@ -717,7 +719,7 @@ matching, ordering, the availability default) are ambiguous unless written down.
 **Decision.** `src/services/menu.service.ts` owns all menu filtering and exposes
 `listMenu`, `getMenuItem`, and `getMenuItems`. Specific rules:
 
-- `availableOnly` defaults to `true`, matching the `list_menu` tool contract.
+- `availableOnly` defaults to `true`, matching the `get_menu` tool contract.
 - `spicy` and `vegetarian` are tri-state: `true` keeps only matching items,
   `false` keeps only non-matching items, and an omitted field means no filter.
 - `excludedIngredients` matches case-insensitively as a substring of any
@@ -745,14 +747,67 @@ matching, ordering, the availability default) are ambiguous unless written down.
 **Consequences.**
 
 - Combined filters are unit-testable without a model or API key.
-- The `list_menu` tool can stay a thin adapter over `listMenu`.
+- The `get_menu` tool can stay a thin adapter over `listMenu`.
 - Ingredient exclusion is a convenience filter, not an allergen guarantee. The
   agent must still relay the mock-data disclaimer.
 - Adding a filter requires a schema change, a service branch, and tests.
 
 ---
 
-## 27. Verified SDK facts
+## 27. ADR-025 — Menu tools are thin SDK adapters
+
+**Status.** Accepted (Phase 5, implemented early for the menu slice).
+
+**Context.** Milestone 04 needs four read-only tools. The SDK's `tool()` API
+converts Zod parameters to a strict JSON schema, validates model arguments
+before `execute`, and routes execution failures through `errorFunction`. The
+backend must remain the only source of menu facts.
+
+**Decision.** Implement `get_menu`, `get_menu_item`, `filter_menu`, and
+`check_availability` in `src/agent/tools/menu.tools.ts`.
+
+- Each tool validates a strict Zod object, calls one `MenuService` method, and
+  maps the result to the shared `ToolResult` envelope. No filtering, pricing, or
+  availability logic lives in the tool.
+- `get_menu` accepts only an optional category and returns available items.
+- `get_menu_item` accepts a slug validated by `menuItemIdSchema` and returns
+  full details, including an out-of-stock item.
+- `filter_menu` accepts `maxPriceCents`, tri-state `spicy`/`vegetarian`, and
+  `excludedIngredients`, always forces `availableOnly: true`, and echoes parsed
+  `appliedFilters`.
+- `check_availability` accepts one slug and returns `available`,
+  `stockQuantity`, `priceCents`, and `currency` from the menu service.
+- `maxPriceCents` remains integer BDT minor units. The tool schema bounds it to
+  `10_000_000`, matching the service's hard bound.
+- Domain errors keep their safe message and retryable flag. Unexpected errors
+  are logged by name only and become `INTERNAL_ERROR`.
+- `errorFunction` returns the same JSON envelope for schema-invalid arguments,
+  so the model always sees one predictable shape.
+
+**Alternatives considered.**
+
+- Returning raw `MenuItem` objects: rejected; the tool boundary exposes stable
+  `menuItemId` and `available` names and avoids leaking internal shapes.
+- Letting the model filter the full menu: rejected; it would duplicate business
+  logic and risk invented prices.
+- Adding `query`, `limit`, or `availableOnly` to `get_menu`: deferred; the
+  milestone scope is category browsing, and `filter_menu` covers preferences.
+- Including a quantity in `check_availability`: deferred to the cart and order
+  milestones, where stock checks affect mutations.
+
+**Consequences.**
+
+- The four tools are deterministic and testable without a model.
+- Tool names differ from the earlier design names `list_menu` and
+  `check_item_availability`; `docs/AGENT_DESIGN.md` uses the implemented names.
+- Scored recommendations (`recommend_menu_items`) remain unimplemented until the
+  recommendation service exists.
+- Adding a menu filter requires a service change, a tool schema change, and
+  tests; the tool must not grow its own filtering.
+
+---
+
+## 28. Verified SDK facts
 
 Verified against installed type definitions or official documentation at
 documentation time:
@@ -770,9 +825,13 @@ documentation time:
 | Tracing | `Runner({ tracingDisabled: true })`, `setTracingDisabled(true)`, tracing-disable environment support, and `RunConfig.traceIncludeSensitiveData` |
 | Context | `new RunContext(context)` can be constructed in tests to invoke tool callbacks directly |
 | Approval normalization | `tool({ needsApproval: true })` normalizes the returned tool's `needsApproval` to an async function |
+| Tool signature | `tool<TParameters, Context, Result>(options)`; parameters, context, and result are the first three generics |
+| Strict optional fields | Zod `.optional()` fields become required and nullable in the strict JSON schema; the SDK strips those nulls before Zod parsing |
+| Error handling | `errorFunction` receives execution and schema-validation failures; malformed JSON is handled by the `Runner` with fixed feedback |
+| Tool testing | `FunctionTool.invoke(runContext, json)` runs strict parsing and `execute`; `ScriptedModel` with `Runner({ tracingDisabled: true })` executed all four tools in integration tests |
 | Tooling | Node `v22.23.1`, npm `10.9.8`, TypeScript `7.0.2`, Vitest `5.1.1`, Zod `4.6.7`, `dotenv` `18.0.10` installed and verified |
 
-## 28. Unverified items
+## 29. Unverified items
 
 These must be confirmed during the relevant task. Do not present them as facts
 until verified.
@@ -780,15 +839,16 @@ until verified.
 1. Whether `ScriptedModel` can drive the full approval/interruption/resume flow.
    Fallback: a small fake `Model`, documented here.
 2. The exact default model identifier used when `model` is omitted.
-3. Whether strict object schemas reject unknown fields end to end through the
-   SDK's JSON-schema conversion. Test with an injected extra field.
-4. Exact behavior of `result.state.reject` messages as seen by the model.
-5. Whether `maxTurns` counts tool-call rounds or model responses; the runner
+3. Exact behavior of `result.state.reject` messages as seen by the model.
+4. Whether `maxTurns` counts tool-call rounds or model responses; the runner
    behavior must be tested, not assumed.
+
+Strict object schemas were verified to reject unknown fields end to end through
+the SDK conversion in the menu-tool tests.
 
 ---
 
-## 29. Rejected global alternatives
+## 30. Rejected global alternatives
 
 | Alternative | Why rejected |
 | --- | --- |
@@ -803,7 +863,7 @@ until verified.
 
 ---
 
-## 30. Future decisions (not approved)
+## 31. Future decisions (not approved)
 
 If the product grows, these will need new ADRs:
 

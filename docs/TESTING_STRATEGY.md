@@ -1,9 +1,9 @@
 # TableMate — Testing Strategy
 
-**Status:** Approved; Phase 0 complete, Phase 1 domain model and menu service in
-progress
-**Version:** 1.2
-**Date:** 2026-11-22
+**Status:** Approved; Phase 0 and the Phase 1 menu work complete, with the
+read-only menu tools implemented
+**Version:** 1.3
+**Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TECHNICAL_DECISIONS.md`
@@ -103,7 +103,7 @@ npm run typecheck              # types only
 Coverage commands are intentionally omitted until `@vitest/coverage-v8` is
 approved and installed.
 
-### 3.4 Implemented test scope (Phases 0-1)
+### 3.4 Implemented test scope (Phases 0-1 and Phase 5 menu tools)
 
 | File | Coverage |
 | --- | --- |
@@ -113,6 +113,9 @@ approved and installed.
 | `tests/unit/domain/errors.test.ts` | every documented code, retryable mapping, safe default messages, custom messages, cause handling, factories |
 | `tests/unit/data/menu.test.ts` | item count, unique slug IDs, non-negative integer BDT prices, category/dietary coverage, flag consistency, frozen data |
 | `tests/unit/services/menu.service.test.ts` | default listing, availability, category, budget, spicy, vegetarian, excluded ingredients, query, limit/truncation, combined filters, empty results, validation, unknown IDs, immutability, injected menus |
+| `tests/unit/agent/tools/result.test.ts` | success envelope, domain-error mapping, unexpected-error mapping, log redaction, safe internal error, invalid-input fallback |
+| `tests/unit/agent/tools/menu.tools.test.ts` | tool names and strict schemas, `get_menu` defaults/category/validation, `get_menu_item` details/unknown/malformed IDs, `filter_menu` budget/spicy/vegetarian/excluded/combined/empty/applied filters, `check_availability` available/out-of-stock, authoritative prices, unknown fields, no session ID or price/availability overrides accepted |
+| `tests/integration/agent/menu.tools.integration.test.ts` | all four tools executed by a real SDK `Runner` with `ScriptedModel`; combined filters, empty results, available and out-of-stock availability, safe error envelopes for unknown IDs and schema-invalid arguments, and the runner's fixed message for malformed JSON; no live model or API key |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `OPENAI_API_KEY` (exit `1`).
@@ -239,6 +242,7 @@ Fixture rules:
 | Module | Cases |
 | --- | --- |
 | `menu.service` | list all, category filter, query filter, available-only, budget boundary, spicy, vegetarian, excluded ingredients, combined filters, empty results, unknown and malformed IDs, limit, truncation, deterministic order, no mutation |
+| `menu.tools` | strict schemas, unknown fields rejected, bounds rejected, unknown/malformed IDs mapped, service errors mapped, authoritative prices and availability, out-of-stock success shape, no session ID accepted, ScriptedModel runner execution |
 | `availability.service` | available, insufficient stock, unavailable, boundary quantity, unknown item, no mutation |
 
 ### 6.3 Recommendations
@@ -422,11 +426,11 @@ import { createWaiterTools } from '../../src/agent/tools/index.js';
 import { createTestWorld } from '../helpers/world.js';
 
 describe('menu questions', () => {
-  it('calls list_menu before answering', async () => {
+  it('calls get_menu before answering', async () => {
     const world = createTestWorld();
     const tools = createWaiterTools(world);
     const model = new ScriptedModel([
-      [functionCall('list_menu', {}, { callId: 'call_list_1' })],
+      [functionCall('get_menu', {}, { callId: 'call_menu_1' })],
       [assistantMessage('Here are the dishes we have today.')],
     ]);
     const agent = createWaiterAgent({ tools, model });
@@ -493,10 +497,10 @@ fake `Model` that returns the same two responses and document why in
 
 | # | Scenario | Assertions |
 | --- | --- | --- |
-| A1 | Menu question | `list_menu` called; answer uses returned items |
+| A1 | Menu question | `get_menu` called; answer uses returned items |
 | A2 | Item detail | `get_menu_item` called; price matches backend |
-| A3 | Vegetarian under BDT 1,500 | `recommend_menu_items` receives both filters |
-| A4 | Allergen mention | recommendation called; disclaimer language present |
+| A3 | Vegetarian under BDT 1,500 | `filter_menu` receives both filters |
+| A4 | Allergen mention | `filter_menu` excludes the ingredient; disclaimer language present |
 | A5 | Add two items | two `add_to_cart` calls in order |
 | A6 | Update quantity | `update_cart_item_quantity` with absolute quantity |
 | A7 | Remove item | `remove_from_cart` |

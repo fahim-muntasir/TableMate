@@ -1,22 +1,25 @@
 # TableMate — System Architecture
 
-**Status:** Phase 1 domain model and menu service implemented; later phases are
-design-only
-**Version:** 1.3
-**Date:** 2026-11-22
+**Status:** Phase 1 domain model, menu service, and menu tools implemented;
+later phases are design-only
+**Version:** 1.4
+**Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
 
-**Implementation status (2026-11-22):** Phase 0 is implemented and verified:
+**Implementation status (2026-11-23):** Phase 0 is implemented and verified:
 strict TypeScript/ESM configuration, npm scripts, Vitest, `src/config/env.ts`,
 `src/logging/logger.ts`, and a one-shot `src/index.ts`. The Phase 1 domain model
 is implemented in `src/domain/types.ts` (Zod schemas with inferred types),
 `src/domain/errors.ts` (error taxonomy), and `src/data/menu.ts` (a validated,
 frozen BDT mock menu). `src/services/menu.service.ts` implements deterministic
-menu reads and filtering. Money helpers, the remaining services, tools, the
-agent, and the CLI remain design-only and must not be implemented without
-approval.
+menu reads and filtering. The read-only tool layer is implemented in
+`src/agent/tools/result.ts` (shared envelope and error mapping),
+`src/agent/tools/menu.tools.ts` (`get_menu`, `get_menu_item`, `filter_menu`,
+`check_availability`), and `src/agent/tools/index.ts` (exports). Money helpers,
+the remaining services, the agent runtime, the CLI, and the cart/order tools
+remain design-only and must not be implemented without approval.
 
 ---
 
@@ -421,7 +424,7 @@ fixtures. Every method validates its own arguments with Zod and throws a
 
 | Filter | Rule |
 | --- | --- |
-| `availableOnly` | Defaults to `true`, matching the `list_menu` tool contract. `false` includes out-of-stock items. |
+| `availableOnly` | Defaults to `true`, matching the `get_menu` tool contract. `false` includes out-of-stock items. |
 | `category` | Exact match on one of the four menu categories. |
 | `maxPriceCents` | Inclusive maximum per item, in BDT minor units. |
 | `spicy` | `true` keeps only spicy items; `false` keeps only non-spicy items. Omitted means no filter. |
@@ -602,6 +605,23 @@ type ToolResult<T> =
 - Tools do not expose session IDs, internal state maps, or stack traces.
 - Tools do not return prices or totals that the service did not compute.
 - `place_order` is the only tool that requires approval.
+
+### 7.2 Implemented menu tools
+
+The four read-only tools are thin adapters over `MenuService`:
+
+| Tool | Service call | Notes |
+| --- | --- | --- |
+| `get_menu` | `listMenu({ category? })` | Available items only; deterministic order |
+| `get_menu_item` | `getMenuItem(id)` | Full details, including an out-of-stock item |
+| `filter_menu` | `listMenu({ availableOnly: true, maxPriceCents?, spicy?, vegetarian?, excludedIngredients? })` | Backend filters; echoes parsed filters |
+| `check_availability` | `getMenuItem(id)` | Returns `available`, `stockQuantity`, and price |
+
+Input validation runs twice: the SDK's strict schema rejects malformed
+arguments before `execute`, and the service validates the values it receives.
+Domain errors are mapped to the shared envelope. Unexpected errors are logged by
+name only and returned as `INTERNAL_ERROR`; no stack trace or path reaches the
+model.
 
 The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 

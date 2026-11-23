@@ -7,7 +7,7 @@ recommendations, manage a cart, and place an order after explicit confirmation.
 ## Development status
 
 **Phase 0 (application foundation) is complete. The Phase 1 domain model and
-menu service are in progress.**
+menu service are complete, and the read-only menu tools are implemented.**
 
 Implemented and verified:
 
@@ -24,11 +24,15 @@ Implemented and verified:
   desserts, and drinks,
 - a deterministic menu service for listing, filtering, and retrieving items by
   category, budget, spicy/vegetarian preference, excluded ingredients, text
-  query, and availability.
+  query, and availability,
+- four read-only agent tools built with the OpenAI Agents SDK `tool()` API:
+  `get_menu`, `get_menu_item`, `filter_menu`, and `check_availability`, each
+  validating input with Zod and returning the shared `{ ok, data }` or
+  `{ ok, error }` envelope.
 
 Not implemented yet: money helpers, cart and order services, order
-confirmation, tools, the agent runtime, and the interactive terminal UI. The
-entry point is intentionally one-shot for this phase.
+confirmation, cart and order tools, the agent runtime, and the interactive
+terminal UI. The entry point is intentionally one-shot for this phase.
 
 ## Requirements
 
@@ -119,6 +123,9 @@ src/
   domain/types.ts     Zod schemas and inferred domain types
   domain/errors.ts    Domain error taxonomy and safe messages
   services/menu.service.ts Deterministic menu reads and filtering
+  agent/tools/result.ts    Tool result envelope and error mapping
+  agent/tools/menu.tools.ts Menu and availability tools
+  agent/tools/index.ts     Tool-layer exports
   logging/logger.ts   JSON-lines logger with levels, context, and redaction
   index.ts            Minimal entry point
 tests/
@@ -128,6 +135,8 @@ tests/
   unit/domain/        Domain validation and error tests
   unit/logging/       Logger tests
   unit/services/      Service tests
+  unit/agent/tools/   Tool contract and envelope tests
+  integration/agent/  Scripted-model tool execution tests
 ```
 
 ## Documentation
