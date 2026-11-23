@@ -1,13 +1,11 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 05–07 complete; Gemini provider migration approved and implemented.**
+> **Status: Milestones 05–10 complete through deterministic order approval; CLI and payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
-> deterministic menu service, four read-only menu/availability tools, configured
-> Gemini-backed waiter agent, per-session conversation history, deterministic
-> cart service, and their mock/unit tests are implemented. Money formatting,
-> order services and tools, cart agent tools, approval flow, and interactive CLI
-> are not implemented. Do not start those later tasks without explicit
-> approval from the human owner.
+> deterministic menu service, Gemini-backed waiter agent, per-session history,
+> cart service and tools, order management and draft/retrieval tools, application
+> approval state machine, and their tests are implemented. Payment and interactive
+> CLI are not implemented. Do not start later tasks without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -63,10 +61,10 @@ Verified after the Gemini provider migration (2026-11-23):
   the deterministic menu service (`services/menu.service.ts`), and the tool
   layer (`agent/tools/result.ts`, `agent/tools/menu.tools.ts`,
   `agent/tools/index.ts`), session-scoped conversation history
-  (`session/conversation-session-store.ts`), deterministic cart logic
-  (`services/cart.service.ts`), plus `agent/instructions.ts`,
-  `agent/waiter-agent.ts`, and `agent/runner.ts`. Order services and tools,
-  cart agent tools, approval flow, and CLI modules are not implemented yet.
+  (`session/conversation-session-store.ts`), deterministic cart and order
+  services, an order approval service/workflow, and registered menu, cart, and
+  order preparation tools. The interactive CLI and payment flow are not
+  implemented.
 - `tests/` contains foundation unit tests for configuration and logging, plus
   domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
   conversation-session, and cart-service tests. AI SDK mock-model integration
@@ -131,20 +129,22 @@ cart contents, order totals, or transaction authorization.
 
 These invariants are mandatory and must be covered by tests:
 
-1. `place_order` must use the Vercel AI SDK's explicit user approval flow. It
-   must never be configured to auto-approve.
-2. The application, not the model, shows the final confirmation prompt.
-3. The confirmation prompt displays draft data loaded from the backend, never
-   draft data copied from model arguments.
-4. A confirmation grant is created only after the customer types an accepted
-   affirmative (`yes` or `y`) at the application prompt.
-5. The grant is bound to one `sessionId`, one `draftId`, and one draft version.
+1. No model-callable tool may confirm an order. The application state machine
+   handles a direct customer response while an order is pending.
+2. The application, not the model, displays the authoritative summary and
+   confirmation prompt.
+3. The prompt displays order snapshot data loaded from the backend, never data
+   copied from model arguments.
+4. A confirmation grant is created only after the application receives and
+   validates exact customer input (`yes` or `y`) while that session has a pending
+   order.
+5. The grant is bound to one `sessionId` and one `orderId`.
 6. The grant is single-use and expires. The MVP TTL is 10 minutes.
-7. `orderService.placeOrder` rejects execution when a valid, unconsumed grant is
-   absent. This check is independent of the SDK approval.
-8. A cart change invalidates the open draft. A stale draft cannot be placed.
-9. Duplicate placement attempts must not create a second order. Return the
-   existing order or a deterministic already-placed result.
+7. `orderService.confirmOrder` rejects execution when a valid, unconsumed grant
+   is absent.
+8. A cart change after draft creation makes that order stale; validation or
+   confirmation must reject it without clearing the changed cart.
+9. Repeated confirmation must be rejected and must not mutate the order or cart.
 10. No payment, address, or personal data is collected.
 
 ### 4.5 Money and identifiers
@@ -153,8 +153,8 @@ These invariants are mandatory and must be covered by tests:
   poisha = BDT 1. Never use floating-point arithmetic for money.
 - Format money only at the presentation boundary.
 - Menu item IDs are stable slugs such as `margherita_pizza`.
-- Draft, order, and confirmation IDs use `crypto.randomUUID()` with prefixes:
-  `draft_`, `ord_`, `conf_`.
+- Order and confirmation IDs use `crypto.randomUUID()` with prefixes `ord_` and
+  `conf_`.
 - All timestamps are ISO 8601 strings or `Date` objects at the boundary. Use an
   injectable clock for expiry tests.
 

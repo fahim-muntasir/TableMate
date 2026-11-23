@@ -81,9 +81,10 @@ const prefixedUuid = (prefix: string) =>
       { error: `must be ${prefix}_ followed by a lowercase UUID` },
     );
 
-const draftIdSchema = prefixedUuid('draft');
 const orderIdSchema = prefixedUuid('ord');
-const sessionIdSchema = prefixedUuid('sess');
+const sessionIdSchema = z.string().regex(
+  /^session_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+);
 
 export const menuItemSchema = z
   .object({
@@ -303,62 +304,12 @@ export const orderLineSchema = z
   });
 export type OrderLine = z.infer<typeof orderLineSchema>;
 
-export const DRAFT_STATUSES = ['open', 'placed', 'stale'] as const;
-export const draftStatusSchema = z.enum(DRAFT_STATUSES);
-export type DraftStatus = z.infer<typeof draftStatusSchema>;
-
-export const orderDraftSchema = z
-  .object({
-    draftId: draftIdSchema,
-    sessionId: sessionIdSchema,
-    version: z.number().int().min(1),
-    status: draftStatusSchema,
-    lines: z.array(orderLineSchema).min(1).max(20).readonly(),
-    itemCount: nonNegativeInt(50),
-    subtotalCents: nonNegativeInt(200_000_000),
-    totalCents: nonNegativeInt(200_000_000),
-    currency: currencySchema,
-    cartFingerprint: text(128),
-    createdAt: z.iso.datetime(),
-  })
-  .strict()
-  .superRefine((draft, ctx) => {
-    const itemCount = draft.lines.reduce(
-      (sum, line) => sum + line.quantity,
-      0,
-    );
-    const subtotalCents = draft.lines.reduce(
-      (sum, line) => sum + line.lineTotalCents,
-      0,
-    );
-
-    if (draft.itemCount !== itemCount) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['itemCount'],
-        message: 'must equal the sum of line quantities',
-      });
-    }
-
-    if (draft.subtotalCents !== subtotalCents) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['subtotalCents'],
-        message: 'must equal the sum of line totals',
-      });
-    }
-
-    if (draft.totalCents !== draft.subtotalCents) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['totalCents'],
-        message: 'must equal subtotalCents in the MVP',
-      });
-    }
-  });
-export type OrderDraft = z.infer<typeof orderDraftSchema>;
-
-export const ORDER_STATUSES = ['placed'] as const;
+export const ORDER_STATUSES = [
+  'DRAFT',
+  'PENDING_CONFIRMATION',
+  'CONFIRMED',
+  'CANCELLED',
+] as const;
 export const orderStatusSchema = z.enum(ORDER_STATUSES);
 export type OrderStatus = z.infer<typeof orderStatusSchema>;
 
@@ -366,15 +317,18 @@ export const orderSchema = z
   .object({
     orderId: orderIdSchema,
     sessionId: sessionIdSchema,
-    draftId: draftIdSchema,
-    draftVersion: z.number().int().min(1),
     status: orderStatusSchema,
     lines: z.array(orderLineSchema).min(1).max(20).readonly(),
     itemCount: nonNegativeInt(50),
+    subtotalCents: nonNegativeInt(200_000_000),
     totalCents: nonNegativeInt(200_000_000),
     currency: currencySchema,
-    placedAt: z.iso.datetime(),
-    idempotencyKey: text(128),
+    cartFingerprint: text(128),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+    expiresAt: z.iso.datetime().optional(),
+    confirmedAt: z.iso.datetime().optional(),
+    cancelledAt: z.iso.datetime().optional(),
   })
   .strict()
   .superRefine((order, ctx) => {
@@ -395,12 +349,30 @@ export const orderSchema = z
       });
     }
 
-    if (order.totalCents !== totalCents) {
+    if (order.subtotalCents !== totalCents) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['subtotalCents'],
+        message: 'must equal the sum of line totals',
+      });
+    }
+
+    if (order.totalCents !== order.subtotalCents) {
       ctx.addIssue({
         code: 'custom',
         path: ['totalCents'],
-        message: 'must equal the sum of line totals',
+        message: 'must equal subtotalCents in the MVP',
       });
+    }
+
+    if (order.status === 'PENDING_CONFIRMATION' && order.expiresAt === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['expiresAt'], message: 'is required while confirmation is pending' });
+    }
+    if (order.status === 'CONFIRMED' && order.confirmedAt === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['confirmedAt'], message: 'is required for a confirmed order' });
+    }
+    if (order.status === 'CANCELLED' && order.cancelledAt === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['cancelledAt'], message: 'is required for a cancelled order' });
     }
   });
 export type Order = z.infer<typeof orderSchema>;

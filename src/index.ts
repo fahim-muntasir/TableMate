@@ -7,8 +7,11 @@ import {
 import { createLogger } from './logging/logger.js';
 import { createMenuService } from './services/menu.service.js';
 import { createCartService } from './services/cart.service.js';
+import { createOrderApprovalService } from './services/order-approval.service.js';
+import { createOrderApprovalWorkflow } from './services/order-approval-workflow.js';
+import { createOrderService } from './services/order.service.js';
 import { createConversationSessionStore } from './session/conversation-session-store.js';
-import { createCartTools, createMenuTools } from './agent/tools/index.js';
+import { createCartTools, createMenuTools, createOrderTools } from './agent/tools/index.js';
 import { createWaiterRunner } from './agent/runner.js';
 
 const APP_NAME = 'tablemate';
@@ -47,16 +50,21 @@ function main(): number {
 
   const menuService = createMenuService();
   const cartService = createCartService(menuService);
+  const approvalService = createOrderApprovalService();
+  const orderService = createOrderService({ cartService, menuService, approvalService });
+  const approvalWorkflow = createOrderApprovalWorkflow({ orderService, approvalService });
   const sessionStore = createConversationSessionStore();
   const tools = {
     ...createMenuTools({ menuService, logger }),
     ...createCartTools({ cartService, logger }),
+    ...createOrderTools({ orderService, logger }),
   };
   const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
   const waiter = createWaiterRunner({
     tools,
     model: google(config.geminiModel),
     sessionStore,
+    approvalWorkflow,
     logger,
   });
 

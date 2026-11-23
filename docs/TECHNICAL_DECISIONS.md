@@ -1,6 +1,6 @@
 # TableMate — Technical Decisions
 
-**Status:** Milestone 05 Gemini migration implemented. Individual ADR statuses
+**Status:** Milestones 05–10 implemented. Individual ADR statuses
 are listed in the decision index.
 **Version:** 1.4
 **Date:** 2026-11-23
@@ -36,7 +36,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-003 | Tools are thin adapters with a standard result envelope | Proposed |
 | ADR-004 | Session identity comes only from `RunContext` | Proposed |
 | ADR-005 | Drafts are immutable priced snapshots | Proposed |
-| ADR-006 | Two independent confirmation gates | Proposed |
+| ADR-006 | Application-owned direct customer confirmation | Accepted (Milestone 10) |
 | ADR-007 | Idempotency keyed by draft ID and draft version | Proposed |
 | ADR-008 | In-memory state with synchronous service mutations | Proposed |
 | ADR-009 | Integer minor units and BDT only | Accepted (Phase 1) |
@@ -57,6 +57,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-024 | Menu filtering semantics live in the service | Accepted (Phase 1) |
 | ADR-025 | Menu tools are thin SDK adapters | Accepted (Phase 5, menu slice) |
 | ADR-026 | Gemini through Vercel AI SDK | Accepted (owner approved) |
+| ADR-027 | Confirmation is handled outside model tool calls | Accepted (Milestone 10) |
 
 ---
 
@@ -208,38 +209,32 @@ draft is immutable. A cart mutation or a newer draft marks the open draft
 
 ---
 
-## 8. ADR-006 — Two independent confirmation gates
+## 8. ADR-006 — Application-owned direct customer confirmation
 
-**Context.** Instructions can be ignored or overridden. SDK approval is a
-framework feature and could be misconfigured. Order placement is the highest-risk
-operation.
+**Context.** The Gemini model must not authorize an order by generating a
+confirmation response, and the user requested a deterministic approval flow.
 
-**Decision.** Require both:
-
-1. `place_order` is defined with `needsApproval: true`, so the SDK pauses for an
-   application decision.
-2. `orderService.placeOrder` requires a valid, single-use grant bound to
-   `(sessionId, draftId, draftVersion)`, issued only by the CLI after the
-   customer types `yes` or `y`.
-
-The grant expires after 10 minutes and is consumed atomically with order
-creation. Approval alone is not authorization.
+**Decision.** The model can prepare and inspect an order, but no model-callable
+tool confirms or cancels it. After validation, the application presents the
+backend order summary. The runner intercepts the next direct customer response
+for that session. Only exact trimmed `yes`/`y` grants approval; `no`/`n` cancels
+the pending order. Other input leaves it pending. Approval is bound to the
+session and order, is single-use, and expires after ten minutes. The order
+service independently requires and consumes the grant before confirming and
+clearing the cart.
 
 **Alternatives considered.**
 
-- SDK approval only: rejected; a single misconfiguration or a code path that
-  bypasses the runner would remove the gate.
-- Backend grant only: rejected; the model could call `place_order` without the
-  customer seeing a prompt.
-- Instruction-only confirmation: rejected outright; it is not a control.
-- A confirmation token supplied by the model: rejected; the model must not hold
+- Model-callable confirmation with instructions: rejected; model text is not
   authorization.
+- Treating any affirmative language or assistant output as approval: rejected;
+  the application accepts only exact direct customer responses.
+- A confirmation tool: rejected; it would expose an authorization path to the
+  model.
 
-**Consequences.**
-
-- Slightly more complex runner and order service.
-- Two failure modes to test: missing approval and missing grant.
-- The design survives a fully compromised model.
+**Consequences.** The runner owns the conversation transition, while approval
+state and order business logic remain in provider- and terminal-independent
+services. All state is in memory and is lost on process restart.
 
 ---
 
@@ -887,5 +882,31 @@ process-local `ModelMessage[]` conversation history. The model ID is required
 in configuration so switching models is explicit. The suggested Gemini model
 has a published free tier, but quotas and model access are controlled by Google
 and may change. Tool execution, menu facts, and prices remain backend-owned.
-Order approval behavior must be verified against the AI SDK when order tools
-are implemented.
+Order preparation tools use the same Vercel AI SDK tool loop. Order
+authorization is application-owned and does not depend on an SDK approval API.
+
+## 33. ADR-027 — Confirmation is handled outside model tool calls
+
+**Status.** Accepted by the human owner as Milestone 10 and implemented.
+
+**Context.** A model-callable order confirmation operation would allow the model
+to participate in an authorization decision. The application needs to ensure
+that the customer has seen the backend snapshot and directly approved that
+specific order.
+
+**Decision.** Register only order draft creation, retrieval, and validation
+tools. `WaiterRunner` presents the validated snapshot and routes the next direct
+customer response to `OrderApprovalService` before any model call. The approval
+service issues a one-use grant bound to session and order only for exact `yes` or
+`y`. `OrderService.confirmOrder` requires and consumes that grant, rechecks
+expiry, cart identity, and availability, and clears the cart only after the
+order has been confirmed. `no` or `n` cancels the pending order and retains the
+cart. No payment is performed.
+
+**Alternatives considered.** A model-callable confirmation tool and
+instruction-only confirmation were rejected because neither makes direct
+customer authorization a deterministic application invariant.
+
+**Consequences.** The runner and services have additional in-memory state; the
+flow is deterministic and does not rely on provider-specific approval APIs. A
+process restart loses orders and pending approvals.

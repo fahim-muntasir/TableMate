@@ -6,9 +6,10 @@ recommendations, manage a cart, and place an order after explicit confirmation.
 
 ## Development status
 
-**Milestones 05–08 are implemented:** the Gemini-backed TableMate waiter has
-session-scoped conversation history, deterministic cart business logic, and
-session-bound cart tools. Order workflow and terminal UI are not implemented.
+**Milestones 05–10 are implemented:** the Gemini-backed TableMate waiter has
+session-scoped conversation history, deterministic cart and order services,
+session-bound tools, and an application-owned explicit order approval flow. The
+interactive terminal UI and payment processing are not implemented.
 
 Implemented and verified:
 
@@ -38,9 +39,11 @@ Implemented and verified:
   instructions, a safe tool-loop runner configured through `GEMINI_MODEL`, and mocked
   tests for menu retrieval, recommendations, availability, allergen filtering,
   clarification, tool errors, and unregistered tools.
+- immutable order snapshots with session-bound draft, validation, confirmation,
+  cancellation, and cart-clear behavior; no model-callable confirmation tool.
 
-Not implemented yet: money formatting helpers, order services, order
-confirmation, and the interactive terminal UI. The entry point
+The application maintains order and approval state in process memory; process
+restart discards it. The entry point
 constructs the agent and reports readiness; interactive turns are not available
 until the terminal UI milestone.
 

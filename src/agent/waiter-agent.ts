@@ -40,6 +40,9 @@ export function createWaiterAgent({
         remove_from_cart: { sessionId: options.sessionId },
         update_cart_quantity: { sessionId: options.sessionId },
         get_cart: { sessionId: options.sessionId },
+        create_order_draft: { sessionId: options.sessionId },
+        get_order: { sessionId: options.sessionId },
+        validate_order: { sessionId: options.sessionId },
       },
     }),
   });

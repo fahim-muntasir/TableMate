@@ -6,7 +6,6 @@ import {
   customerPreferencesSchema,
   menuItemSchema,
   menuSchema,
-  orderDraftSchema,
   orderLineSchema,
   orderSchema,
   type MenuItem,
@@ -39,11 +38,10 @@ const validCartView = {
   currency: 'BDT',
 };
 
-const validDraft = {
-  draftId: 'draft_00000000-0000-4000-8000-000000000001',
-  sessionId: 'sess_00000000-0000-4000-8000-000000000002',
-  version: 1,
-  status: 'open',
+const validOrder = {
+  orderId: 'ord_00000000-0000-4000-8000-000000000003',
+  sessionId: 'session_00000000-0000-4000-8000-000000000002',
+  status: 'DRAFT',
   lines: [validOrderLine],
   itemCount: 2,
   subtotalCents: 96000,
@@ -51,20 +49,7 @@ const validDraft = {
   currency: 'BDT',
   cartFingerprint: 'chicken_biryani:2',
   createdAt: '2026-11-22T00:00:00.000Z',
-};
-
-const validOrder = {
-  orderId: 'ord_00000000-0000-4000-8000-000000000003',
-  sessionId: 'sess_00000000-0000-4000-8000-000000000002',
-  draftId: 'draft_00000000-0000-4000-8000-000000000001',
-  draftVersion: 1,
-  status: 'placed',
-  lines: [validOrderLine],
-  itemCount: 2,
-  totalCents: 96000,
-  currency: 'BDT',
-  placedAt: '2026-11-22T00:05:00.000Z',
-  idempotencyKey: 'draft_00000000-0000-4000-8000-000000000001:1',
+  updatedAt: '2026-11-22T00:00:00.000Z',
 };
 
 function withItem(overrides: Partial<MenuItem>): MenuItem {
@@ -267,27 +252,20 @@ describe('order schemas', () => {
     expect(result.success).toBe(false);
   });
 
-  it('accepts a valid order draft', () => {
-    expect(orderDraftSchema.safeParse(validDraft).success).toBe(true);
-  });
-
-  it('rejects a draft with an inconsistent item count', () => {
-    const result = orderDraftSchema.safeParse({
-      ...validDraft,
-      itemCount: 1,
-    });
-
-    expect(result.success).toBe(false);
-  });
-
-  it('accepts a valid placed order', () => {
+  it('accepts a valid order snapshot', () => {
     expect(orderSchema.safeParse(validOrder).success).toBe(true);
   });
 
-  it('rejects an unknown order status', () => {
+  it('accepts each defined lifecycle status with its required timestamp', () => {
+    expect(orderSchema.safeParse({ ...validOrder, status: 'PENDING_CONFIRMATION', expiresAt: '2026-11-22T00:10:00.000Z' }).success).toBe(true);
+    expect(orderSchema.safeParse({ ...validOrder, status: 'CONFIRMED', confirmedAt: '2026-11-22T00:05:00.000Z' }).success).toBe(true);
+    expect(orderSchema.safeParse({ ...validOrder, status: 'CANCELLED', cancelledAt: '2026-11-22T00:05:00.000Z' }).success).toBe(true);
+  });
+
+  it('rejects an unsupported order status', () => {
     const result = orderSchema.safeParse({
       ...validOrder,
-      status: 'cancelled',
+      status: 'EXPIRED',
     });
 
     expect(result.success).toBe(false);

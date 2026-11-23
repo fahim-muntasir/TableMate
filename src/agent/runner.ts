@@ -6,6 +6,8 @@ import type {
   ToolSet,
 } from 'ai';
 import type { Logger } from '../logging/logger.js';
+import type { Order } from '../domain/types.js';
+import type { OrderApprovalWorkflow } from '../services/order-approval-workflow.js';
 import {
   InvalidSessionIdError,
   SessionNotFoundError,
@@ -46,6 +48,7 @@ export interface WaiterRunnerOptions {
   readonly logger?: Logger | undefined;
   readonly maxTurns?: number | undefined;
   readonly createTurnId?: (() => string) | undefined;
+  readonly approvalWorkflow?: OrderApprovalWorkflow | undefined;
 }
 
 const SAFE_RUNNER_MESSAGES = {
@@ -53,6 +56,23 @@ const SAFE_RUNNER_MESSAGES = {
   MODEL_ERROR: 'I could not reach the menu assistant just now. Please try again.',
   INTERNAL_ERROR: 'Something went wrong on my side. Please try again.',
 } as const;
+
+function formatBdt(amountInPoisha: number): string {
+  const taka = Math.floor(amountInPoisha / 100);
+  const poisha = String(amountInPoisha % 100).padStart(2, '0');
+  return `BDT ${taka}.${poisha}`;
+}
+
+function formatOrderSummary(order: Order): string {
+  const lines = order.lines.map((line) =>
+    `- ${line.name} x ${line.quantity} - ${formatBdt(line.unitPriceCents)} each; line total ${formatBdt(line.lineTotalCents)}`,
+  );
+  return [
+    `Order summary (${order.orderId}):`,
+    ...lines,
+    `Total: ${formatBdt(order.totalCents)}.`,
+  ].join('\n');
+}
 
 export function mapRunnerError(_error: unknown): RunnerErrorMapping {
   return { code: 'MODEL_ERROR', message: SAFE_RUNNER_MESSAGES.MODEL_ERROR };
@@ -65,6 +85,7 @@ export class WaiterRunner {
   readonly #sessionStore: ConversationSessionStore;
   readonly #maxTurns: number;
   readonly #createTurnId: () => string;
+  readonly #approvalWorkflow: OrderApprovalWorkflow | undefined;
   readonly #history: ModelMessage[] = [];
 
   constructor({
@@ -74,12 +95,24 @@ export class WaiterRunner {
     logger,
     maxTurns = DEFAULT_MAX_TURNS,
     createTurnId,
+    approvalWorkflow,
   }: WaiterRunnerOptions) {
     this.agent = createWaiterAgent({ tools, model, maxSteps: maxTurns });
     this.#logger = logger;
     this.#sessionStore = sessionStore;
     this.#maxTurns = maxTurns;
     this.#createTurnId = createTurnId ?? (() => `turn_${randomUUID()}`);
+    this.#approvalWorkflow = approvalWorkflow;
+  }
+
+  #cancelUnpresentedPendingOrder(sessionId: string, logger: Logger | undefined): void {
+    try {
+      this.#approvalWorkflow?.cancelPendingOrder(sessionId);
+    } catch (error) {
+      logger?.error('order.pending_cleanup_error', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
   }
 
   async runTurn(
@@ -145,6 +178,42 @@ export class WaiterRunner {
     }
 
     logger?.info('turn.start', { inputLength: input.length });
+    if (this.#approvalWorkflow?.shouldHandleCustomerResponse(sessionId, input) === true) {
+      const approval = this.#approvalWorkflow.submitCustomerResponse(sessionId, input);
+      let approvalText: string;
+      if (approval.kind === 'confirmed') {
+        approvalText = `Your order is confirmed. Order ID: ${approval.order.orderId}. Total: ${formatBdt(approval.order.totalCents)}.`;
+      } else if (approval.kind === 'declined') {
+        approvalText = 'I cancelled that pending order. Your cart is unchanged.';
+      } else if (approval.kind === 'resolved') {
+        approvalText = 'That order confirmation has already been resolved. Create a new order draft to start another confirmation.';
+      } else if (approval.kind === 'awaiting') {
+        approvalText = `${formatOrderSummary(approval.order)}\nPlease reply yes/y to confirm or no/n to cancel.`;
+      } else if (approval.kind === 'expired') {
+        approvalText = 'That pending order has expired. Please create a new order draft.';
+      } else if (approval.kind === 'failed') {
+        approvalText = approval.message;
+      } else {
+        approvalText = 'There is no pending order confirmation for this conversation.';
+      }
+      try {
+        this.#sessionStore.updateSession(sessionId, [
+          ...session.messages,
+          { role: 'user', content: input },
+          { role: 'assistant', content: approvalText },
+        ]);
+      } catch (error) {
+        logger?.error('order.approval_history_error', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }
+      if (approval.kind === 'failed') {
+        logger?.error('order.approval_failed', { code: approval.code });
+        return { ok: false, code: 'INTERNAL_ERROR', text: approvalText, turnId };
+      }
+      logger?.info('turn.end', { outcome: 'approval', responseLength: approvalText.length });
+      return { ok: true, text: approvalText, turnId };
+    }
     try {
       const result = await this.agent.generate({
         messages: [...session.messages, { role: 'user', content: input }],
@@ -155,6 +224,7 @@ export class WaiterRunner {
         result.finishReason === 'tool-calls' &&
         result.steps.length >= this.#maxTurns
       ) {
+        this.#cancelUnpresentedPendingOrder(sessionId, logger);
         logger?.warn('turn.max_steps', { maxSteps: this.#maxTurns });
         return {
           ok: false,
@@ -164,6 +234,7 @@ export class WaiterRunner {
         };
       }
       if (result.text.trim().length === 0) {
+        this.#cancelUnpresentedPendingOrder(sessionId, logger);
         logger?.error('turn.empty_response', {});
         return {
           ok: false,
@@ -173,14 +244,22 @@ export class WaiterRunner {
         };
       }
 
+      const pendingOrder = this.#approvalWorkflow?.getPendingOrder(sessionId);
+      const responseText = pendingOrder === undefined
+        ? result.text
+        : `${formatOrderSummary(pendingOrder)}\nPlease reply yes/y to confirm or no/n to cancel.`;
       this.#sessionStore.updateSession(sessionId, [
         ...session.messages,
         { role: 'user', content: input },
         ...result.responseMessages,
+        ...(pendingOrder === undefined
+          ? []
+          : [{ role: 'assistant' as const, content: `${formatOrderSummary(pendingOrder)}\nPlease reply yes/y to confirm or no/n to cancel.` }]),
       ]);
-      logger?.info('turn.end', { outcome: 'ok', responseLength: result.text.length });
-      return { ok: true, text: result.text, turnId };
+      logger?.info('turn.end', { outcome: 'ok', responseLength: responseText.length });
+      return { ok: true, text: responseText, turnId };
     } catch (error) {
+      this.#cancelUnpresentedPendingOrder(sessionId, logger);
       if (error instanceof InvalidSessionIdError) {
         return {
           ok: false,

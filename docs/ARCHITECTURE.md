@@ -1,9 +1,9 @@
 # TableMate — System Architecture
 
-**Status:** Milestones 05–08 implemented: Gemini-backed waiter agent, menu and
-cart tools, conversation sessions, and deterministic cart business logic. Order
-and CLI remain future work.
-**Version:** 1.8
+**Status:** Milestones 05–10 implemented: Gemini-backed waiter agent, menu/cart
+tools, session history, order management, and application-owned approval. The
+interactive CLI and payments remain future work.
+**Version:** 1.9
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -25,8 +25,11 @@ in-memory, session-scoped `ModelMessage[]` history. The deterministic
 `src/services/cart.service.ts` keeps cart lines isolated by customer session and
 resolves menu prices through `MenuService`. `src/agent/tools/cart.tools.ts`
 exposes cart operations with strict model input schemas and session context
-bound by the application runner. Order services and tools, the interactive CLI,
-and business-state sessions remain design-only.
+bound by the application runner. `OrderService` owns immutable order snapshots
+and lifecycle transitions. `OrderApprovalService` stores one-use approvals and
+`WaiterRunner` routes direct customer responses to it without a model call.
+Order preparation tools are registered; confirmation remains application-only.
+The interactive CLI remains unimplemented.
 
 ---
 
@@ -62,8 +65,8 @@ output is trusted for prices, inventory, totals, or authorization.
    and returns a stable result envelope.
 3. **Session identity is application-owned.** The model never supplies a session
    ID.
-4. **Confirmation is a backend gate.** SDK approval is necessary but not
-   sufficient; a backend grant is also required.
+4. **Confirmation is application-owned.** Only an explicit direct customer
+   response received while that session has a pending order can authorize it.
 5. **Snapshots beat live recalculation for confirmation.** A draft freezes what
    the customer is confirming.
 6. **Fail safely and visibly.** Errors are typed, logged, and explained without
@@ -196,7 +199,7 @@ flowchart TB
 | --- | --- | --- |
 | `src/index.ts` | Load config, construct services and the conversation store, wire the agent and CLI, start the REPL | Contain business rules or prompt logic |
 | `src/config/env.ts` | Load `.env`, validate variables with Zod, return typed config | Log secrets or read business state |
-| `src/domain/types.ts` | Zod schemas and inferred types for menu, preferences, cart, draft, order, and enums | Import SDK, CLI, or Node I/O |
+| `src/domain/types.ts` | Zod schemas and inferred types for menu, preferences, cart, orders, and enums | Import SDK, CLI, or Node I/O |
 | `src/domain/money.ts` | Integer minor-unit arithmetic and BDT formatting | Use floating point for money |
 | `src/domain/errors.ts` | Error taxonomy and domain error class/factory | Depend on SDK or HTTP concepts |
 | `src/data/menu.ts` | Validated, frozen mock menu for the single restaurant | Mutate at runtime |
@@ -204,19 +207,19 @@ flowchart TB
 | `src/services/availability.service.ts` | Check stock for an item and quantity | Reserve or decrement inventory in MVP |
 | `src/services/recommendation.service.ts` | Deterministic filtering, scoring, and match reasons | Generate prose or call the model |
 | `src/services/cart.service.ts` | Keep session-keyed cart lines in memory; add, update, remove, view, and clear carts; resolve menu data and enforce cart limits | Accept prices, calculate order authorization, or depend on the agent/CLI |
-| `src/services/order-draft.service.ts` | Snapshot the cart, validate availability, manage draft versions and staleness | Create orders |
-| `src/services/confirmation.service.ts` | Issue, validate, consume, and expire grants | Show UI or trust model arguments |
-| `src/services/order.service.ts` | Place an order atomically, enforce grants, idempotency, clear cart | Prompt the customer |
+| `src/services/order.service.ts` | Create immutable snapshots, validate availability, and manage order lifecycle | Prompt the customer or accept model-controlled prices |
+| `src/services/order-approval.service.ts` | Store pending session/order approval, validate direct customer responses, and issue/consume one-use grants | Read terminal input or accept model-generated approval |
+| `src/services/order-approval-workflow.ts` | Coordinate explicit approval response with confirmation or cancellation | Call the model or read terminal input |
 | `src/session/conversation-session-store.ts` | Create, retrieve, update, and clear SDK message history per conversation | Depend on Gemini, terminal I/O, or business state |
 | `src/session/session-store.ts` | Map session IDs to business state; create/get sessions | Know about the SDK conversation |
 | `src/session/session-context.ts` | Define the app context passed to the agent run | Store secrets |
 | `src/agent/instructions.ts` | Build the system instruction text | Contain dynamic business facts |
 | `src/agent/waiter-agent.ts` | Construct the single `Agent` with tools and model config | Contain business rules |
-| `src/agent/runner.ts` | Run AI SDK turns with selected session history, handle provider results, enforce max steps and serial tool execution | Decide order validity or choose a session ID |
+| `src/agent/runner.ts` | Run AI SDK turns, render backend order summaries, and route direct yes/no input to the approval workflow while pending | Decide order validity or choose a session ID |
 | `src/agent/tools/*` | Validate tool input, call one service, map result to the envelope | Calculate totals or mutate state directly |
 | `src/cli/repl.ts` | Read input, handle `/help` and `/exit`, print agent output | Trust agent prose for prices |
 | `src/cli/render.ts` | Render authoritative cart, draft, and order panels from services | Ask the model for numbers |
-| `src/cli/approval.ts` | Show the final confirmation prompt, parse yes/no, create a grant, answer the AI SDK approval request | Auto-approve or infer consent |
+| `src/cli/approval.ts` | Future terminal adapter for direct confirmation input | Auto-approve or infer consent |
 | `src/logging/logger.ts` | Structured logs, levels, correlation IDs, redaction | Log secrets or full prompts by default |
 
 ### 4.1 Dependency rules
@@ -347,13 +350,12 @@ interface OrderLine {
   lineTotalCents: number;
 }
 
-type DraftStatus = 'open' | 'placed' | 'stale';
+type OrderStatus = 'DRAFT' | 'PENDING_CONFIRMATION' | 'CONFIRMED' | 'CANCELLED';
 
-interface OrderDraft {
-  draftId: string;
+interface Order {
+  orderId: string;
   sessionId: string;
-  version: number;
-  status: DraftStatus;
+  status: OrderStatus;
   lines: OrderLine[];
   itemCount: number;
   subtotalCents: number;
@@ -361,54 +363,30 @@ interface OrderDraft {
   currency: Currency;
   cartFingerprint: string;
   createdAt: string;
-}
-
-type OrderStatus = 'placed';
-
-interface Order {
-  orderId: string;
-  sessionId: string;
-  draftId: string;
-  draftVersion: number;
-  status: OrderStatus;
-  lines: OrderLine[];
-  itemCount: number;
-  totalCents: number;
-  currency: Currency;
-  placedAt: string;
-  idempotencyKey: string;
+  updatedAt: string;
+  expiresAt?: string;
+  confirmedAt?: string;
+  cancelledAt?: string;
 }
 ```
 
-`ConfirmationGrant` and `SessionState` remain design-only and are not part of
-the implemented domain model yet:
+The application approval service keeps session/order-scoped authorization
+separate from the order snapshot:
 
 ```ts
-interface ConfirmationGrant {
+interface PendingApproval {
   confirmationId: string;
   sessionId: string;
-  draftId: string;
-  draftVersion: number;
-  createdAt: string;
+  orderId: string;
   expiresAt: string;
-  consumedAt?: string;
-}
-
-interface SessionState {
-  sessionId: string;
-  cart: CartLine[];
-  drafts: Map<string, OrderDraft>;
-  openDraftId?: string;
-  confirmations: Map<string, ConfirmationGrant>;
-  orders: Map<string, Order>;
-  nextDraftVersion: number;
+  state: 'AWAITING' | 'APPROVED' | 'DECLINED' | 'CONSUMED' | 'EXPIRED';
 }
 ```
 
 ### 5.1 Money rules
 
 - All amounts are integer BDT minor units (poisha). 100 poisha = BDT 1.
-- Formatting happens in `src/domain/money.ts` and the CLI renderer.
+- Formatting happens at the application presentation boundary.
 - No tax, tip, or service charge in the MVP. `subtotalCents === totalCents`.
 - A line total is `unitPriceCents * quantity`.
 - A draft snapshots the price at draft time. Later menu price changes do not
@@ -605,7 +583,8 @@ type ToolResult<T> =
 - Error messages are customer-safe and actionable.
 - Tools do not expose session IDs, internal state maps, or stack traces.
 - Tools do not return prices or totals that the service did not compute.
-- `place_order` is the only tool that requires approval.
+- No model-callable tool can confirm or cancel an order. The runner routes
+  direct customer yes/no input through the application approval state machine.
 
 ### 7.2 Implemented menu tools
 
@@ -635,11 +614,10 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 | State | Owner | Lifetime | Persistence |
 | --- | --- | --- | --- |
 | Conversation history | `ConversationSessionStore` (`ModelMessage[]`) | Conversation session | In-memory only |
-| Business session | `SessionStore` | Process | None |
+| Business session | Application-owned services | Process | None |
 | Cart | `CartService` session-keyed in-memory map | Customer session | None |
-| Drafts | `SessionState.drafts` | Session | None |
-| Confirmation grants | `SessionState.confirmations` | Session + TTL | None |
-| Orders | `SessionState.orders` | Session | None |
+| Orders | `OrderService` map keyed by order ID | Session-scoped access | In-memory only |
+| Pending approvals/grants | `OrderApprovalService` map keyed by session ID | Pending order + TTL | In-memory only |
 | Logs | Logger | Process/stream | stderr only |
 | Traces | SDK tracing | Process | Opt-in, external |
 
@@ -657,13 +635,12 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
   unknown but valid ID returns `false`; malformed IDs are rejected.
 - Session records and message arrays are validated and copied at store
   boundaries so callers cannot mutate stored history by retaining a reference.
-- Every service method takes a `sessionId` argument, supplied by the tool from
-  application-owned context.
-- Draft and order lookups are scoped to the session. A draft ID from another
-  session must behave as `DRAFT_NOT_FOUND`, not leak its existence.
+- Every service and order tool takes the `sessionId` from application-owned
+  context; model schemas contain no session field.
+- Order lookups are scoped to the session. A foreign order ID behaves as
+  `ORDER_NOT_FOUND`, not as an authorization detail leak.
 - Tests create multiple conversation sessions and verify prompt-history
-  isolation. Business-state session isolation remains covered by service tests
-  when those services are implemented.
+  isolation. Order and approval services also have multi-session isolation tests.
 
 ### 8.3 Conversation-history lifecycle
 
@@ -708,48 +685,46 @@ is separate from business state such as a cart or order.
   `calculateTotal` are synchronous service operations. These operations are
   available through the four cart tools. Those tools resolve the session from
   validated AI SDK tool context created by the application, never model input.
-- When draft management is implemented, successful cart mutations must mark the
-  open draft stale. Order placement will clear the cart after its confirmation
-  gate succeeds.
+- A cart change does not rewrite an existing order snapshot. The order's cart
+  fingerprint is checked during validation and confirmation; a mismatch rejects
+  the order and preserves the current cart.
 
-### 8.6 Draft state
+### 8.6 Order lifecycle
 
-- A draft is created from the current cart and is immutable.
-- It snapshots line names, unit prices, quantities, line totals, item count,
-  subtotal, total, currency, and the cart fingerprint.
-- It records a monotonically increasing version per session.
-- Creating a new draft marks the previous open draft stale.
-- A cart mutation marks the open draft stale.
-- Only an `open` draft can be placed.
+- `createOrderDraft(sessionId)` creates an `Order` in `DRAFT` from the
+  authoritative current cart and menu. It snapshots names, quantities, prices,
+  line totals, subtotal, total, currency, and a cart fingerprint.
+- `validateOrder(sessionId, orderId)` checks the cart fingerprint and current
+  availability/stock. Success transitions `DRAFT` to
+  `PENDING_CONFIRMATION` and sets a ten-minute `expiresAt`.
+- The snapshot is immutable. Later menu price changes do not change its prices.
+- `getOrder` returns a copy and conceals another session's order as
+  `ORDER_NOT_FOUND`.
+- Only a pending order can be confirmed or cancelled. Confirmed and cancelled
+  orders cannot be modified.
 
-### 8.7 Confirmation and order state
+### 8.7 Application approval and confirmation
 
-- A grant is created only by the CLI approval handler after an accepted
-  affirmative.
-- A grant is valid only for its exact `(sessionId, draftId, draftVersion)`.
-- A grant expires after 10 minutes.
-- `orderService.placeOrder` performs a synchronous check-and-commit:
-  1. Load the session.
-  2. Find the draft by ID, regardless of status.
-  3. If an order already exists for the idempotency key
-     (`draftId + ':' + version`), return it with `alreadyPlaced: true`. This must
-     happen before the `open` check so a replay of a placed draft is
-     idempotent rather than an error.
-  4. Require `status === 'open'`. A `placed` draft with no order is an internal
-     inconsistency; a `stale` draft returns `DRAFT_STALE`.
-  5. Require the cart fingerprint to match.
-  6. Re-check availability for every line.
-  7. Find an unconsumed, unexpired grant for the exact draft version.
-  8. Mark the grant consumed.
-  9. Mark the draft placed.
-  10. Create the order.
-  11. Clear the cart.
-- No `await` occurs between steps 7 and 10 in the MVP, so the operation is
-  atomic in Node's event loop. A future async store must use a transaction or
-  lock.
-- The grant requirement applies to creating a new order. An idempotent replay
-  for an order that already exists returns that order without requiring a fresh
-  grant. This is safe because the replay cannot create a second order.
+- `OrderApprovalService` stores one pending confirmation per session, bound to
+  the exact `(sessionId, orderId)` and the order's `expiresAt`.
+- The runner displays the authoritative snapshot, each line price/total, and
+  overall total. It then asks the customer to reply `yes`/`y` or `no`/`n`.
+- If model generation fails after validation but before the runner can present
+  that summary, the runner cancels the unpresented pending order. A later
+  affirmative response therefore cannot approve an unseen summary.
+- While approval is pending, the runner routes that direct user input to the
+  approval state machine without calling the model. Only exact yes/y issues a
+  one-use `conf_` grant. No confirmation tool is registered.
+- `orderService.confirmOrder` requires that grant, checks its session/order
+  binding and expiry, rechecks cart fingerprint and availability, consumes the
+  grant, transitions the order to `CONFIRMED`, and clears the cart in one
+  synchronous flow.
+- Exact no/n transitions the pending order to `CANCELLED` and retains the cart.
+  Other responses leave it pending and repeat the authoritative summary/prompt.
+- Expired pending orders cannot be confirmed. Repeated approval input is
+  rejected, and confirmed/cancelled orders cannot transition again.
+- No `await` occurs between grant consumption, cart clearing, and status commit.
+  A future asynchronous store must use a transaction or lock.
 
 ### 8.8 State transitions
 
@@ -758,94 +733,88 @@ stateDiagram-v2
     [*] --> EmptyCart
     EmptyCart --> Cart: add item
     Cart --> Cart: add/update/remove
-    Cart --> DraftOpen: create draft
-    DraftOpen --> DraftStale: cart change
-    DraftOpen --> DraftStale: newer draft
-    DraftOpen --> Placed: place with valid grant
-    DraftStale --> DraftOpen: create new draft
-    Placed --> EmptyCart: cart cleared
+    Cart --> DRAFT: create order draft
+    DRAFT --> PENDING_CONFIRMATION: validate current cart and availability
+    DRAFT --> DRAFT: validation fails
+    PENDING_CONFIRMATION --> PENDING_CONFIRMATION: invalid or missing response
+    PENDING_CONFIRMATION --> CONFIRMED: explicit yes/y and valid grant
+    PENDING_CONFIRMATION --> CANCELLED: explicit no/n
+    PENDING_CONFIRMATION --> PENDING_CONFIRMATION: expires (confirmation rejected)
+    CONFIRMED --> EmptyCart: cart cleared
+    CANCELLED --> Cart: cart retained
     EmptyCart --> [*]
 ```
 
-The draft object itself is terminal once `placed` or `stale`; a new draft is a
-new object.
+Each order is immutable except for its lifecycle status and transition
+timestamps. A new order draft is a new snapshot.
 
 ---
 
 ## 9. Order confirmation flow
 
-This is the most important flow in the product. It has two independent gates:
-
-1. **AI SDK approval gate** — the `place_order` tool requires explicit user
-   approval through the Vercel AI SDK; its request/response cycle must be
-   verified when order tools are implemented.
-2. **Backend confirmation gate** — `orderService.placeOrder` requires a valid,
-   unconsumed grant created by the CLI after the customer typed `yes`.
+The order preparation tools are model-callable. Approval and confirmation are
+application-only operations: no agent tool can confirm an order.
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant U as Customer
-    participant CLI
+    participant App as Application
     participant R as AgentRunner
     participant A as Agent
-    participant T as place_order Tool
-    participant C as ConfirmationService
+    participant T as Order Preparation Tools
+    participant C as OrderApprovalService
     participant O as OrderService
-    participant S as SessionStore
 
-    U->>CLI: "I'm ready to order"
-    CLI->>R: runTurn(input)
+    U->>App: "I'm ready to order"
+    App->>R: runTurn(input, sessionId)
     R->>A: generate
+    A->>T: get_cart()
+    T-->>A: authoritative cart
     A->>T: create_order_draft()
-    T->>O: createDraft(sessionId)
-    O->>S: load session + cart
-    O->>O: validate availability, snapshot, totals
-    O-->>T: draft
-    T-->>A: { ok: true, draft }
-    A-->>CLI: "Here is your draft... shall I place it?"
-    CLI-->>U: agent text + authoritative draft panel
-    U->>CLI: "yes"
-    CLI->>R: runTurn("yes")
-    R->>A: generate
-    A->>T: place_order(draftId)
-    Note over T: AI SDK pauses for application approval
-    R-->>CLI: approval request with proposed draftId
-    CLI->>O: load draft for current session
-    O-->>CLI: authoritative draft
-    CLI-->>U: final prompt with backend totals
-    U->>CLI: "yes"
-    CLI->>C: grant(sessionId, draftId, draftVersion)
-    C-->>CLI: confirmationId
-    CLI->>R: answer approval request + resume
-    R->>T: execute(draftId)
-    T->>O: placeOrder(sessionId, draftId)
-    O->>C: consume grant
-    C-->>O: valid grant
-    O->>O: revalidate fingerprint + availability
-    O->>S: mark draft placed, create order, clear cart
-    O-->>T: order
-    T-->>A: { ok: true, order }
-    A-->>CLI: confirmation text
-    CLI-->>U: order ID + authoritative total
+    T->>O: createOrderDraft(sessionId)
+    O-->>A: immutable DRAFT snapshot
+    A->>T: validate_order(orderId)
+    T->>O: validateOrder(sessionId, orderId)
+    O->>O: check cart fingerprint + availability
+    O->>C: openPending(sessionId, orderId, expiresAt)
+    O-->>A: PENDING_CONFIRMATION
+    A-->>App: order ready
+    App->>O: load authoritative order snapshot
+    O-->>App: line items and total
+    App-->>U: full summary + explicit yes/no prompt
+    U->>App: direct customer response
+    App->>R: runTurn(response, same sessionId)
+    R->>C: validate response against pending state
+    alt explicit yes/y
+      C-->>R: one-use session/order-bound grant
+      R->>O: confirmOrder(sessionId, orderId, grant)
+      O->>C: consumeGrant(sessionId, orderId, grant)
+      O->>O: recheck cart + availability
+      O->>O: mark CONFIRMED and clear cart
+      O-->>R: confirmed order
+      R-->>U: order ID + authoritative total
+    else explicit no/n
+      R->>O: cancelOrder(sessionId, orderId)
+      O-->>R: CANCELLED, cart retained
+      R-->>U: cancellation result
+    else other response or expired
+      R-->>U: repeat prompt or explain expiry; no confirmation
+    end
 ```
 
 ### 9.1 Decline path
 
-If the customer types anything other than `yes`/`y` at the final prompt:
-
-1. The CLI does not create a grant.
-2. The CLI returns a denial through the verified AI SDK approval flow.
-3. The model receives the denial result and the run continues safely.
-4. The agent tells the customer the order was not placed.
-5. No order exists.
+If the customer types `no`/`n`, the application cancels the pending order and
+leaves the cart intact. Any other answer leaves the confirmation pending and
+does not grant authorization. The model is not called to interpret or authorize
+the response.
 
 ### 9.2 Failure between grant and execution
 
-If the process crashes after the grant is created but before the order is
-created, the grant remains unconsumed until it expires. The customer can retry
-confirmation. This is acceptable for the MVP because state is in memory and a
-crash loses everything anyway.
+If the process crashes after the grant is created but before order confirmation,
+all approval and order state is lost because storage is in memory. The customer
+must start a new session and draft.
 
 If the tool executes but the process crashes before the result is shown, the
 order exists in memory only until the process exits. On restart, all state is
@@ -854,9 +823,10 @@ lost. The MVP does not claim durability.
 ### 9.3 Why not rely on instructions alone?
 
 Instructions can be ignored, overridden by prompt injection, or misunderstood.
-The SDK approval and backend grant are code paths. A model that is fully
-compromised still cannot create an order without the application's approval and
-a valid grant.
+Confirmation is handled outside model generation: the runner routes an exact
+customer response to the application state machine, which creates a session- and
+order-bound grant. A model that is fully compromised still cannot confirm an
+order by generating approval text or invoking a tool.
 
 ---
 
@@ -980,10 +950,10 @@ Boundaries:
 | Prompt injection | Backend authority, no dangerous tools, session from context |
 | Price tampering | No price fields in tool inputs; backend prices |
 | Inventory lie | Backend availability checks |
-| Unauthorized order | SDK approval + backend grant |
-| Duplicate order | Draft status + idempotency key + single-use grant |
-| Stale confirmation | Draft version + cart fingerprint + staleness |
-| Cross-session access | Session-scoped store; `DRAFT_NOT_FOUND` on mismatch |
+| Unauthorized order | Direct customer response state machine + session/order-bound one-use grant |
+| Duplicate confirmation | Confirmed order state + consumed grant rejection |
+| Stale confirmation | Snapshot cart fingerprint + current availability/stock checks |
+| Cross-session access | Session-scoped lookup and grant; `ORDER_NOT_FOUND` on mismatch |
 | Secret leakage | Env-only key, redaction, safe errors |
 | Model hallucination | Tool-first instructions, authoritative panels, tests |
 | Runaway cost | `maxTurns`, input length limit, tool timeouts |
@@ -995,7 +965,8 @@ Boundaries:
 - Node.js runs JavaScript on one thread. Synchronous service methods cannot
   interleave.
 - All in-memory mutations are synchronous and complete before returning.
-- `orderService.placeOrder` performs its check-and-commit without `await`.
+- `orderService.confirmOrder` validates the grant, updates order state, and
+  clears the cart without `await`.
 - The runner sets `toolCallConcurrency: 1` so multiple tool
   calls in one model turn do not race on cart state.
 - If a future store is asynchronous, add a transaction or per-session mutex and

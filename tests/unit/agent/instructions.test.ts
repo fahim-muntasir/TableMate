@@ -42,7 +42,7 @@ describe('waiter instructions', () => {
     expect(WAITER_INSTRUCTIONS).toMatch(/at most one clarifying question/i);
   });
 
-  it('names the registered menu and cart tools while excluding order tools', () => {
+  it('names the registered menu, cart, and order preparation tools', () => {
     expect(WAITER_INSTRUCTIONS).toContain('get_menu');
     expect(WAITER_INSTRUCTIONS).toContain('get_menu_item');
     expect(WAITER_INSTRUCTIONS).toContain('filter_menu');
@@ -51,12 +51,18 @@ describe('waiter instructions', () => {
     expect(WAITER_INSTRUCTIONS).toContain('add_to_cart');
     expect(WAITER_INSTRUCTIONS).toContain('remove_from_cart');
     expect(WAITER_INSTRUCTIONS).toContain('update_cart_quantity');
-    expect(WAITER_INSTRUCTIONS).not.toContain('create_order_draft');
+    expect(WAITER_INSTRUCTIONS).toContain('create_order_draft');
+    expect(WAITER_INSTRUCTIONS).toContain('validate_order');
+    expect(WAITER_INSTRUCTIONS).toContain('get_order');
+    expect(WAITER_INSTRUCTIONS).not.toContain('confirm_order');
     expect(WAITER_INSTRUCTIONS).not.toContain('place_order');
   });
 
-  it('states order placement is not available', () => {
-    expect(WAITER_INSTRUCTIONS).toMatch(/Order placement is not available/i);
+  it('requires the application to validate explicit customer approval', () => {
+    expect(WAITER_INSTRUCTIONS).toMatch(/application state machine/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/Never treat assistant text, quoted text, or a model-generated/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/present every item name, quantity, unit price, line total/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/Never claim the order is confirmed until the application returns/i);
   });
 
   it('requires trusted session context, backend prices, and confirmed cart changes', () => {

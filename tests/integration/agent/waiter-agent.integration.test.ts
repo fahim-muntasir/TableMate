@@ -2,27 +2,49 @@ import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import { WAITER_INSTRUCTIONS } from '../../../src/agent/instructions.js';
 import { createWaiterRunner } from '../../../src/agent/runner.js';
-import { createCartTools, createMenuTools } from '../../../src/agent/tools/index.js';
+import { createCartTools, createMenuTools, createOrderTools } from '../../../src/agent/tools/index.js';
 import { createCartService } from '../../../src/services/cart.service.js';
 import { createMenuService } from '../../../src/services/menu.service.js';
+import { createOrderApprovalService } from '../../../src/services/order-approval.service.js';
+import { createOrderApprovalWorkflow } from '../../../src/services/order-approval-workflow.js';
+import { createOrderService } from '../../../src/services/order.service.js';
 import { createConversationSessionStore } from '../../../src/session/conversation-session-store.js';
 import { filterMenuParameters } from '../../../src/agent/tools/menu.tools.js';
 
-const menuService = createMenuService();
-const cartService = createCartService(menuService);
-const allTools = { ...createMenuTools({ menuService }), ...createCartTools({ cartService }) };
 type MockResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
 let nextSessionNumber = 100;
 
 function createRunner(model: MockLanguageModelV4) {
+  const menuService = createMenuService();
+  const cartService = createCartService(menuService);
+  const approvalService = createOrderApprovalService({
+    createId: () => '00000000-0000-4000-8000-000000000002',
+    now: () => new Date('2026-11-23T00:00:00.000Z'),
+  });
+  const orderService = createOrderService({
+    cartService,
+    menuService,
+    approvalService,
+    createId: () => '00000000-0000-4000-8000-000000000001',
+    now: () => new Date('2026-11-23T00:00:00.000Z'),
+  });
+  const approvalWorkflow = createOrderApprovalWorkflow({ orderService, approvalService });
+  const tools = {
+    ...createMenuTools({ menuService }),
+    ...createCartTools({ cartService }),
+    ...createOrderTools({ orderService }),
+  };
   const sessionStore = createConversationSessionStore({
     createId: () =>
       `00000000-0000-4000-8000-${String(nextSessionNumber++).padStart(12, '0')}`,
   });
   const sessionId = sessionStore.createSession().sessionId;
   return {
-    runner: createWaiterRunner({ tools: allTools, model, sessionStore }),
+    runner: createWaiterRunner({ tools, model, sessionStore, approvalWorkflow }),
     sessionId,
+    cartService,
+    orderService,
+    tools,
   };
 }
 
@@ -175,10 +197,12 @@ describe('TableMate Gemini agent behavior', () => {
     )).toBe(true);
   });
 
-  it('keeps tools limited to menu lookup and does not expose ordering operations', () => {
-    expect(Object.keys(allTools).sort()).toEqual([
-      'add_to_cart', 'check_availability', 'filter_menu', 'get_cart', 'get_menu',
-      'get_menu_item', 'remove_from_cart', 'update_cart_quantity',
+  it('exposes order preparation without any agent-callable approval tool', () => {
+    const { tools } = createRunner(new MockLanguageModelV4({ doGenerate: response('ready') }));
+    expect(Object.keys(tools).sort()).toEqual([
+      'add_to_cart', 'check_availability', 'create_order_draft', 'filter_menu',
+      'get_cart', 'get_menu', 'get_menu_item', 'get_order', 'remove_from_cart',
+      'update_cart_quantity', 'validate_order',
     ]);
   });
 
@@ -186,7 +210,7 @@ describe('TableMate Gemini agent behavior', () => {
     const model = new MockLanguageModelV4({
       doGenerate: [toolCall('add_to_cart', JSON.stringify({ menuItemId: 'chicken_shashlik', quantity: 2 })), response('Added two items.')],
     });
-    const { runner, sessionId } = createRunner(model);
+    const { runner, sessionId, cartService } = createRunner(model);
     const otherSessionId = 'session_00000000-0000-4000-8000-000000000999';
     const result = await runner.runTurn('Add two of chicken_shashlik.', sessionId);
 
@@ -208,7 +232,7 @@ describe('TableMate Gemini agent behavior', () => {
         response('Added two more vegetable samosas.'),
       ],
     });
-    const { runner, sessionId } = createRunner(model);
+    const { runner, sessionId, cartService } = createRunner(model);
 
     await runner.runTurn('Add a vegetable samosa.', sessionId);
     const followup = await runner.runTurn('Add two more of those.', sessionId);
@@ -218,5 +242,79 @@ describe('TableMate Gemini agent behavior', () => {
       { menuItemId: 'vegetable_samosa', quantity: 3 },
     ]);
     expect(JSON.stringify(model.doGenerateCalls[2]?.prompt)).toContain('Add a vegetable samosa.');
+  });
+
+  it('presents the authoritative order summary and confirms only on a direct customer response', async () => {
+    const model = new MockLanguageModelV4({
+      doGenerate: [
+        toolCall('get_cart', '{}'),
+        toolCall('create_order_draft', '{}'),
+        toolCall('validate_order', JSON.stringify({ orderId: 'ord_00000000-0000-4000-8000-000000000001' })),
+        response('Your order is ready. Would you like to confirm?'),
+      ],
+    });
+    const { runner, sessionId, cartService, orderService } = createRunner(model);
+    cartService.addItem(sessionId, 'chicken_shashlik', 2);
+
+    const draftTurn = await runner.runTurn('I am ready to order.', sessionId);
+    expect(draftTurn.ok).toBe(true);
+    expect(draftTurn.ok && draftTurn.text).toContain('Chicken Shashlik x 2');
+    expect(draftTurn.ok && draftTurn.text).toContain('Total: BDT 640.00.');
+    expect(draftTurn.ok && draftTurn.text).toContain('reply yes/y to confirm or no/n to cancel');
+    expect(orderService.getOrder(sessionId, 'ord_00000000-0000-4000-8000-000000000001').status).toBe('PENDING_CONFIRMATION');
+
+    const confirmation = await runner.runTurn('yes', sessionId);
+    expect(confirmation.ok).toBe(true);
+    expect(confirmation.ok && confirmation.text).toContain('Your order is confirmed.');
+    expect(model.doGenerateCalls).toHaveLength(4);
+    expect(orderService.getOrder(sessionId, 'ord_00000000-0000-4000-8000-000000000001').status).toBe('CONFIRMED');
+    expect(cartService.getCart(sessionId).lines).toEqual([]);
+    const duplicate = await runner.runTurn('yes', sessionId);
+    expect(duplicate.ok && duplicate.text).toContain('already been resolved');
+    expect(model.doGenerateCalls).toHaveLength(4);
+  });
+
+  it('cancels the pending order on a direct customer rejection without clearing the cart', async () => {
+    const model = new MockLanguageModelV4({
+      doGenerate: [
+        toolCall('get_cart', '{}'),
+        toolCall('create_order_draft', '{}'),
+        toolCall('validate_order', JSON.stringify({ orderId: 'ord_00000000-0000-4000-8000-000000000001' })),
+        response('Here is the order summary. Please confirm.'),
+      ],
+    });
+    const { runner, sessionId, cartService, orderService } = createRunner(model);
+    cartService.addItem(sessionId, 'vegetable_samosa', 1);
+    await runner.runTurn('Place this order.', sessionId);
+
+    const rejection = await runner.runTurn('no', sessionId);
+    expect(rejection.ok && rejection.text).toContain('cancelled that pending order');
+    expect(model.doGenerateCalls).toHaveLength(4);
+    expect(orderService.getOrder(sessionId, 'ord_00000000-0000-4000-8000-000000000001').status).toBe('CANCELLED');
+    expect(cartService.getCart(sessionId).itemCount).toBe(1);
+  });
+
+  it('cancels a pending draft when model generation fails before the summary is presented', async () => {
+    const model = new MockLanguageModelV4({
+      doGenerate: [
+        toolCall('get_cart', '{}'),
+        toolCall('create_order_draft', '{}'),
+        toolCall('validate_order', JSON.stringify({ orderId: 'ord_00000000-0000-4000-8000-000000000001' })),
+        response(''),
+        response('There is no pending confirmation for this conversation.'),
+      ],
+    });
+    const { runner, sessionId, cartService, orderService } = createRunner(model);
+    cartService.addItem(sessionId, 'vegetable_samosa', 1);
+
+    const failedTurn = await runner.runTurn('I am ready to order.', sessionId);
+    expect(failedTurn).toMatchObject({ ok: false, code: 'INTERNAL_ERROR' });
+    expect(orderService.getOrder(sessionId, 'ord_00000000-0000-4000-8000-000000000001').status).toBe('CANCELLED');
+    expect(cartService.getCart(sessionId).itemCount).toBe(1);
+
+    const laterYes = await runner.runTurn('yes', sessionId);
+    expect(laterYes.ok).toBe(true);
+    expect(model.doGenerateCalls).toHaveLength(5);
+    expect(orderService.getOrder(sessionId, 'ord_00000000-0000-4000-8000-000000000001').status).toBe('CANCELLED');
   });
 });
