@@ -1,9 +1,10 @@
 # TableMate — Implementation Plan
 
 **Status:** Approved. Phase 0, Phase 1 menu work, read-only menu tools, and the
-Milestone 05 menu-only waiter agent are implemented. The broader Phase 6 order
-approval flow and Phase 7 terminal remain future work.
-**Version:** 1.2
+Milestone 05 Gemini-backed waiter agent are implemented. The owner-approved
+provider migration amendment supersedes the original OpenAI stack references
+below. The broader order approval flow and terminal remain future work.
+**Version:** 1.3
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
@@ -30,6 +31,10 @@ Estimated effort is expressed in relative size, not hours:
 
 The whole plan is 34 tasks across 8 phases. Phases 0-4 build the
 deterministic core. Phases 5–7 add the agent and terminal.
+
+The provider-specific task notes in this original plan describe the initial
+OpenAI implementation. The owner-approved Gemini migration amendment at the
+end of this document is the current provider specification.
 
 ---
 
@@ -951,3 +956,24 @@ The implementation plan is complete when:
 Phase 0 is complete, and the Phase 1 domain model, error taxonomy, mock menu,
 and menu service are implemented. T1.2 is the remaining deterministic-core
 prerequisite before Phase 2. Do not start it without human approval.
+
+---
+
+## 17. Owner-approved Gemini migration amendment
+
+This amendment supersedes OpenAI SDK-specific instructions in the original task
+descriptions above.
+
+- Runtime agent: Vercel AI SDK `ToolLoopAgent` using `@ai-sdk/google`.
+- Provider/model configuration: `GOOGLE_GENERATIVE_AI_API_KEY` and
+  `GEMINI_MODEL`; the provider key is passed through the composition root and
+  never logged. The example model is configurable, not hardcoded in source.
+- Menu tools remain strict Zod adapters over deterministic services and are
+  registered under stable snake-case names.
+- Conversation memory is process-local `ModelMessage[]` maintained by the
+  runner. No streaming, HTTP routes, cart, or order behavior is introduced.
+- Agent tests use `MockLanguageModelV4` from `ai/test`; they must not require a
+  real key or contact Gemini.
+- Installed runtime versions: `ai@7.0.179` and `@ai-sdk/google@4.0.124`.
+- Verify runtime changes with `npm run typecheck`, `npm test`, and
+  `npm run build`.

@@ -10,7 +10,6 @@ export {
 } from './menu.tools.js';
 export {
   internalToolError,
-  invalidToolInputFallback,
   runTool,
   toolSuccess,
   type ToolErrorPayload,

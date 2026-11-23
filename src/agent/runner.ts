@@ -1,36 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import {
-  MaxTurnsExceededError,
-  MemorySession,
-  ModelBehaviorError,
-  ModelRefusalError,
-  ModelTimeoutError,
-  Runner,
-  ToolCallError,
-  ToolTimeoutError,
-  UserError,
-  type Agent,
-  type Model,
-  type Session,
-  type Tool,
-} from '@openai/agents';
+import type {
+  LanguageModel,
+  ModelMessage,
+  ToolLoopAgent,
+  ToolSet,
+} from 'ai';
 import type { Logger } from '../logging/logger.js';
 import { createWaiterAgent } from './waiter-agent.js';
 
 export const DEFAULT_MAX_TURNS = 12;
 export const MAX_INPUT_LENGTH = 2_000;
-const WORKFLOW_NAME = 'TableMate Restaurant Waiter';
 
 export type WaiterRunnerErrorCode =
   | 'INVALID_INPUT'
   | 'MAX_TURNS'
-  | 'MODEL_BEHAVIOR'
-  | 'MODEL_REFUSAL'
-  | 'MODEL_TIMEOUT'
-  | 'TOOL_TIMEOUT'
-  | 'TOOL_CALL'
-  | 'USER_ERROR'
-  | 'INTERRUPTED'
+  | 'MODEL_ERROR'
   | 'INTERNAL_ERROR';
 
 export interface RunnerErrorMapping {
@@ -39,11 +23,7 @@ export interface RunnerErrorMapping {
 }
 
 export type WaiterTurnResult =
-  | {
-      readonly ok: true;
-      readonly text: string;
-      readonly turnId: string;
-    }
+  | { readonly ok: true; readonly text: string; readonly turnId: string }
   | {
       readonly ok: false;
       readonly code: WaiterRunnerErrorCode;
@@ -52,123 +32,42 @@ export type WaiterTurnResult =
     };
 
 export interface WaiterRunnerOptions {
-  readonly tools: readonly Tool<unknown>[];
-  /** A configured model name or model instance. Omit to use the SDK default. */
-  readonly model?: string | Model | undefined;
+  readonly tools: ToolSet;
+  readonly model: LanguageModel;
   readonly logger?: Logger | undefined;
-  readonly tracingEnabled?: boolean | undefined;
   readonly maxTurns?: number | undefined;
-  readonly session?: Session | undefined;
-  /** Injectable for deterministic turn IDs in tests. */
   readonly createTurnId?: (() => string) | undefined;
 }
 
 const SAFE_RUNNER_MESSAGES = {
-  MAX_TURNS:
-    "I wasn't able to finish that. Could you say it in a simpler way?",
-  MODEL_BEHAVIOR: 'I had trouble understanding that. Could you rephrase?',
-  MODEL_REFUSAL: "I can't help with that request.",
-  MODEL_TIMEOUT: 'The response took too long. Please try again.',
-  TOOL_TIMEOUT: 'That check took too long. Please try again.',
-  TOOL_CALL: "I couldn't complete that step. Please try again.",
-  USER_ERROR: 'Something went wrong on my side. Please try again.',
-  INTERRUPTED: "I couldn't finish that request. Please try again.",
+  MAX_TURNS: "I wasn't able to finish that. Could you say it in a simpler way?",
+  MODEL_ERROR: 'I could not reach the menu assistant just now. Please try again.',
   INTERNAL_ERROR: 'Something went wrong on my side. Please try again.',
 } as const;
 
-/**
- * Maps documented SDK failures to stable codes and customer-safe messages.
- * Raw error messages and stack traces never leave this function.
- */
-export function mapRunnerError(error: unknown): RunnerErrorMapping {
-  if (error instanceof MaxTurnsExceededError) {
-    return {
-      code: 'MAX_TURNS',
-      message: SAFE_RUNNER_MESSAGES.MAX_TURNS,
-    };
-  }
-
-  if (error instanceof ModelBehaviorError) {
-    return {
-      code: 'MODEL_BEHAVIOR',
-      message: SAFE_RUNNER_MESSAGES.MODEL_BEHAVIOR,
-    };
-  }
-
-  if (error instanceof ModelRefusalError) {
-    return {
-      code: 'MODEL_REFUSAL',
-      message: SAFE_RUNNER_MESSAGES.MODEL_REFUSAL,
-    };
-  }
-
-  if (error instanceof ModelTimeoutError) {
-    return {
-      code: 'MODEL_TIMEOUT',
-      message: SAFE_RUNNER_MESSAGES.MODEL_TIMEOUT,
-    };
-  }
-
-  if (error instanceof ToolTimeoutError) {
-    return {
-      code: 'TOOL_TIMEOUT',
-      message: SAFE_RUNNER_MESSAGES.TOOL_TIMEOUT,
-    };
-  }
-
-  if (error instanceof ToolCallError) {
-    return {
-      code: 'TOOL_CALL',
-      message: SAFE_RUNNER_MESSAGES.TOOL_CALL,
-    };
-  }
-
-  if (error instanceof UserError) {
-    return {
-      code: 'USER_ERROR',
-      message: SAFE_RUNNER_MESSAGES.USER_ERROR,
-    };
-  }
-
-  return {
-    code: 'INTERNAL_ERROR',
-    message: SAFE_RUNNER_MESSAGES.INTERNAL_ERROR,
-  };
+export function mapRunnerError(_error: unknown): RunnerErrorMapping {
+  return { code: 'MODEL_ERROR', message: SAFE_RUNNER_MESSAGES.MODEL_ERROR };
 }
 
-/**
- * Runs one customer turn through the SDK and returns text or a safe failure.
- * The CLI never sees a raw SDK exception.
- */
+/** Runs one turn through the AI SDK agent and keeps its conversation in process. */
 export class WaiterRunner {
-  readonly agent: Agent<unknown>;
-  readonly #runner: Runner;
-  readonly #session: Session;
+  readonly agent: ToolLoopAgent<never, ToolSet>;
   readonly #logger: Logger | undefined;
   readonly #maxTurns: number;
   readonly #createTurnId: () => string;
+  readonly #history: ModelMessage[] = [];
 
   constructor({
     tools,
     model,
     logger,
-    tracingEnabled = false,
     maxTurns = DEFAULT_MAX_TURNS,
-    session,
     createTurnId,
   }: WaiterRunnerOptions) {
-    this.agent = createWaiterAgent({ tools, model });
+    this.agent = createWaiterAgent({ tools, model, maxSteps: maxTurns });
     this.#logger = logger;
     this.#maxTurns = maxTurns;
     this.#createTurnId = createTurnId ?? (() => `turn_${randomUUID()}`);
-    this.#session = session ?? new MemorySession();
-    this.#runner = new Runner({
-      tracingDisabled: !tracingEnabled,
-      traceIncludeSensitiveData: false,
-      workflowName: WORKFLOW_NAME,
-      toolExecution: { maxFunctionToolConcurrency: 1 },
-      toolNotFoundBehavior: 'raise_error',
-    });
   }
 
   async runTurn(input: string): Promise<WaiterTurnResult> {
@@ -185,12 +84,8 @@ export class WaiterRunner {
         turnId,
       };
     }
-
     if (input.length > MAX_INPUT_LENGTH) {
-      logger?.warn('turn.rejected', {
-        reason: 'input_too_long',
-        inputLength: input.length,
-      });
+      logger?.warn('turn.rejected', { reason: 'input_too_long', inputLength: input.length });
       return {
         ok: false,
         code: 'INVALID_INPUT',
@@ -200,29 +95,24 @@ export class WaiterRunner {
     }
 
     logger?.info('turn.start', { inputLength: input.length });
-
     try {
-      const result = await this.#runner.run(this.agent, input, {
-        maxTurns: this.#maxTurns,
-        session: this.#session,
+      const result = await this.agent.generate({
+        messages: [...this.#history, { role: 'user', content: input }],
       });
 
-      if (result.interruptions.length > 0) {
-        logger?.warn('turn.interrupted', {
-          interruptionCount: result.interruptions.length,
-        });
-
+      if (
+        result.finishReason === 'tool-calls' &&
+        result.steps.length >= this.#maxTurns
+      ) {
+        logger?.warn('turn.max_steps', { maxSteps: this.#maxTurns });
         return {
           ok: false,
-          code: 'INTERRUPTED',
-          text: SAFE_RUNNER_MESSAGES.INTERRUPTED,
+          code: 'MAX_TURNS',
+          text: SAFE_RUNNER_MESSAGES.MAX_TURNS,
           turnId,
         };
       }
-
-      const finalText = result.finalOutput;
-
-      if (typeof finalText !== 'string' || finalText.trim().length === 0) {
+      if (result.text.trim().length === 0) {
         logger?.error('turn.empty_response', {});
         return {
           ok: false,
@@ -232,20 +122,15 @@ export class WaiterRunner {
         };
       }
 
-      logger?.info('turn.end', {
-        outcome: 'ok',
-        responseLength: finalText.length,
-      });
-
-      return { ok: true, text: finalText, turnId };
+      this.#history.push({ role: 'user', content: input }, ...result.responseMessages);
+      logger?.info('turn.end', { outcome: 'ok', responseLength: result.text.length });
+      return { ok: true, text: result.text, turnId };
     } catch (error) {
       const mapping = mapRunnerError(error);
-
       logger?.error('turn.error', {
         errorName: error instanceof Error ? error.name : typeof error,
         code: mapping.code,
       });
-
       return {
         ok: false,
         code: mapping.code,
@@ -256,8 +141,6 @@ export class WaiterRunner {
   }
 }
 
-export function createWaiterRunner(
-  options: WaiterRunnerOptions,
-): WaiterRunner {
+export function createWaiterRunner(options: WaiterRunnerOptions): WaiterRunner {
   return new WaiterRunner(options);
 }

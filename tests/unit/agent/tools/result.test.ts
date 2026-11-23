@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { DomainError, validationError } from '../../../../src/domain/errors.js';
 import {
   internalToolError,
-  invalidToolInputFallback,
   runTool,
   toolSuccess,
 } from '../../../../src/agent/tools/result.js';
@@ -143,20 +142,5 @@ describe('internalToolError', () => {
     if (!result.ok) {
       expect(result.error.message).not.toMatch(/[A-Za-z]:\\|\/src\/|stack/i);
     }
-  });
-});
-
-describe('invalidToolInputFallback', () => {
-  it('returns a JSON VALIDATION_ERROR envelope', () => {
-    const parsed = JSON.parse(invalidToolInputFallback()) as unknown;
-
-    expect(parsed).toEqual({
-      ok: false,
-      error: {
-        code: 'VALIDATION_ERROR',
-        message: expect.any(String),
-        retryable: false,
-      },
-    });
   });
 });

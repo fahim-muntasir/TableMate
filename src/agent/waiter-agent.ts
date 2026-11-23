@@ -1,27 +1,31 @@
-import { Agent, type Model, type Tool } from '@openai/agents';
+import {
+  ToolLoopAgent,
+  stepCountIs,
+  type LanguageModel,
+  type ToolSet,
+} from 'ai';
 import { WAITER_INSTRUCTIONS } from './instructions.js';
 
 export const WAITER_AGENT_NAME = 'TableMate Restaurant Waiter';
 
 export interface WaiterAgentOptions {
-  readonly tools: readonly Tool<unknown>[];
-  /** A configured model name or model instance. Omit to use the SDK default. */
-  readonly model?: string | Model | undefined;
+  readonly tools: ToolSet;
+  readonly model: LanguageModel;
+  readonly maxSteps?: number;
 }
 
-/**
- * Creates the single agent used by TableMate. The factory accepts tools and an
- * optional model so tests can inject a scripted model and production code can
- * pass the validated OPENAI_MODEL value without hardcoding a model name.
- */
+/** Creates the single Gemini-backed tool-loop agent used by TableMate. */
 export function createWaiterAgent({
   tools,
   model,
-}: WaiterAgentOptions): Agent<unknown> {
-  return new Agent<unknown>({
-    name: WAITER_AGENT_NAME,
+  maxSteps = 12,
+}: WaiterAgentOptions): ToolLoopAgent<never, ToolSet> {
+  return new ToolLoopAgent<never, ToolSet>({
+    id: WAITER_AGENT_NAME,
     instructions: WAITER_INSTRUCTIONS,
-    tools: [...tools],
-    ...(model === undefined ? {} : { model }),
+    tools,
+    model,
+    stopWhen: stepCountIs(maxSteps),
+    toolCallConcurrency: 1,
   });
 }

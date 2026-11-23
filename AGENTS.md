@@ -1,9 +1,9 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestone 05 complete (menu-only restaurant agent).**
+> **Status: Milestone 05 complete; Gemini provider migration approved and implemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, four read-only menu/availability tools, configured
-> waiter agent, runner, and scripted menu-agent behavior tests are implemented.
+> Gemini-backed waiter agent, runner, and mock-model behavior tests are implemented.
 > Money helpers, cart/order services and tools, approval flow, and interactive
 > CLI are not implemented. Do not start those later tasks without explicit
 > approval from the human owner.
@@ -49,12 +49,13 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after the Phase 1 menu-tools task (2026-11-23):
+Verified after the Gemini provider migration (2026-11-23):
 
 - `package.json` is ESM (`"type": "module"`) with scripts for `dev`, `build`,
   `start`, `typecheck`, `test`, `test:watch`, and `check`.
-- Installed: `@openai/agents@0.22.0`, `zod@4.6.7`, `dotenv@18.0.10`,
-  `typescript@7.0.2`, `tsx`, `@types/node@^22.12.0`, and `vitest@5.1.1`.
+- Installed: `ai@7.0.179`, `@ai-sdk/google@4.0.124`, `zod@4.6.7`,
+  `dotenv@18.0.10`, `typescript@7.0.2`, `tsx`, `@types/node@^22.12.0`, and
+  `vitest@5.1.1`.
 - `src/` contains foundation modules (`config/log-level.ts`, `config/env.ts`,
   `logging/logger.ts`, `index.ts`), the domain model (`domain/types.ts`), the
   error taxonomy (`domain/errors.ts`), the validated mock menu (`data/menu.ts`),
@@ -65,12 +66,12 @@ Verified after the Phase 1 menu-tools task (2026-11-23):
   approval flow, and CLI modules are not implemented yet.
 - `tests/` contains foundation unit tests for configuration and logging, plus
   domain validation, error-taxonomy, mock-menu, menu-service, and menu-tool
-  tests. Scripted-model integration tests exercise the tools through a real SDK
-  `Runner` without a live model.
+  tests. AI SDK mock-model integration tests exercise the registered tools
+  without a live model.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`.
   `tsconfig.build.json` emits `dist/` from `src/`.
-- `.env.example` documents `OPENAI_API_KEY`, `OPENAI_MODEL`, `LOG_LEVEL`, and
-  `TRACING_ENABLED`.
+- `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`, and
+  `LOG_LEVEL`.
 - The repository is a git repository. A local `.env` exists and is ignored;
   never read, print, or commit it.
 
@@ -115,8 +116,8 @@ cart contents, order totals, or transaction authorization.
 - Tools must not import the CLI or read `process.stdin`.
 - Tools must not accept `sessionId`, `priceCents`, `totalCents`,
   `confirmationId`, or any other authorization/price field from the model.
-- Session identity comes only from the SDK `RunContext` created by the
-  application.
+- Session identity comes only from application-controlled context created by
+  the composition root.
 - Every tool returns `{ ok: true, data }` or
   `{ ok: false, error: { code, message, retryable } }`.
 - Do not expose stack traces, internal file paths, API keys, or raw provider
@@ -126,8 +127,8 @@ cart contents, order totals, or transaction authorization.
 
 These invariants are mandatory and must be covered by tests:
 
-1. `place_order` is defined with `needsApproval: true` in the OpenAI Agents SDK.
-   It must never be changed to auto-approve.
+1. `place_order` must use the Vercel AI SDK's explicit user approval flow. It
+   must never be configured to auto-approve.
 2. The application, not the model, shows the final confirmation prompt.
 3. The confirmation prompt displays draft data loaded from the backend, never
    draft data copied from model arguments.
@@ -211,7 +212,7 @@ Dependency direction:
 cli -> agent -> services -> domain
 cli -> services
 services -> domain, data, session, Zod
-agent -> domain, services, session, OpenAI Agents SDK, Zod
+agent -> domain, services, session, Vercel AI SDK, Google provider, Zod
 domain -> Zod (validation only; no Node I/O, no SDK)
 data -> domain
 config -> Zod, dotenv
@@ -220,9 +221,9 @@ index.ts -> everything (composition root)
 
 Rules:
 
-- `domain/` must not import `@openai/agents`, `src/agent`, `src/cli`, or Node
+- `domain/` must not import `ai`, `@ai-sdk/google`, `src/agent`, `src/cli`, or Node
   filesystem/process APIs. It may import Zod for schema validation.
-- `services/` must not import `@openai/agents` or `src/cli`. It may import Zod to
+- `services/` must not import `ai`, `@ai-sdk/google`, or `src/cli`. It may import Zod to
   validate its own parameters.
 - `agent/tools/` may import services and domain, but must not contain business
   rules.
@@ -268,9 +269,9 @@ Do not install a dependency without:
 2. A short written justification in `docs/TECHNICAL_DECISIONS.md`.
 3. Human approval if the dependency is not already named in the project brief.
 
-The approved stack is TypeScript, Node.js, OpenAI Agents SDK, Zod, Vitest, npm,
-and in-memory storage. `dotenv` and `tsx` are already present and may be used for
-local configuration and development execution.
+The approved stack is TypeScript, Node.js, Vercel AI SDK, Google Gemini provider,
+Zod, Vitest, npm, and in-memory storage. `dotenv` and `tsx` are already present
+and may be used for local configuration and development execution.
 
 Do not add Next.js, Express, PostgreSQL, Redis, LangGraph, MCP servers, Docker,
 or multi-agent frameworks to the MVP.
@@ -284,18 +285,13 @@ or multi-agent frameworks to the MVP.
 - Every business rule needs a unit test.
 - Every cross-service workflow needs an integration test.
 - Every tool contract needs a validation test and a happy-path execution test.
-- Agent orchestration tests use `ScriptedModel` from `@openai/agents/testing`.
-  They must not call a live model.
+- Agent orchestration tests use `MockLanguageModelV4` from `ai/test`. They must
+  not call a live model.
 - Tests must be deterministic. Use an injectable clock, fixed IDs, and explicit
   fixtures. Do not depend on wall-clock time or random values.
-- Do not mock the OpenAI Agents SDK internals. Use its documented testing
-  surface, or a small fake `Model` if a documented surface cannot express the
-  scenario.
-- Always finish `ScriptedModel` tests with `model.assertComplete()`.
-- Disable SDK tracing in tests. Use `new Runner({ tracingDisabled: true })`,
-  `OPENAI_AGENTS_DISABLE_TRACING=1`, or `setTracingDisabled(true)` in test
-  setup.
-- Never require `OPENAI_API_KEY` for unit, integration, tool, security, or
+- Use the AI SDK's documented mock model surface; automated tests must not call
+  a live provider.
+- Never require `GOOGLE_GENERATIVE_AI_API_KEY` for unit, integration, tool, security, or
   scripted agent tests.
 - A failing test is never acceptable to ignore, skip, or delete without an
   explicit, documented reason approved by the human owner.
@@ -458,7 +454,7 @@ These rules are mandatory:
 
 ## 10. Security requirements
 
-- Load `OPENAI_API_KEY` from the environment. Never commit `.env`, print the key,
+- Load `GOOGLE_GENERATIVE_AI_API_KEY` from the environment. Never commit `.env`, print the key,
   or include it in error messages.
 - Validate environment variables at startup and fail fast with a safe message.
 - Treat all customer text as untrusted. Prompt injection is expected; the
@@ -467,8 +463,8 @@ These rules are mandatory:
   web, send email, or modify the repository.
 - Validate tool arguments with strict Zod object schemas. Reject unknown fields
   where the SDK's strict mode allows it.
-- Resolve the session from `RunContext.context.sessionId`; never from model
-  arguments.
+- Resolve the session from application-controlled execution context; never from
+  model arguments.
 - Do not accept prices, totals, discounts, or availability from model arguments.
 - Enforce explicit confirmation in application code, not only in instructions.
 - Make order placement idempotent. Concurrent or repeated attempts must not
@@ -513,7 +509,7 @@ Current verified local environment:
 
 - Node.js `v22.23.1`
 - npm `10.9.8`
-- `@openai/agents` `0.22.0` installed
+- `ai` `7.0.179` and `@ai-sdk/google` `4.0.124` installed
 - Zod `4.6.7` installed
 - TypeScript `7.0.2` installed
 - Vitest `5.1.1` installed
@@ -533,10 +529,9 @@ npm run check      # typecheck + test
 Environment variables (documented in `.env.example`):
 
 ```bash
-OPENAI_API_KEY=sk-...        # required; never commit
-OPENAI_MODEL=                # optional; omit to use the SDK default
+GOOGLE_GENERATIVE_AI_API_KEY=... # required; never commit
+GEMINI_MODEL=gemini-3.5-flash-lite # required; model identifier is configurable
 LOG_LEVEL=info               # debug | info | warn | error
-TRACING_ENABLED=false        # opt-in SDK tracing
 ```
 
 These scripts and variables are implemented and verified as of Phase 0 and the

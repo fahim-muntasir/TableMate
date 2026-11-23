@@ -6,10 +6,9 @@ export { LOG_LEVELS };
 export type { LogLevel };
 
 export interface AppConfig {
-  readonly openAiApiKey: string;
-  readonly openAiModel: string | undefined;
+  readonly googleApiKey: string;
+  readonly geminiModel: string;
   readonly logLevel: LogLevel;
-  readonly tracingEnabled: boolean;
 }
 
 export class ConfigError extends Error {
@@ -26,45 +25,24 @@ export class ConfigError extends Error {
   }
 }
 
-const optionalModel = z.preprocess(
-  (value) =>
-    typeof value === 'string' && value.trim() === '' ? undefined : value,
-  z
-    .string({ error: 'must be a string' })
-    .trim()
-    .min(1, { error: 'must not be empty' })
-    .max(200, { error: 'must be at most 200 characters' })
-    .optional(),
-);
-
-const tracingEnabled = z
-  .preprocess(
-    (value) => {
-      if (typeof value !== 'string') {
-        return value;
-      }
-      const normalized = value.trim().toLowerCase();
-      return normalized === '' ? undefined : normalized;
-    },
-    z
-      .enum(['true', 'false'], { error: "must be 'true' or 'false'" })
-      .default('false'),
-  )
-  .transform((value) => value === 'true');
+const modelName = z
+  .string({ error: 'is required' })
+  .trim()
+  .min(1, { error: 'must not be empty' })
+  .max(200, { error: 'must be at most 200 characters' });
 
 const envSchema = z.object({
-  OPENAI_API_KEY: z
+  GOOGLE_GENERATIVE_AI_API_KEY: z
     .string({ error: 'is required' })
     .trim()
     .min(1, { error: 'must not be empty' })
     .max(4096, { error: 'must be at most 4096 characters' }),
-  OPENAI_MODEL: optionalModel,
+  GEMINI_MODEL: modelName,
   LOG_LEVEL: z
     .enum(LOG_LEVELS, {
       error: `must be one of: ${LOG_LEVELS.join(', ')}`,
     })
     .default('info'),
-  TRACING_ENABLED: tracingEnabled,
 });
 
 function formatIssues(error: z.ZodError): string[] {
@@ -89,10 +67,9 @@ export function parseEnv(
 
   const env = result.data;
   return {
-    openAiApiKey: env.OPENAI_API_KEY,
-    openAiModel: env.OPENAI_MODEL,
+    googleApiKey: env.GOOGLE_GENERATIVE_AI_API_KEY,
+    geminiModel: env.GEMINI_MODEL,
     logLevel: env.LOG_LEVEL,
-    tracingEnabled: env.TRACING_ENABLED,
   };
 }
 

@@ -1,7 +1,7 @@
 # TableMate
 
-An AI-powered restaurant waiter built with TypeScript, Node.js, and the OpenAI
-Agents SDK. A customer talks to it in natural language to explore a menu, get
+An AI-powered restaurant waiter built with TypeScript, Node.js, the Vercel AI
+SDK, and Google Gemini. A customer talks to it in natural language to explore a menu, get
 recommendations, manage a cart, and place an order after explicit confirmation.
 
 ## Development status
@@ -14,7 +14,7 @@ Implemented and verified:
 
 - strict TypeScript with ESM and separate typecheck/build configurations,
 - npm scripts for development, build, start, typecheck, and tests,
-- Vitest with a Node environment and tracing disabled in tests,
+- Vitest with a Node environment and deterministic AI SDK mock models,
 - environment loading and validation with Zod,
 - a structured JSON-lines logger with redaction,
 - a minimal entry point that validates configuration and reports readiness,
@@ -26,12 +26,12 @@ Implemented and verified:
 - a deterministic menu service for listing, filtering, and retrieving items by
   category, budget, spicy/vegetarian preference, excluded ingredients, text
   query, and availability,
-- four read-only agent tools built with the OpenAI Agents SDK `tool()` API:
+- four read-only agent tools built with the Vercel AI SDK `tool()` API:
   `get_menu`, `get_menu_item`, `filter_menu`, and `check_availability`, each
   validating input with Zod and returning the shared `{ ok, data }` or
   `{ ok, error }` envelope.
 - a single `TableMate Restaurant Waiter` agent with separate, menu-only system
-  instructions, a safe runner configured through `OPENAI_MODEL`, and scripted
+  instructions, a safe tool-loop runner configured through `GEMINI_MODEL`, and mocked
   tests for menu retrieval, recommendations, availability, allergen filtering,
   clarification, tool errors, and unregistered tools.
 
@@ -61,17 +61,17 @@ Copy-Item .env.example .env
 cp .env.example .env
 ```
 
-Then set `OPENAI_API_KEY` in `.env`. Never commit `.env`; it is ignored by Git.
-The key is validated at startup and used when the agent makes model requests.
+Then set `GOOGLE_GENERATIVE_AI_API_KEY` in `.env`. Never commit `.env`; it is
+ignored by Git. The key and `GEMINI_MODEL` are validated at startup and used
+when the agent makes model requests.
 
 ## Environment variables
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `OPENAI_API_KEY` | Yes | none | OpenAI API key. Never commit or log it. |
-| `OPENAI_MODEL` | No | SDK default | Model identifier. Empty means unset. |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | Yes | none | Google Gemini API key. Never commit or log it. |
+| `GEMINI_MODEL` | Yes | `gemini-3.5-flash-lite` in `.env.example` | Gemini model identifier. |
 | `LOG_LEVEL` | No | `info` | One of `debug`, `info`, `warn`, `error`. |
-| `TRACING_ENABLED` | No | `false` | Only `true` or `false`. SDK tracing is opt-in. |
 
 Missing or invalid configuration fails fast with a message that names the
 variable and allowed values, but never prints the supplied values.
@@ -115,7 +115,7 @@ With missing configuration it exits with code `1` and prints a safe message:
 
 ```text
 Invalid environment configuration:
-  - OPENAI_API_KEY is required
+  - GOOGLE_GENERATIVE_AI_API_KEY is required
 Copy .env.example to .env and fill in the required values.
 ```
 
@@ -134,18 +134,18 @@ src/
   agent/tools/index.ts     Tool-layer exports
   agent/instructions.ts    Menu-only waiter instructions
   agent/waiter-agent.ts    Single agent definition
-  agent/runner.ts          SDK runner and safe error mapping
+  agent/runner.ts          Vercel AI SDK tool-loop runner and safe error mapping
   logging/logger.ts   JSON-lines logger with levels, context, and redaction
   index.ts            Composition root and startup entry point
 tests/
-  setup.ts            Disables SDK tracing for every test run
+  setup.ts            Documents deterministic mock-model test policy
   unit/config/        Configuration tests
   unit/data/          Mock menu tests
   unit/domain/        Domain validation and error tests
   unit/logging/       Logger tests
   unit/services/      Service tests
   unit/agent/tools/   Tool contract and envelope tests
-  integration/agent/  Scripted-model tool execution tests
+  integration/agent/  Mock-model tool execution tests
 ```
 
 ## Documentation

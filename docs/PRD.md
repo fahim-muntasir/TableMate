@@ -116,7 +116,8 @@ administrators are not users of the MVP.
 - One fictional restaurant, `TableMate Bistro`, with a mock menu of at least 10
   items.
 - One interactive terminal session per process.
-- One agent, `TableMate Waiter`, built with the OpenAI Agents SDK for TypeScript.
+- One agent, `TableMate Restaurant Waiter`, built with the Vercel AI SDK and
+  Google Gemini provider for TypeScript.
 - Typed function tools for menu, recommendations, availability, cart, draft, and
   order placement.
 - In-memory session, cart, draft, confirmation, and order state.
@@ -170,7 +171,7 @@ rules enforced by code and all critical paths covered by tests.
 - US-11: As a customer, I cannot accidentally create a duplicate order by
   repeating "yes" or asking again.
 - US-12: As a customer, I get a clear, safe explanation when something fails.
-- US-13: As a developer, I can run the full test suite without an OpenAI API key.
+- US-13: As a developer, I can run the full test suite without a Gemini API key.
 - US-14: As a developer, I can trace every order decision to deterministic
   service logic.
 
@@ -307,8 +308,8 @@ them.
 
 ### FR-09 — Order creation
 
-- FR-09.1: `place_order` must require a `draftId` and must be marked
-  `needsApproval: true` in the SDK.
+- FR-09.1: `place_order` must require a `draftId` and must use the Vercel AI
+  SDK's explicit user-approval flow.
 - FR-09.2: Order creation must require a valid, unconsumed confirmation grant for
   the exact session, draft, and draft version.
 - FR-09.3: Order creation must revalidate draft status, cart fingerprint, and
@@ -343,8 +344,8 @@ them.
 ### FR-11 — Session and lifecycle
 
 - FR-11.1: The application must create one business session at startup.
-- FR-11.2: Conversation memory must use the SDK's `MemorySession` (or an
-  equivalent in-memory `Session`).
+- FR-11.2: Conversation memory must use process-local AI SDK model messages (or
+  an equivalent in-memory message history).
 - FR-11.3: Business state (cart, drafts, confirmations, orders) must be stored
   separately from conversation memory.
 - FR-11.4: The session store must be keyed by session ID and must reject unknown
@@ -388,7 +389,7 @@ them.
   control cost and runaway loops. The MVP limit is 12 turns per user input.
 - NFR-10: The codebase must remain small and readable; no generic framework or
   abstraction may be added without a documented need.
-- NFR-11: The app must degrade gracefully when the OpenAI API is unavailable:
+- NFR-11: The app must degrade gracefully when the configured Gemini provider is unavailable:
   the current turn fails with a safe message, and the process remains usable.
 - NFR-12: No ANSI color is required for meaning. Plain text must be sufficient.
 
@@ -396,17 +397,17 @@ them.
 
 ## 9. Security requirements
 
-- SEC-01: `OPENAI_API_KEY` must come from the environment, never from source,
+- SEC-01: `GOOGLE_GENERATIVE_AI_API_KEY` must come from the environment, never from source,
   logs, prompts, or tests.
 - SEC-02: Environment configuration must be validated at startup with Zod; the
   app must fail fast with a safe message.
 - SEC-03: All tool arguments must be validated with strict Zod schemas.
 - SEC-04: The model must never supply a session ID, price, total, discount,
   confirmation token, or authorization flag.
-- SEC-05: Session identity must come from the application-controlled
-  `RunContext`.
-- SEC-06: Order placement must require both SDK approval and a backend
-  confirmation grant.
+- SEC-05: Session identity must come from application-controlled context, never
+  from model arguments.
+- SEC-06: Order placement must require the Vercel AI SDK user approval flow and
+  a backend confirmation grant.
 - SEC-07: Order placement must be idempotent and protected against concurrent or
   repeated attempts.
 - SEC-08: Prompt injection must not be able to bypass backend validation,
@@ -486,7 +487,8 @@ The full instruction strategy and tool catalog are in
 - BLR-13: The MVP does not decrement inventory or reserve stock (A-07).
 - BLR-14: All state transitions are validated; invalid transitions return a
   domain error and do not mutate state.
-- BLR-15: The service layer must not depend on the OpenAI Agents SDK.
+- BLR-15: The service layer must not depend on the Vercel AI SDK or Google
+  provider.
 
 ### 11.1 Draft state machine
 
@@ -519,8 +521,8 @@ Detailed coverage is in `docs/TESTING_STRATEGY.md`. The PRD requires:
 - TR-01: Unit tests for money, menu filtering, availability, recommendations,
   cart, draft, confirmation, order, and session isolation.
 - TR-02: Integration tests for the full cart → draft → confirm → order workflow.
-- TR-03: Agent behavior tests using `ScriptedModel` from
-  `@openai/agents/testing`, with no live model calls.
+- TR-03: Agent behavior tests use `MockLanguageModelV4` from `ai/test`, with no
+  live model calls.
 - TR-04: Tool validation tests for every tool schema and error mapping.
 - TR-05: Security tests for prompt injection, session isolation, confirmation
   bypass, duplicate orders, and log redaction.
@@ -528,7 +530,7 @@ Detailed coverage is in `docs/TESTING_STRATEGY.md`. The PRD requires:
   reuse, and idempotency.
 - TR-07: CLI tests for prompt parsing, rendering, `/help`, `/exit`, empty input,
   and EOF.
-- TR-08: No test may require `OPENAI_API_KEY` unless it is explicitly marked as a
+- TR-08: No test may require `GOOGLE_GENERATIVE_AI_API_KEY` unless it is explicitly marked as a
   live evaluation and skipped by default.
 - TR-09: Type checking must pass before any task is considered complete.
 - TR-10: A failing test must be fixed or reported; it must not be skipped
@@ -595,7 +597,7 @@ The MVP is accepted when all of the following are demonstrated:
 | Model invents a menu item | Tool result does not contain it; agent must not present it |
 | Model calls an unknown tool | SDK reports a tool error; agent recovers |
 | Tool times out | Safe timeout result; agent apologizes and suggests retry |
-| OpenAI API unavailable | Safe message; CLI remains usable |
+| Gemini provider unavailable | Safe message; CLI remains usable |
 | Maximum turns exceeded | Safe message; no partial order claim |
 | Empty user input | Ignored; no model call |
 | Very long user input | Rejected with a short message |
@@ -632,8 +634,8 @@ requirement.
   restaurant integration.
 - A-10: English is the default language. The agent may mirror another language
   when it can do so accurately.
-- A-11: The model is the SDK default unless `OPENAI_MODEL` is set. No model name
-  is hardcoded in application logic.
+- A-11: The Gemini model is configured through `GEMINI_MODEL`; no model
+  identifier is hardcoded in application logic.
 - A-12: There is no streaming, persistence, multi-agent orchestration, MCP, or web
   access in the MVP.
 - A-13: Recommendations are deterministic filters plus a simple score. The LLM
@@ -643,14 +645,13 @@ requirement.
   session are allowed.
 - A-16: The CLI supports `/help` and `/exit`; Ctrl+C exits. Other slash commands
   are out of scope.
-- A-17: Chat output goes to stdout. Structured logs go to stderr. SDK tracing is
-  opt-in and disabled by default.
+- A-17: Chat output goes to stdout. Structured logs go to stderr. Provider
+  tracing is not configured by the application.
 - A-18: User input is limited to 2,000 characters per turn.
 - A-19: IDs use `crypto.randomUUID()` with `sess_`, `draft_`, `ord_`, and
   `conf_` prefixes. The `sess_` prefix is generated by the composition root.
-- A-20: The test suite uses the installed SDK's `ScriptedModel` for agent tests.
-  If it cannot express a specific approval scenario, a small fake `Model` may be
-  used, but only after documenting why.
+- A-20: The test suite uses `MockLanguageModelV4` from `ai/test` for agent tests.
+  Tests do not make live provider requests.
 
 ---
 
@@ -668,7 +669,7 @@ These require a human decision before or during implementation:
 - Q-05: Should multiple orders per session be allowed, or only one? The MVP
   allows sequential orders.
 - Q-06: Which model should be used by default, and what cost ceiling is
-  acceptable? The MVP uses the SDK default unless configured.
+  acceptable? The MVP uses the configured `GEMINI_MODEL` value.
 - Q-07: Is persistence or session resume ever needed for the learning goal? The
   MVP assumes no.
 - Q-08: Is streaming output important for the terminal experience? The MVP

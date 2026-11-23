@@ -1,4 +1,4 @@
-import { tool } from '@openai/agents';
+import { tool } from 'ai';
 import { z } from 'zod';
 import type { MenuService } from '../../services/menu.service.js';
 import {
@@ -12,7 +12,7 @@ import {
   type PreferenceTag,
 } from '../../domain/types.js';
 import type { Logger } from '../../logging/logger.js';
-import { invalidToolInputFallback, runTool, type ToolResult } from './result.js';
+import { runTool, type ToolResult } from './result.js';
 
 /**
  * Menu tools are thin adapters: validate the model's arguments, call one menu
@@ -133,15 +133,14 @@ function toMenuItemDetail(item: MenuItem): MenuItemDetail {
 
 export function createMenuTools({ menuService, logger }: MenuToolOptions) {
   const getMenu = tool<
-    typeof getMenuParameters,
-    unknown,
-    ToolResult<MenuListData>
+    z.infer<typeof getMenuParameters>,
+    ToolResult<MenuListData>,
+    {}
   >({
-    name: 'get_menu',
+    strict: true,
     description:
       'List the restaurant menu with authoritative BDT prices, categories, dietary tags, and allergen data. Use when the customer asks what the restaurant serves or wants to browse the menu. Optionally filter by category. Only currently available items are returned. Never state a price that this tool did not return.',
-    parameters: getMenuParameters,
-    errorFunction: invalidToolInputFallback,
+    inputSchema: getMenuParameters,
     execute: (input) =>
       runTool('get_menu', logger, () => {
         const result = menuService.listMenu(
@@ -157,15 +156,14 @@ export function createMenuTools({ menuService, logger }: MenuToolOptions) {
   });
 
   const getMenuItem = tool<
-    typeof getMenuItemParameters,
-    unknown,
-    ToolResult<{ readonly item: MenuItemDetail }>
+    z.infer<typeof getMenuItemParameters>,
+    ToolResult<{ readonly item: MenuItemDetail }>,
+    {}
   >({
-    name: 'get_menu_item',
+    strict: true,
     description:
       'Get full authoritative details for one menu item by its stable menu item ID: price, ingredients, dietary tags, allergens, stock, and availability. Use when the customer asks about a specific dish. Do not guess an ID; use an ID returned by get_menu or filter_menu.',
-    parameters: getMenuItemParameters,
-    errorFunction: invalidToolInputFallback,
+    inputSchema: getMenuItemParameters,
     execute: (input) =>
       runTool('get_menu_item', logger, () => ({
         item: toMenuItemDetail(menuService.getMenuItem(input.menuItemId)),
@@ -173,15 +171,14 @@ export function createMenuTools({ menuService, logger }: MenuToolOptions) {
   });
 
   const filterMenu = tool<
-    typeof filterMenuParameters,
-    unknown,
-    ToolResult<FilterMenuData>
+    z.infer<typeof filterMenuParameters>,
+    ToolResult<FilterMenuData>,
+    {}
   >({
-    name: 'filter_menu',
+    strict: true,
     description:
       'Find available menu items that match a maximum price per item, spicy preference, vegetarian preference, or excluded ingredients. Filtering is performed by the backend; do not filter or invent results yourself. Budget is in BDT minor units (poisha): multiply taka by 100, so BDT 400 is 40000. Omit a filter to leave it unapplied.',
-    parameters: filterMenuParameters,
-    errorFunction: invalidToolInputFallback,
+    inputSchema: filterMenuParameters,
     execute: (input) =>
       runTool('filter_menu', logger, () => {
         const result = menuService.listMenu({
@@ -207,15 +204,14 @@ export function createMenuTools({ menuService, logger }: MenuToolOptions) {
   });
 
   const checkAvailability = tool<
-    typeof checkAvailabilityParameters,
-    unknown,
-    ToolResult<AvailabilityData>
+    z.infer<typeof checkAvailabilityParameters>,
+    ToolResult<AvailabilityData>,
+    {}
   >({
-    name: 'check_availability',
+    strict: true,
     description:
       'Check the current availability and authoritative price of one menu item by its stable menu item ID. Use before promising that an item can be ordered. The stock and price come from the backend; never guess or reuse a price from memory.',
-    parameters: checkAvailabilityParameters,
-    errorFunction: invalidToolInputFallback,
+    inputSchema: checkAvailabilityParameters,
     execute: (input) =>
       runTool('check_availability', logger, () => {
         const item = menuService.getMenuItem(input.menuItemId);
@@ -231,7 +227,12 @@ export function createMenuTools({ menuService, logger }: MenuToolOptions) {
       }),
   });
 
-  return { getMenu, getMenuItem, filterMenu, checkAvailability } as const;
+  return {
+    get_menu: getMenu,
+    get_menu_item: getMenuItem,
+    filter_menu: filterMenu,
+    check_availability: checkAvailability,
+  };
 }
 
 export type MenuToolSet = ReturnType<typeof createMenuTools>;

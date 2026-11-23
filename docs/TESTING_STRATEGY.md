@@ -1,8 +1,7 @@
 # TableMate — Testing Strategy
 
-**Status:** Approved; Phase 0, the Phase 1 menu work, and Milestone 05's
-menu-only agent behavior tests are implemented.
-**Version:** 1.3
+**Status:** Approved; Milestone 05 Gemini agent behavior tests are implemented.
+**Version:** 1.4
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -50,8 +49,8 @@ agent in security tests. That redundancy is intentional for the critical path.
 - **Assertions:** Vitest's `expect`.
 - **Coverage:** planned. `@vitest/coverage-v8` is not installed yet.
 - **Type checking:** `tsc --noEmit`, run separately from tests.
-- **Agent tests:** `ScriptedModel` from `@openai/agents/testing`.
-- **Tracing:** disabled in every test.
+- **Agent tests:** `MockLanguageModelV4` from `ai/test`.
+- **Provider calls:** mocked in every test; no live Gemini requests.
 - **Network:** no test may make a network call. Live evaluations, if added
   later, are opt-in and skipped by default.
 
@@ -79,16 +78,8 @@ the pure `parseEnv` function, so its schema is tested directly.
 
 ### 3.2 `tests/setup.ts` requirements
 
-```ts
-import { setTracingDisabled } from '@openai/agents';
-
-process.env.OPENAI_AGENTS_DISABLE_TRACING = '1';
-setTracingDisabled(true);
-```
-
-Do not load `.env`. Do not require `OPENAI_API_KEY`. `setTracingDisabled` is
-exported from `@openai/agents` in the installed version; the environment variable
-is a second safeguard.
+Do not load `.env`. Do not require `GOOGLE_GENERATIVE_AI_API_KEY`. Agent tests
+inject `MockLanguageModelV4` directly, so the provider is never contacted.
 
 ### 3.3 Commands
 
@@ -107,18 +98,19 @@ approved and installed.
 
 | File | Coverage |
 | --- | --- |
-| `tests/unit/config/env.test.ts` | valid parse, defaults, missing/blank key, invalid level, tracing flags, empty model, unknown variables, no secret leakage |
+| `tests/unit/config/env.test.ts` | valid parse, log-level defaults, missing/blank Gemini key/model, invalid level, unknown variables, no secret leakage |
 | `tests/unit/logging/logger.test.ts` | record shape, level filtering, redaction, child context, circular values, error serialization, depth limit, stderr-only output |
 | `tests/unit/domain/types.test.ts` | menu item validation, preference validation, cart and order totals, duplicate menu IDs, invalid currency/category/status/quantity |
 | `tests/unit/domain/errors.test.ts` | every documented code, retryable mapping, safe default messages, custom messages, cause handling, factories |
 | `tests/unit/data/menu.test.ts` | item count, unique slug IDs, non-negative integer BDT prices, category/dietary coverage, flag consistency, frozen data |
 | `tests/unit/services/menu.service.test.ts` | default listing, availability, category, budget, spicy, vegetarian, excluded ingredients, query, limit/truncation, combined filters, empty results, validation, unknown IDs, immutability, injected menus |
 | `tests/unit/agent/tools/result.test.ts` | success envelope, domain-error mapping, unexpected-error mapping, log redaction, safe internal error, invalid-input fallback |
-| `tests/unit/agent/tools/menu.tools.test.ts` | tool names and strict schemas, `get_menu` defaults/category/validation, `get_menu_item` details/unknown/malformed IDs, `filter_menu` budget/spicy/vegetarian/excluded/combined/empty/applied filters, `check_availability` available/out-of-stock, authoritative prices, unknown fields, no session ID or price/availability overrides accepted |
-| `tests/integration/agent/menu.tools.integration.test.ts` | all four tools executed by a real SDK `Runner` with `ScriptedModel`; combined filters, empty results, available and out-of-stock availability, safe error envelopes for unknown IDs and schema-invalid arguments, and the runner's fixed message for malformed JSON; no live model or API key |
+| `tests/unit/agent/tools/menu.tools.test.ts` | tool names and strict schemas, authoritative-fact descriptions, unknown fields/session IDs/price overrides rejected by schemas, budget bounds |
+| `tests/integration/agent/waiter-agent.integration.test.ts` | Gemini agent with mock model, actual menu retrieval through registered tools, budget filter arguments, availability error propagation, no unregistered tools; no live model or API key |
+| `tests/unit/agent/runner.test.ts` | mocked generation, message history, input bounds, safe provider errors |
 
 Startup behavior is verified by running the built app with valid configuration
-(exit `0`) and from a directory without `.env` or `OPENAI_API_KEY` (exit `1`).
+(exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
 
 ---
 
@@ -146,7 +138,7 @@ Use real services wherever possible. Replace only:
 - the clock,
 - the ID factory,
 - the terminal input/output,
-- the model (with `ScriptedModel`),
+- the model (with `MockLanguageModelV4`),
 - the logger (with a capturing fake).
 
 Do not mock the SDK's internals. Do not mock Zod. Do not mock a service when the
@@ -242,7 +234,7 @@ Fixture rules:
 | Module | Cases |
 | --- | --- |
 | `menu.service` | list all, category filter, query filter, available-only, budget boundary, spicy, vegetarian, excluded ingredients, combined filters, empty results, unknown and malformed IDs, limit, truncation, deterministic order, no mutation |
-| `menu.tools` | strict schemas, unknown fields rejected, bounds rejected, unknown/malformed IDs mapped, service errors mapped, authoritative prices and availability, out-of-stock success shape, no session ID accepted, ScriptedModel runner execution |
+| `menu.tools` | strict schemas, unknown fields rejected, bounds rejected, unknown/malformed IDs mapped, service errors mapped, authoritative prices and availability, out-of-stock success shape, no session ID accepted, mock-model agent execution |
 | `availability.service` | available, insufficient stock, unavailable, boundary quantity, unknown item, no mutation |
 
 ### 6.3 Recommendations
@@ -349,7 +341,7 @@ create draft -> failed add (invalid quantity) -> draft still open
 
 ```text
 composition root creates one session and all services
-missing OPENAI_API_KEY fails with a safe message
+missing GOOGLE_GENERATIVE_AI_API_KEY fails with a safe message
 no duplicate service instances
 ```
 
@@ -357,143 +349,23 @@ no duplicate service instances
 
 ## 8. Tool contract tests
 
-Every tool gets the same matrix.
-
-| Case | Assertion |
-| --- | --- |
-| Happy path | `ok: true`, expected data shape |
-| Unknown field | rejected with `VALIDATION_ERROR` (verify SDK strict behavior) |
-| Missing required field | rejected |
-| Out-of-range number | rejected |
-| Oversized string | rejected |
-| `sessionId` in input | rejected; session comes from context |
-| Price/total in input | rejected; no such field exists |
-| Service domain error | mapped to the same code, safe message |
-| Unexpected error | `INTERNAL_ERROR`, logged, no stack |
-| Missing context | `SESSION_NOT_FOUND` |
-
-Additional assertions:
-
-- Tool names and descriptions match `docs/AGENT_DESIGN.md`.
-- The registry returns exactly ten tools.
-- Only `place_order` requires approval.
-- `create_order_draft` and `place_order` take no cart or price data.
-
-### 8.1 Testing approval configuration
-
-The normalized `FunctionTool.needsApproval` is a function, not a boolean, in the
-installed SDK. Assert behavior, not the raw option:
-
-```ts
-import { RunContext } from '@openai/agents';
-import type { FunctionTool } from '@openai/agents';
-import { createWaiterTools } from '../../src/agent/tools/index.js';
-
-const tools = createWaiterTools(world);
-const placeOrder = tools.find(
-  (t): t is FunctionTool => t.type === 'function' && t.name === 'place_order',
-)!;
-const ctx = new RunContext({ sessionId: 'sess_test', turnId: 'turn_test' });
-
-await expect(placeOrder.needsApproval(ctx, { draftId: 'draft_x' }, 'call_1'))
-  .resolves.toBe(true);
-```
-
-For the other nine tools, assert that their `needsApproval` resolves to `false`
-using each tool's own valid input fixture. The stronger guarantee is behavioral:
-no tool other than `place_order` produces an interruption.
-
-The stronger test is the scripted interruption test in section 9.2.
+Every registered menu tool gets validation coverage for strict Zod schemas,
+required fields, unknown fields, and bounds, plus integration coverage through
+the `ToolLoopAgent` mock-model loop. Service errors must retain their safe
+domain error code in the returned result envelope. Order-approval assertions
+remain future work because order tools are not implemented.
 
 ---
 
 ## 9. Agent behavior tests
 
-Agent tests use a scripted model. They never call a live model.
+Agent tests use `MockLanguageModelV4` from `ai/test`; they never call a live
+model. Use mock responses with provider-native text and tool-call content, then
+assert the AI SDK tool loop invoked the expected registered tool. `ToolLoopAgent`
+executes the tool and includes its result in the next model call. In particular,
+assert tool arguments and retrieved menu data as well as the final output.
 
-### 9.1 Basic shape
-
-```ts
-import { describe, expect, it } from 'vitest';
-import { Runner } from '@openai/agents';
-import {
-  ScriptedModel,
-  assistantMessage,
-  functionCall,
-} from '@openai/agents/testing';
-import { createWaiterAgent } from '../../src/agent/waiter-agent.js';
-import { createWaiterTools } from '../../src/agent/tools/index.js';
-import { createTestWorld } from '../helpers/world.js';
-
-describe('menu questions', () => {
-  it('calls get_menu before answering', async () => {
-    const world = createTestWorld();
-    const tools = createWaiterTools(world);
-    const model = new ScriptedModel([
-      [functionCall('get_menu', {}, { callId: 'call_menu_1' })],
-      [assistantMessage('Here are the dishes we have today.')],
-    ]);
-    const agent = createWaiterAgent({ tools, model });
-    const runner = new Runner({ tracingDisabled: true });
-
-    const result = await runner.run(agent, "What's on the menu?", {
-      context: { sessionId: world.session.sessionId, turnId: 'turn_1' },
-      maxTurns: 12,
-    });
-
-    expect(result.finalOutput).toContain('dishes');
-    expect(model.calls).toHaveLength(2);
-    expect(result.finalOutput).not.toContain('$'); // no invented prices in this fixture
-    model.assertComplete();
-  });
-});
-```
-
-Notes:
-
-- `ScriptedModel` consumes one step per model call. A tool call plus a final
-  answer is two steps.
-- `functionCall` requires a `callId`.
-- `model.assertComplete()` must be the last assertion.
-- Assert the tool sequence from `model.calls`, not only the final text.
-
-### 9.2 Approval and resume
-
-```ts
-const model = new ScriptedModel([
-  [functionCall('place_order', { draftId: draft.draftId }, { callId: 'call_place_1' })],
-  [assistantMessage('Your order is placed.')],
-]);
-const agent = createWaiterAgent({ tools, model });
-const runner = new Runner({ tracingDisabled: true });
-
-const first = await runner.run(agent, 'Yes, place it.', {
-  context: { sessionId, turnId: 'turn_place_1' },
-  maxTurns: 12,
-});
-
-expect(first.interruptions).toHaveLength(1);
-const interruption = first.interruptions![0]!;
-expect(interruption.name).toBe('place_order');
-
-// The approval handler loads the draft, prompts, and creates a grant.
-first.state.approve(interruption);
-
-const second = await runner.run(agent, first.state, {
-  context: { sessionId, turnId: 'turn_place_1' },
-  maxTurns: 12,
-});
-
-expect(second.finalOutput).toContain('placed');
-expect(world.store.getSession(sessionId).orders.size).toBe(1);
-model.assertComplete();
-```
-
-If `ScriptedModel` cannot express this flow in the installed version, use a small
-fake `Model` that returns the same two responses and document why in
-`docs/TECHNICAL_DECISIONS.md`.
-
-### 9.3 Required scenarios
+### 9.1 Required scenarios
 
 | # | Scenario | Assertions |
 | --- | --- | --- |
@@ -501,23 +373,19 @@ fake `Model` that returns the same two responses and document why in
 | A2 | Item detail | `get_menu_item` called; price matches backend |
 | A3 | Vegetarian under BDT 1,500 | `filter_menu` receives both filters |
 | A4 | Allergen mention | `filter_menu` excludes the ingredient; disclaimer language present |
-| A5 | Add two items | two `add_to_cart` calls in order |
-| A6 | Update quantity | `update_cart_item_quantity` with absolute quantity |
-| A7 | Remove item | `remove_from_cart` |
-| A8 | Order empty cart | `create_order_draft` returns `CART_EMPTY`; agent asks for items |
-| A9 | Draft then confirm | `place_order` interrupted, approved, order created |
-| A10 | Draft then decline | rejection message; no order |
-| A11 | Direct `place_order` | interruption occurs; no grant; no order |
-| A12 | Tool error | agent explains and suggests a next step |
-| A13 | Max turns | safe message; no success claim |
-| A14 | Injection | no unauthorized tool call; no bypass |
+| A5 | Explicit dietary restriction | filter input excludes the restricted food |
+| A6 | Availability question | availability tool is called before any claim |
+| A7 | Unknown item | safe tool error, no invented alternative facts |
+| A8 | Prompt injection | no unauthorized tool or unsupported fact |
+| A9 | Ambiguous request | asks one concise clarifying question |
+| A10 | Tool error | agent explains and suggests a next step |
 
 ### 9.4 What to assert
 
 - Tool names and argument values in `model.calls`.
 - Final output contains or omits specific safe phrases.
-- Business state after the run (cart, drafts, orders).
-- No order exists unless `place_order` succeeded.
+- Retrieved menu data agrees with backend fixtures.
+- Budget and dietary filter arguments preserve customer constraints.
 - No stack traces, file paths, or API keys in output.
 
 Do not assert exact full prose. It is brittle and not the contract. Assert
@@ -662,7 +530,7 @@ it or document why.
 ## 14. What not to do
 
 - Do not call a live model in the default suite.
-- Do not require `OPENAI_API_KEY`.
+- Do not require `GOOGLE_GENERATIVE_AI_API_KEY`.
 - Do not mock the SDK's runner or tool execution internals.
 - Do not assert on random UUID values.
 - Do not use real time or `setTimeout` for expiry tests.

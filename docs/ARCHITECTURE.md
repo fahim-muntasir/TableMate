@@ -1,8 +1,8 @@
 # TableMate — System Architecture
 
-**Status:** Phase 1 domain model, menu service, and menu tools implemented;
-later phases are design-only
-**Version:** 1.4
+**Status:** Milestone 05 Gemini-backed menu agent implemented; cart/order and CLI
+remain design-only
+**Version:** 1.5
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -35,7 +35,8 @@ The architecture exists to enforce one rule:
 
 The design therefore separates:
 
-- **Conversation orchestration** — OpenAI Agents SDK, the agent, and tool calls.
+- **Conversation orchestration** — Vercel AI SDK `ToolLoopAgent`, Gemini, and
+  registered menu tools.
 - **Business services** — menu, availability, recommendations, cart, drafts,
   confirmations, and orders.
 - **Domain model** — types, money rules, state transitions, and errors.
@@ -71,8 +72,8 @@ output is trusted for prices, inventory, totals, or authorization.
 flowchart LR
     Customer[Customer] -->|natural language| CLI[Terminal CLI]
     CLI -->|user turn| Runner[Agent Runner]
-    Runner -->|prompt + tools| SDK[OpenAI Agents SDK]
-    SDK <-->|Responses API| Model[OpenAI Model]
+    Runner -->|prompt + tools| SDK[Vercel AI SDK]
+    SDK <-->|Gemini API| Model[Google Gemini]
     SDK -->|tool call| Tools[Typed Function Tools]
     Tools -->|validated request| Services[Business Services]
     Services --> Domain[Domain Model]
@@ -87,7 +88,7 @@ flowchart LR
 
 ### 2.1 External dependencies
 
-- OpenAI Responses API via the OpenAI Agents SDK.
+- Google Gemini through the `@ai-sdk/google` provider and Vercel AI SDK.
 - Node.js terminal (`readline/promises`).
 - No database, cache, queue, web server, or external restaurant system.
 
@@ -200,11 +201,11 @@ flowchart TB
 | `src/session/session-context.ts` | Define the app context passed to the agent run | Store secrets |
 | `src/agent/instructions.ts` | Build the system instruction text | Contain dynamic business facts |
 | `src/agent/waiter-agent.ts` | Construct the single `Agent` with tools and model config | Contain business rules |
-| `src/agent/runner.ts` | Run turns, handle interruptions, catch SDK errors, enforce max turns and tool concurrency | Decide order validity |
+| `src/agent/runner.ts` | Run AI SDK turns, handle provider and approval results, enforce max steps and serial tool execution | Decide order validity |
 | `src/agent/tools/*` | Validate tool input, call one service, map result to the envelope | Calculate totals or mutate state directly |
 | `src/cli/repl.ts` | Read input, handle `/help` and `/exit`, print agent output | Trust agent prose for prices |
 | `src/cli/render.ts` | Render authoritative cart, draft, and order panels from services | Ask the model for numbers |
-| `src/cli/approval.ts` | Show the final confirmation prompt, parse yes/no, create a grant, approve/reject the SDK interruption | Auto-approve or infer consent |
+| `src/cli/approval.ts` | Show the final confirmation prompt, parse yes/no, create a grant, answer the AI SDK approval request | Auto-approve or infer consent |
 | `src/logging/logger.ts` | Structured logs, levels, correlation IDs, redaction | Log secrets or full prompts by default |
 
 ### 4.1 Dependency rules
@@ -213,14 +214,14 @@ flowchart TB
 cli -> agent -> services -> domain
 cli -> services
 services -> domain, data, session, zod (validation only)
-agent -> domain, services, session, @openai/agents, zod
+agent -> domain, services, session, ai, @ai-sdk/google, zod
 domain -> zod (validation only; no app layers)
 data -> domain
 config -> zod, dotenv
 index.ts -> all layers
 ```
 
-- `services/` must not import `@openai/agents`. It may import Zod to validate
+- `services/` must not import `ai` or `@ai-sdk/google`. It may import Zod to validate
   its own parameters.
 - `domain/` must not import Node `fs`, `process`, or the SDK. It may import Zod
   because the domain schemas are the source of truth for the inferred types.
@@ -230,7 +231,7 @@ index.ts -> all layers
 
 ### 4.2 Why this shape
 
-- It keeps the OpenAI Agents SDK at the edge, so business logic can be tested
+- It keeps the AI SDK at the edge, so business logic can be tested
   without a model or API key.
 - It makes the confirmation gate a service concern, not a prompt concern.
 - It allows the CLI to render authoritative state independently of model prose.
@@ -453,10 +454,10 @@ item objects by reference. `getMenuItem` and `getMenuItems` throw
 4. Create the session store and one business session.
 5. Create services with the store, menu data, and an injectable clock.
 6. Create the tool registry bound to the services.
-7. Create the single `Agent` with instructions, tools, and optional model.
-8. Create the SDK `Runner` with tracing configuration.
-9. Create a `MemorySession` for conversation history.
-10. Start the terminal REPL.
+7. Create the single `ToolLoopAgent` with instructions, tools, and configured
+   Gemini model.
+8. Create the `WaiterRunner`, which owns process-local model-message history.
+9. Start the terminal REPL.
 
 ### 6.2 One user turn
 
@@ -465,40 +466,39 @@ sequenceDiagram
     participant U as Customer
     participant CLI
     participant R as AgentRunner
-    participant SDK as SDK Runner
-    participant M as OpenAI Model
+    participant SDK as Vercel AI SDK
+    participant M as Google Gemini
     participant T as Tool
     participant S as Service
 
     U->>CLI: natural-language input
     CLI->>R: runTurn(input)
-    R->>SDK: run(agent, input, { context, session, maxTurns })
+    R->>SDK: agent.generate({ messages })
     SDK->>M: prompt + tool definitions
     M-->>SDK: tool call(s)
-    SDK->>T: execute(validated args, runContext)
+    SDK->>T: execute(validated args, tool execution options)
     T->>S: business operation
     S-->>T: result or domain error
     T-->>SDK: tool result envelope
     SDK->>M: tool result(s)
     M-->>SDK: final text or another tool call
-    SDK-->>R: RunResult
-    R-->>CLI: finalOutput or interruption
+    SDK-->>R: generated text and response messages
+    R-->>CLI: final text or safe error
     CLI-->>U: response + authoritative panels
 ```
 
-The SDK loop is bounded by `maxTurns` (MVP: 12). The runner sets
-`toolExecution.maxFunctionToolConcurrency: 1` so cart and order mutations cannot
-race within a turn. This is a deliberate determinism choice, not a performance
-optimization.
+The AI SDK loop is bounded by 12 model steps. The runner sets
+`toolCallConcurrency: 1` so tool calls execute serially. This is a deliberate
+determinism choice, not a performance optimization.
 
 ### 6.3 Tool execution
 
 For each tool call:
 
 1. The SDK validates the model's JSON arguments against the tool's Zod schema.
-2. The tool's `execute` receives parsed input and the `RunContext`.
-3. The tool reads `runContext.context.sessionId`; it never reads a session ID
-   from input.
+2. The tool's `execute` receives parsed input and AI SDK tool execution options.
+3. Any future session-aware tool must resolve session identity from
+   application-controlled context; it never accepts a session ID from input.
 4. The tool calls exactly one service method.
 5. The tool maps success or a domain error into the standard envelope.
 6. The SDK sends the envelope back to the model.
@@ -506,31 +506,18 @@ For each tool call:
 Unexpected exceptions are caught at the tool boundary, logged with a correlation
 ID, and returned as `INTERNAL_ERROR` without a stack trace.
 
-### 6.4 Interruptions and approval
+### 6.4 Approval
 
-`place_order` is the only tool with `needsApproval: true`. When the model calls
-it, the SDK pauses before execution and returns `result.interruptions`.
-
-The runner:
-
-1. Verifies that every interruption is for `place_order`.
-2. Parses the proposed `draftId` with Zod.
-3. Loads the draft from the backend for the current session.
-4. Rejects immediately if the draft is missing, stale, or belongs to another
-   session.
-5. Shows the authoritative draft summary and asks for confirmation.
-6. On `yes`/`y`, calls `confirmationService.grant(...)` and approves the
-   interruption.
-7. On anything else, rejects the interruption with a safe message.
-8. Resumes with `runner.run(agent, result.state, { context, session })`.
-9. Repeats if another interruption appears.
-
-The SDK approval is necessary but not sufficient. `orderService.placeOrder`
-independently requires the backend grant.
+Only read-only menu tools are currently registered, so the application has no
+approval flow yet. When order tools are implemented, the runner must use the
+Vercel AI SDK user-approval mechanism and verify its request/response loop
+against the installed SDK. The application must load the authoritative draft,
+ask the customer, and create the backend grant only on `yes`/`y`. The backend
+grant remains an independent requirement for order placement.
 
 ### 6.5 Conversation memory
 
-The SDK `MemorySession` stores conversation items. Business state is stored in
+`WaiterRunner` stores conversation messages in process memory. Business state is stored in
 `SessionStore`. They are intentionally separate:
 
 - Conversation memory answers "what was said?"
@@ -633,7 +620,7 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 
 | State | Owner | Lifetime | Persistence |
 | --- | --- | --- | --- |
-| Conversation history | SDK `MemorySession` | Process | None |
+| Conversation history | `WaiterRunner` model messages | Process | None |
 | Business session | `SessionStore` | Process | None |
 | Cart | `SessionState.cart` | Session | None |
 | Drafts | `SessionState.drafts` | Session | None |
@@ -731,8 +718,9 @@ new object.
 
 This is the most important flow in the product. It has two independent gates:
 
-1. **SDK approval gate** — `place_order` has `needsApproval: true`, so the model
-   cannot execute it without an application decision.
+1. **AI SDK approval gate** — the `place_order` tool requires explicit user
+   approval through the Vercel AI SDK; its request/response cycle must be
+   verified when order tools are implemented.
 2. **Backend confirmation gate** — `orderService.placeOrder` requires a valid,
    unconsumed grant created by the CLI after the customer typed `yes`.
 
@@ -750,7 +738,7 @@ sequenceDiagram
 
     U->>CLI: "I'm ready to order"
     CLI->>R: runTurn(input)
-    R->>A: run
+    R->>A: generate
     A->>T: create_order_draft()
     T->>O: createDraft(sessionId)
     O->>S: load session + cart
@@ -761,17 +749,17 @@ sequenceDiagram
     CLI-->>U: agent text + authoritative draft panel
     U->>CLI: "yes"
     CLI->>R: runTurn("yes")
-    R->>A: run
+    R->>A: generate
     A->>T: place_order(draftId)
-    Note over T: SDK pauses because needsApproval = true
-    R-->>CLI: interruption with proposed draftId
+    Note over T: AI SDK pauses for application approval
+    R-->>CLI: approval request with proposed draftId
     CLI->>O: load draft for current session
     O-->>CLI: authoritative draft
     CLI-->>U: final prompt with backend totals
     U->>CLI: "yes"
     CLI->>C: grant(sessionId, draftId, draftVersion)
     C-->>CLI: confirmationId
-    CLI->>R: approve interruption + resume
+    CLI->>R: answer approval request + resume
     R->>T: execute(draftId)
     T->>O: placeOrder(sessionId, draftId)
     O->>C: consume grant
@@ -789,8 +777,8 @@ sequenceDiagram
 If the customer types anything other than `yes`/`y` at the final prompt:
 
 1. The CLI does not create a grant.
-2. The CLI calls `state.reject(interruption, { message: ... })`.
-3. The run resumes with a model-visible rejection message.
+2. The CLI returns a denial through the verified AI SDK approval flow.
+3. The model receives the denial result and the run continues safely.
 4. The agent tells the customer the order was not placed.
 5. No order exists.
 
@@ -885,7 +873,7 @@ A small custom logger is sufficient. Do not add a logging framework in the MVP.
 
 ### 11.2 Tracing
 
-- SDK tracing is disabled by default (`TRACING_ENABLED=false`).
+- Provider tracing is not configured by the application.
 - When enabled, use a workflow name such as `tablemate` and avoid exporting
   sensitive tool inputs/outputs.
 - Tests always disable tracing.
@@ -905,7 +893,7 @@ flowchart LR
     UserText[Untrusted user text] --> Model
     Model -->|tool call arguments| Validation[Zod validation]
     Validation -->|validated args| Tool
-    Tool -->|sessionId from RunContext| Service
+    Tool -->|application-controlled sessionId| Service
     Service -->|authoritative data| Tool
     Tool -->|safe envelope| Model
     Model -->|prose| CLI
@@ -950,7 +938,7 @@ Boundaries:
   interleave.
 - All in-memory mutations are synchronous and complete before returning.
 - `orderService.placeOrder` performs its check-and-commit without `await`.
-- The runner sets `toolExecution.maxFunctionToolConcurrency: 1` so multiple tool
+- The runner sets `toolCallConcurrency: 1` so multiple tool
   calls in one model turn do not race on cart state.
 - If a future store is asynchronous, add a transaction or per-session mutex and
   update this document and the tests.
@@ -964,10 +952,9 @@ Configuration is loaded once at startup and validated with Zod.
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `OPENAI_API_KEY` | Yes | none | SDK authentication |
-| `OPENAI_MODEL` | No | SDK default | Optional model override |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | Yes | none | Gemini provider authentication |
+| `GEMINI_MODEL` | Yes | `.env.example` default | Configurable Gemini model identifier |
 | `LOG_LEVEL` | No | `info` | Log verbosity |
-| `TRACING_ENABLED` | No | `false` | Opt-in SDK tracing |
 
 Rules:
 
@@ -1050,28 +1037,20 @@ target layout for later phases, not a claim about the current repository.
 
 ## 17. Verification notes
 
-The following SDK capabilities were verified in the installed
-`@openai/agents@0.22.0` type definitions or official documentation:
+The following capabilities were verified in installed `ai@7.0.179` and
+`@ai-sdk/google@4.0.124` declarations and exercised by tests:
 
-- `Agent` configuration with `name`, `instructions`, `tools`, and optional
-  `model`.
-- `tool()` with Zod `parameters`, `execute(input, runContext)`, `needsApproval`,
-  `timeoutMs`, and `errorFunction`.
-- `run(agent, input, options)` and `Runner` with `context`, `session`,
-  `maxTurns`, and `toolExecution.maxFunctionToolConcurrency`.
-- `MemorySession` for in-process conversation history.
-- `result.interruptions`, `result.state.approve(...)`,
-  `result.state.reject(...)`, and resuming with `run(agent, result.state, ...)`.
-- `ScriptedModel`, `assistantMessage`, and `functionCall` from
-  `@openai/agents/testing`. `functionCall` requires a `callId` option.
-- `Runner({ tracingDisabled: true })` for tests. `RunConfig` also exposes
-  `traceIncludeSensitiveData`, which keeps spans but omits sensitive payloads.
-- `new RunContext(context)` for tests that invoke tool callbacks directly.
-- Vitest `5.1.1` runs the foundation suite on Node `v22.23.1` with TypeScript
-  `7.0.2`.
+- `ToolLoopAgent` accepts a language model, instructions, keyed tool set,
+  `stopWhen`, and `toolCallConcurrency`.
+- `tool()` accepts Zod `inputSchema`, `execute`, and strict mode; tool names
+  come from keys in the registered tool set.
+- Agent `generate()` accepts `ModelMessage[]`, returns tool calls/results, and
+  exposes generated `responseMessages` for process-local conversation history.
+- `MockLanguageModelV4` from `ai/test` supports deterministic provider-free
+  agent behavior tests.
+- The Google provider accepts a model identifier and explicit API key through
+  `createGoogleGenerativeAI`.
+- Vitest `5.1.1` runs on Node `v22.23.1` with TypeScript `7.0.2`.
 
-Items that still require implementation-time verification:
-
-- Whether `ScriptedModel` can express the exact approval/resume flow end to end.
-  If not, use a small fake `Model` and document why.
-- The exact default model name and model availability. Do not hardcode it.
+Order approval and resumption remain unimplemented; verify the current AI SDK
+approval flow against installed types when that milestone is approved.

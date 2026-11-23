@@ -1,9 +1,8 @@
 # TableMate — Technical Decisions
 
-**Status:** Phase 0 complete; the Phase 1 domain model, menu service, and
-read-only menu tools are implemented. Individual ADR statuses are listed in the
-decision index.
-**Version:** 1.3
+**Status:** Milestone 05 Gemini migration implemented. Individual ADR statuses
+are listed in the decision index.
+**Version:** 1.4
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -23,7 +22,8 @@ follows a short ADR-style format:
 - **Status** — proposed, accepted, or superseded.
 
 Decisions marked *proposed* are not binding until the human owner approves the
-plan. Verified facts about the installed SDK are separated from assumptions.
+plan. ADR-026 is the current agent-provider decision; older SDK-specific notes
+in ADRs and examples describe the initial design and are superseded by it.
 
 ---
 
@@ -41,11 +41,11 @@ plan. Verified facts about the installed SDK are separated from assumptions.
 | ADR-008 | In-memory state with synchronous service mutations | Proposed |
 | ADR-009 | Integer minor units and BDT only | Accepted (Phase 1) |
 | ADR-010 | Conversation memory is separate from business state | Proposed |
-| ADR-011 | SDK default model, no hardcoded model name | Proposed |
+| ADR-011 | SDK default model, no hardcoded model name | Superseded by ADR-026 |
 | ADR-012 | Serial tool execution within a turn | Proposed |
 | ADR-013 | No streaming in the MVP | Proposed |
 | ADR-014 | Small custom logger instead of a logging framework | Proposed |
-| ADR-015 | Vitest and `ScriptedModel` for deterministic tests | Proposed |
+| ADR-015 | Vitest and `ScriptedModel` for deterministic tests | Superseded by ADR-026 |
 | ADR-016 | ESM, NodeNext, strict TypeScript | Proposed |
 | ADR-017 | Static availability with no inventory reservation | Proposed |
 | ADR-018 | Deterministic recommendation scoring | Proposed |
@@ -56,6 +56,7 @@ plan. Verified facts about the installed SDK are separated from assumptions.
 | ADR-023 | Zod schemas define domain types | Accepted (Phase 1) |
 | ADR-024 | Menu filtering semantics live in the service | Accepted (Phase 1) |
 | ADR-025 | Menu tools are thin SDK adapters | Accepted (Phase 5, menu slice) |
+| ADR-026 | Gemini through Vercel AI SDK | Accepted (owner approved) |
 
 ---
 
@@ -807,44 +808,23 @@ backend must remain the only source of menu facts.
 
 ---
 
-## 28. Verified SDK facts
+## 28. Verified Vercel AI SDK facts
 
-Verified against installed type definitions or official documentation at
-documentation time:
+Verified against installed `ai@7.0.179` and `@ai-sdk/google@4.0.124`
+declarations and exercised by tests:
 
 | Capability | Verified detail |
 | --- | --- |
-| Package | `@openai/agents@0.22.0` installed |
-| Agent | `Agent` accepts `name`, `instructions`, `tools`, optional `model` |
-| Tool | `tool()` accepts `name`, `description`, `parameters` (Zod), `execute`, `needsApproval`, `timeoutMs`, `errorFunction` |
-| Execution | `run(agent, input, options)` and `Runner`; options include `context`, `session`, `maxTurns` |
-| Concurrency | `toolExecution.maxFunctionToolConcurrency` exists |
-| Sessions | `MemorySession` provides in-process history |
-| Interruptions | `result.interruptions`, `result.state.approve(...)`, `result.state.reject(...)`, resume with `run(agent, result.state, ...)` |
-| Testing | `ScriptedModel`, `assistantMessage`, `functionCall` exported from `@openai/agents/testing`; `functionCall` requires a `callId` |
-| Tracing | `Runner({ tracingDisabled: true })`, `setTracingDisabled(true)`, tracing-disable environment support, and `RunConfig.traceIncludeSensitiveData` |
-| Context | `new RunContext(context)` can be constructed in tests to invoke tool callbacks directly |
-| Approval normalization | `tool({ needsApproval: true })` normalizes the returned tool's `needsApproval` to an async function |
-| Tool signature | `tool<TParameters, Context, Result>(options)`; parameters, context, and result are the first three generics |
-| Strict optional fields | Zod `.optional()` fields become required and nullable in the strict JSON schema; the SDK strips those nulls before Zod parsing |
-| Error handling | `errorFunction` receives execution and schema-validation failures; malformed JSON is handled by the `Runner` with fixed feedback |
-| Tool testing | `FunctionTool.invoke(runContext, json)` runs strict parsing and `execute`; `ScriptedModel` with `Runner({ tracingDisabled: true })` executed all four tools in integration tests |
+| Agent | `ToolLoopAgent` accepts a model, instructions, keyed tools, step stop conditions, and tool concurrency |
+| Tool | `tool()` accepts Zod `inputSchema`, strict mode, and an execute callback; the registry key is the tool name |
+| Loop | `agent.generate({ messages })` runs model and tool steps and returns text, results, and `responseMessages` |
+| History | The application retains `ModelMessage[]` between turns in `WaiterRunner` |
+| Google provider | `createGoogleGenerativeAI({ apiKey })` creates a provider; `google(modelId)` selects its model |
+| Testing | `MockLanguageModelV4` from `ai/test` drives deterministic tests without network access |
 | Tooling | Node `v22.23.1`, npm `10.9.8`, TypeScript `7.0.2`, Vitest `5.1.1`, Zod `4.6.7`, `dotenv` `18.0.10` installed and verified |
 
-## 29. Unverified items
-
-These must be confirmed during the relevant task. Do not present them as facts
-until verified.
-
-1. Whether `ScriptedModel` can drive the full approval/interruption/resume flow.
-   Fallback: a small fake `Model`, documented here.
-2. The exact default model identifier used when `model` is omitted.
-3. Exact behavior of `result.state.reject` messages as seen by the model.
-4. Whether `maxTurns` counts tool-call rounds or model responses; the runner
-   behavior must be tested, not assumed.
-
-Strict object schemas were verified to reject unknown fields end to end through
-the SDK conversion in the menu-tool tests.
+The order approval and continuation flow is unimplemented. Verify those APIs
+against the installed SDK before implementing the order milestone.
 
 ---
 
@@ -878,3 +858,34 @@ If the product grows, these will need new ADRs:
 
 No future decision may weaken the confirmation gate or move business authority
 into the model.
+
+---
+
+## 32. ADR-026 — Gemini through Vercel AI SDK
+
+**Status.** Accepted by the human owner on 2026-11-23 and implemented.
+
+**Context.** The project owner requested removal of the OpenAI Agents SDK and
+use of Google Gemini through the Vercel AI SDK for development and testing.
+
+**Decision.** Use `ai@7.0.179`, `@ai-sdk/google@4.0.124`, and the AI SDK
+`ToolLoopAgent`. Configure credentials with `GOOGLE_GENERATIVE_AI_API_KEY` and
+the model with `GEMINI_MODEL`. The application passes the validated key directly
+to `createGoogleGenerativeAI`; it never logs the key. The `.env.example` suggests
+`gemini-3.5-flash-lite`, while application source contains no fixed model ID.
+Keep menu service and domain logic provider-independent. Use AI SDK
+`MockLanguageModelV4` for deterministic agent tests, without network access or
+credentials.
+
+**Alternatives considered.** Keeping the OpenAI Agents SDK was rejected by the
+owner. A custom HTTP client was rejected because the requested provider SDK
+supports the menu-tool loop and model abstraction already needed by the app.
+Streaming is not added because the terminal UI is still out of scope.
+
+**Consequences.** The application now uses Gemini provider configuration and
+process-local `ModelMessage[]` conversation history. The model ID is required
+in configuration so switching models is explicit. The suggested Gemini model
+has a published free tier, but quotas and model access are controlled by Google
+and may change. Tool execution, menu facts, and prices remain backend-owned.
+Order approval behavior must be verified against the AI SDK when order tools
+are implemented.

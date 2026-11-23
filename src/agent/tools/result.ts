@@ -68,21 +68,3 @@ export function runTool<T>(
     return internalToolError();
   }
 }
-
-/**
- * Fallback used when the SDK rejects the model's arguments before `execute`
- * runs. Returning the same envelope keeps the failure shape predictable.
- */
-export function invalidToolInputFallback(): string {
-  const result: ToolResult<never> = {
-    ok: false,
-    error: {
-      code: 'VALIDATION_ERROR',
-      message:
-        'The tool arguments were not valid. Use only the documented fields with values in range, then try again.',
-      retryable: false,
-    },
-  };
-
-  return JSON.stringify(result);
-}

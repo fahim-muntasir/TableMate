@@ -1,4 +1,9 @@
-import { ConfigError, loadConfig, parseEnv, type AppConfig } from './config/env.js';
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import {
+  ConfigError,
+  loadConfig,
+  type AppConfig,
+} from './config/env.js';
 import { createLogger } from './logging/logger.js';
 import { createMenuService } from './services/menu.service.js';
 import { createMenuTools } from './agent/tools/index.js';
@@ -35,22 +40,21 @@ function main(): number {
   logger.info('app.start', {
     app: APP_NAME,
     nodeVersion: process.version,
-    tracingEnabled: config.tracingEnabled,
-    model: config.openAiModel ?? 'sdk-default',
+    model: config.geminiModel,
   });
 
   const menuService = createMenuService();
   const menuTools = createMenuTools({ menuService, logger });
+  const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
   const waiter = createWaiterRunner({
-    tools: Object.values(menuTools),
-    model: config.openAiModel,
+    tools: menuTools,
+    model: google(config.geminiModel),
     logger,
-    tracingEnabled: config.tracingEnabled,
   });
 
   logger.info('agent.ready', {
-    agent: waiter.agent.name,
-    toolCount: waiter.agent.tools.length,
+    agent: waiter.agent.id,
+    toolCount: Object.keys(waiter.agent.tools).length,
   });
 
   process.stdout.write(

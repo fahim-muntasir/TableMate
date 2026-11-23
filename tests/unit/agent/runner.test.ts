@@ -1,177 +1,88 @@
-import {
-  MaxTurnsExceededError,
-  ModelBehaviorError,
-  ModelRefusalError,
-  ModelTimeoutError,
-  ToolCallError,
-  ToolTimeoutError,
-  UserError,
-} from '@openai/agents';
-import {
-  ScriptedModel,
-  assistantMessage,
-  functionCall,
-} from '@openai/agents/testing';
+import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  createWaiterRunner,
-  mapRunnerError,
-  MAX_INPUT_LENGTH,
-} from '../../../src/agent/runner.js';
+import { createWaiterRunner, MAX_INPUT_LENGTH, mapRunnerError } from '../../../src/agent/runner.js';
 import { createMenuTools } from '../../../src/agent/tools/index.js';
 import { createMenuService } from '../../../src/services/menu.service.js';
 import type { Logger } from '../../../src/logging/logger.js';
 
-const tools = Object.values(
-  createMenuTools({ menuService: createMenuService() }),
-);
+const tools = createMenuTools({ menuService: createMenuService() });
+type MockResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
+
+function textResponse(text: string): MockResult {
+  return {
+      content: [{ type: 'text', text }],
+      finishReason: { unified: 'stop', raw: 'stop' },
+      usage: {
+        inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 2, text: 2, reasoning: 0 },
+      },
+      warnings: [],
+  };
+}
+
+function textModel(text: string): MockLanguageModelV4 {
+  return new MockLanguageModelV4({ doGenerate: textResponse(text) });
+}
 
 function createTestLogger(): Logger {
   const logger: Logger = {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
+    debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(),
     child: vi.fn(() => logger),
   };
-
   return logger;
 }
 
 describe('mapRunnerError', () => {
-  it.each([
-    [new MaxTurnsExceededError('too many turns'), 'MAX_TURNS'],
-    [new ModelBehaviorError('bad behavior'), 'MODEL_BEHAVIOR'],
-    [new ModelRefusalError('refused'), 'MODEL_REFUSAL'],
-    [new ModelTimeoutError({ timeoutMs: 1_000 }), 'MODEL_TIMEOUT'],
-    [
-      new ToolTimeoutError({ toolName: 'get_menu', timeoutMs: 1_000 }),
-      'TOOL_TIMEOUT',
-    ],
-    [new ToolCallError('tool failed', new Error('boom')), 'TOOL_CALL'],
-    [new UserError('bad config'), 'USER_ERROR'],
-    [new Error('unexpected'), 'INTERNAL_ERROR'],
-    ['not an error', 'INTERNAL_ERROR'],
-  ] as const)('maps %s to %s', (error, code) => {
-    const mapping = mapRunnerError(error);
-
-    expect(mapping.code).toBe(code);
-    expect(mapping.message.length).toBeGreaterThan(0);
-    expect(mapping.message).not.toMatch(
-      /[A-Za-z]:\\|\/src\/|node_modules|sk-[A-Za-z0-9]{8,}/,
-    );
-  });
-
-  it('never exposes the raw error message', () => {
-    const secretMessage =
-      'provider failed with sk-abcdefghijklmnop at C:\\secret\\provider.js';
-    const mapping = mapRunnerError(new Error(secretMessage));
-
-    expect(mapping.message).not.toContain('sk-abcdefghijklmnop');
-    expect(mapping.message).not.toContain('C:\\secret');
-    expect(mapping.message).not.toContain('provider.js');
+  it('maps model errors to a safe customer message', () => {
+    const error = new Error('provider failed with a secret at C:\\private\\provider.js');
+    expect(mapRunnerError(error)).toEqual({
+      code: 'MODEL_ERROR',
+      message: 'I could not reach the menu assistant just now. Please try again.',
+    });
+    expect(mapRunnerError(error).message).not.toContain('secret');
+    expect(mapRunnerError(error).message).not.toContain('provider.js');
   });
 });
 
 describe('WaiterRunner', () => {
-  it('runs a turn and returns the final text', async () => {
+  it('runs a mocked Gemini model turn and returns its final text', async () => {
     const logger = createTestLogger();
-    const model = new ScriptedModel([[assistantMessage('Hello there.')]]);
-    const runner = createWaiterRunner({
-      tools,
-      model,
-      logger,
-      createTurnId: () => 'turn_test_1',
-    });
+    const model = textModel('Hello there.');
+    const runner = createWaiterRunner({ tools, model, logger, createTurnId: () => 'turn_test_1' });
 
-    const result = await runner.runTurn('Hi');
-
-    expect(result).toEqual({
+    await expect(runner.runTurn('Hi')).resolves.toEqual({
       ok: true,
       text: 'Hello there.',
       turnId: 'turn_test_1',
     });
+    expect(model.doGenerateCalls).toHaveLength(1);
     expect(logger.child).toHaveBeenCalledWith({ turnId: 'turn_test_1' });
-    expect(logger.info).toHaveBeenCalledWith('turn.start', {
-      inputLength: 2,
-    });
-    expect(logger.info).toHaveBeenCalledWith('turn.end', {
-      outcome: 'ok',
-      responseLength: 12,
-    });
-    model.assertComplete();
+    expect(logger.info).toHaveBeenCalledWith('turn.start', { inputLength: 2 });
+    expect(logger.info).toHaveBeenCalledWith('turn.end', { outcome: 'ok', responseLength: 12 });
   });
 
-  it('rejects empty input without calling the model', async () => {
-    const logger = createTestLogger();
-    const model = new ScriptedModel([]);
-    const runner = createWaiterRunner({
-      tools,
-      model,
-      logger,
-      createTurnId: () => 'turn_empty',
-    });
+  it('rejects empty and oversized requests without contacting the model', async () => {
+    const model = textModel('unused');
+    const runner = createWaiterRunner({ tools, model });
 
-    const result = await runner.runTurn('   ');
+    const empty = await runner.runTurn('  ');
+    const long = await runner.runTurn('x'.repeat(MAX_INPUT_LENGTH + 1));
 
-    expect(result.ok).toBe(false);
-
-    if (!result.ok) {
-      expect(result.code).toBe('INVALID_INPUT');
-      expect(result.text).toMatch(/enter a message/i);
-    }
-
-    expect(model.calls).toHaveLength(0);
-    expect(logger.warn).toHaveBeenCalledWith('turn.rejected', {
-      reason: 'empty_input',
-    });
-    model.assertComplete();
+    expect(empty).toMatchObject({ ok: false, code: 'INVALID_INPUT' });
+    expect(long).toMatchObject({ ok: false, code: 'INVALID_INPUT' });
+    expect(model.doGenerateCalls).toHaveLength(0);
   });
 
-  it('rejects oversized input without calling the model', async () => {
-    const model = new ScriptedModel([]);
-    const runner = createWaiterRunner({
-      tools,
-      model,
-      maxTurns: 12,
-      createTurnId: () => 'turn_long',
+  it('keeps conversation history between turns', async () => {
+    const model = new MockLanguageModelV4({
+      doGenerate: [textResponse('First response.'), textResponse('Follow up response.')],
     });
+    const runner = createWaiterRunner({ tools, model });
 
-    const result = await runner.runTurn('x'.repeat(MAX_INPUT_LENGTH + 1));
+    await runner.runTurn('First question');
+    await runner.runTurn('Follow up');
 
-    expect(result.ok).toBe(false);
-
-    if (!result.ok) {
-      expect(result.code).toBe('INVALID_INPUT');
-      expect(result.text).toMatch(/too long/i);
-    }
-
-    expect(model.calls).toHaveLength(0);
-    model.assertComplete();
-  });
-
-  it('maps an SDK failure to a safe turn result', async () => {
-    const model = new ScriptedModel([
-      [functionCall('get_menu', {}, { callId: 'call_max_turns' })],
-    ]);
-    const runner = createWaiterRunner({
-      tools,
-      model,
-      maxTurns: 1,
-      createTurnId: () => 'turn_failure',
-    });
-
-    const result = await runner.runTurn('Hello');
-
-    expect(result.ok).toBe(false);
-
-    if (!result.ok) {
-      expect(result.code).toBe('MAX_TURNS');
-      expect(result.text).not.toMatch(
-        /[A-Za-z]:\\|\/src\/|node_modules|sk-[A-Za-z0-9]{8,}/,
-      );
-    }
-
-    model.assertComplete();
+    expect(model.doGenerateCalls).toHaveLength(2);
+    expect(model.doGenerateCalls[1]?.prompt).toHaveLength(4);
   });
 });

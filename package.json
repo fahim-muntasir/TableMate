@@ -21,7 +21,8 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@openai/agents": "^0.22.0",
+    "@ai-sdk/google": "^4.0.124",
+    "ai": "^7.0.179",
     "dotenv": "^18.0.10",
     "zod": "^4.6.7"
   },

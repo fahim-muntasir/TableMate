@@ -1,5 +1,5 @@
-import { RunContext } from '@openai/agents';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   checkAvailabilityParameters,
   createMenuTools,
@@ -17,31 +17,39 @@ import { MENU_ITEMS } from '../../../../src/data/menu.js';
 import { createMenuService } from '../../../../src/services/menu.service.js';
 
 /**
- * These tests exercise the tools through their public `invoke` surface, which
- * runs the same strict Zod validation the SDK applies before `execute`.
+ * Exercise strict tool schemas and the registered execute callbacks without a
+ * live model. The agent-loop behavior is covered in integration tests.
  */
 
 const menuService = createMenuService();
 const tools = createMenuTools({ menuService });
-const runContext = new RunContext<unknown>();
+const schemas = new Map<unknown, z.ZodType>([
+  [tools.get_menu, getMenuParameters],
+  [tools.get_menu_item, getMenuItemParameters],
+  [tools.filter_menu, filterMenuParameters],
+  [tools.check_availability, checkAvailabilityParameters],
+]);
 
-type Invokable = {
-  invoke(
-    context: RunContext<unknown>,
-    input: string,
-  ): Promise<string | ToolResult<unknown>>;
+type ExecutableTool = {
+  execute(input: never, options: { toolCallId: string; messages: unknown[]; context: Record<string, never> }): unknown;
 };
 
 async function invoke(
-  tool: Invokable,
+  tool: unknown,
   args: unknown,
 ): Promise<ToolResult<unknown>> {
-  const raw = await tool.invoke(runContext, JSON.stringify(args));
-
-  // Input-validation failures are returned as a JSON string by `errorFunction`.
-  return typeof raw === 'string'
-    ? (JSON.parse(raw) as ToolResult<unknown>)
-    : raw;
+  const schema = schemas.get(tool);
+  if (schema === undefined) throw new Error('Unknown registered tool in test');
+  const parsed = schema.safeParse(args);
+  if (!parsed.success) {
+    return { ok: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid tool input', retryable: false } };
+  }
+  const executable = tool as ExecutableTool;
+  return await executable.execute(parsed.data as never, {
+    toolCallId: 'test_tool_call',
+    messages: [],
+    context: {},
+  }) as ToolResult<unknown>;
 }
 
 function expectSuccess<T>(result: ToolResult<unknown>): T {
@@ -97,50 +105,49 @@ function expectAuthoritativeSummary(summary: MenuItemSummary): void {
 
 describe('menu tool definitions', () => {
   it('exposes the four stable tool names', () => {
-    expect(tools.getMenu.name).toBe('get_menu');
-    expect(tools.getMenuItem.name).toBe('get_menu_item');
-    expect(tools.filterMenu.name).toBe('filter_menu');
-    expect(tools.checkAvailability.name).toBe('check_availability');
+    expect(Object.keys(tools).sort()).toEqual([
+      'check_availability', 'filter_menu', 'get_menu', 'get_menu_item',
+    ]);
   });
 
   it('uses strict schemas and non-empty descriptions', () => {
     for (const definition of [
-      tools.getMenu,
-      tools.getMenuItem,
-      tools.filterMenu,
-      tools.checkAvailability,
+      tools.get_menu,
+      tools.get_menu_item,
+      tools.filter_menu,
+      tools.check_availability,
     ]) {
       expect(definition.strict).toBe(true);
-      expect(definition.parameters.additionalProperties).toBe(false);
-      expect(definition.description.trim().length).toBeGreaterThan(40);
+      expect(definition.inputSchema).toBeDefined();
+      expect(String(definition.description).trim().length).toBeGreaterThan(40);
     }
   });
 
   it('tells the model that prices and availability are authoritative', () => {
-    expect(tools.getMenu.description).toMatch(/authoritative/i);
-    expect(tools.getMenu.description).toMatch(/never state a price/i);
-    expect(tools.filterMenu.description).toMatch(/backend/i);
-    expect(tools.checkAvailability.description).toMatch(/never guess/i);
+    expect(tools.get_menu.description).toMatch(/authoritative/i);
+    expect(tools.get_menu.description).toMatch(/never state a price/i);
+    expect(tools.filter_menu.description).toMatch(/backend/i);
+    expect(tools.check_availability.description).toMatch(/never guess/i);
   });
 
   it('rejects a model-supplied session ID on every tool', async () => {
     expectFailure(
-      await invoke(tools.getMenu, { sessionId: 'ses_1' }),
+      await invoke(tools.get_menu, { sessionId: 'ses_1' }),
       'VALIDATION_ERROR',
     );
     expectFailure(
-      await invoke(tools.getMenuItem, {
+      await invoke(tools.get_menu_item, {
         menuItemId: 'palak_paneer',
         sessionId: 'ses_1',
       }),
       'VALIDATION_ERROR',
     );
     expectFailure(
-      await invoke(tools.filterMenu, { sessionId: 'ses_1' }),
+      await invoke(tools.filter_menu, { sessionId: 'ses_1' }),
       'VALIDATION_ERROR',
     );
     expectFailure(
-      await invoke(tools.checkAvailability, {
+      await invoke(tools.check_availability, {
         menuItemId: 'palak_paneer',
         sessionId: 'ses_1',
       }),
@@ -150,18 +157,18 @@ describe('menu tool definitions', () => {
 
   it('rejects model-supplied price or availability overrides', async () => {
     expectFailure(
-      await invoke(tools.getMenuItem, {
+      await invoke(tools.get_menu_item, {
         menuItemId: 'palak_paneer',
         priceCents: 1,
       }),
       'VALIDATION_ERROR',
     );
     expectFailure(
-      await invoke(tools.filterMenu, { priceCents: 1 }),
+      await invoke(tools.filter_menu, { priceCents: 1 }),
       'VALIDATION_ERROR',
     );
     expectFailure(
-      await invoke(tools.checkAvailability, {
+      await invoke(tools.check_availability, {
         menuItemId: 'palak_paneer',
         available: true,
       }),
@@ -172,7 +179,7 @@ describe('menu tool definitions', () => {
 
 describe('get_menu', () => {
   it('returns every available item by default', async () => {
-    const data = expectSuccess<MenuListData>(await invoke(tools.getMenu, {}));
+    const data = expectSuccess<MenuListData>(await invoke(tools.get_menu, {}));
 
     expect(data.count).toBe(22);
     expect(data.items).toHaveLength(22);
@@ -183,7 +190,7 @@ describe('get_menu', () => {
   });
 
   it('returns authoritative prices and metadata for every item', async () => {
-    const data = expectSuccess<MenuListData>(await invoke(tools.getMenu, {}));
+    const data = expectSuccess<MenuListData>(await invoke(tools.get_menu, {}));
 
     for (const item of data.items) {
       expectAuthoritativeSummary(item);
@@ -192,7 +199,7 @@ describe('get_menu', () => {
 
   it('filters by category', async () => {
     const data = expectSuccess<MenuListData>(
-      await invoke(tools.getMenu, { category: 'desserts' }),
+      await invoke(tools.get_menu, { category: 'desserts' }),
     );
 
     expect(data.count).toBe(4);
@@ -207,7 +214,7 @@ describe('get_menu', () => {
 
   it('hides the out-of-stock item', async () => {
     const data = expectSuccess<MenuListData>(
-      await invoke(tools.getMenu, { category: 'mains' }),
+      await invoke(tools.get_menu, { category: 'mains' }),
     );
 
     expect(data.count).toBe(10);
@@ -218,7 +225,7 @@ describe('get_menu', () => {
 
   it('rejects an unknown category', async () => {
     const error = expectFailure(
-      await invoke(tools.getMenu, { category: 'pizza' }),
+      await invoke(tools.get_menu, { category: 'pizza' }),
       'VALIDATION_ERROR',
     );
 
@@ -227,20 +234,21 @@ describe('get_menu', () => {
 
   it('rejects unknown fields', async () => {
     expectFailure(
-      await invoke(tools.getMenu, { query: 'biryani' }),
+      await invoke(tools.get_menu, { query: 'biryani' }),
       'VALIDATION_ERROR',
     );
   });
 
-  it('accepts an omitted or null category', async () => {
-    expectSuccess<MenuListData>(await invoke(tools.getMenu, { category: null }));
+  it('accepts an omitted category and rejects null', async () => {
+    expectSuccess<MenuListData>(await invoke(tools.get_menu, {}));
+    expectFailure(await invoke(tools.get_menu, { category: null }), 'VALIDATION_ERROR');
   });
 });
 
 describe('get_menu_item', () => {
   it('returns full details for a known item', async () => {
     const data = expectSuccess<{ item: MenuItemDetail }>(
-      await invoke(tools.getMenuItem, { menuItemId: 'palak_paneer' }),
+      await invoke(tools.get_menu_item, { menuItemId: 'palak_paneer' }),
     );
 
     const item = authoritativeItem('palak_paneer');
@@ -258,7 +266,7 @@ describe('get_menu_item', () => {
 
   it('returns details for an unavailable item without pretending it is orderable', async () => {
     const data = expectSuccess<{ item: MenuItemDetail }>(
-      await invoke(tools.getMenuItem, { menuItemId: 'mutton_kacchi' }),
+      await invoke(tools.get_menu_item, { menuItemId: 'mutton_kacchi' }),
     );
 
     expect(data.item.available).toBe(false);
@@ -268,7 +276,7 @@ describe('get_menu_item', () => {
 
   it('returns MENU_ITEM_NOT_FOUND for an unknown slug', async () => {
     const error = expectFailure(
-      await invoke(tools.getMenuItem, { menuItemId: 'not_a_dish' }),
+      await invoke(tools.get_menu_item, { menuItemId: 'not_a_dish' }),
       'MENU_ITEM_NOT_FOUND',
     );
 
@@ -277,21 +285,21 @@ describe('get_menu_item', () => {
 
   it('rejects a malformed menu item ID before lookup', async () => {
     expectFailure(
-      await invoke(tools.getMenuItem, { menuItemId: 'Mutton Kacchi' }),
+      await invoke(tools.get_menu_item, { menuItemId: 'Mutton Kacchi' }),
       'VALIDATION_ERROR',
     );
   });
 
   it('rejects an empty menu item ID', async () => {
     expectFailure(
-      await invoke(tools.getMenuItem, { menuItemId: '   ' }),
+      await invoke(tools.get_menu_item, { menuItemId: '   ' }),
       'VALIDATION_ERROR',
     );
   });
 
   it('rejects unknown fields', async () => {
     expectFailure(
-      await invoke(tools.getMenuItem, {
+      await invoke(tools.get_menu_item, {
         menuItemId: 'palak_paneer',
         quantity: 2,
       }),
@@ -303,7 +311,7 @@ describe('get_menu_item', () => {
 describe('filter_menu', () => {
   it('returns all available items when no filters are supplied', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, {}),
+      await invoke(tools.filter_menu, {}),
     );
 
     expect(data.count).toBe(22);
@@ -318,7 +326,7 @@ describe('filter_menu', () => {
 
   it('applies an inclusive maximum budget', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, { maxPriceCents: 10000 }),
+      await invoke(tools.filter_menu, { maxPriceCents: 10000 }),
     );
 
     expect(data.count).toBe(5);
@@ -328,7 +336,7 @@ describe('filter_menu', () => {
 
   it('excludes items just above the budget', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, { maxPriceCents: 9999 }),
+      await invoke(tools.filter_menu, { maxPriceCents: 9999 }),
     );
 
     expect(data.items.map((item) => item.menuItemId)).not.toContain(
@@ -339,7 +347,7 @@ describe('filter_menu', () => {
 
   it('filters for spicy items only', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, { spicy: true }),
+      await invoke(tools.filter_menu, { spicy: true }),
     );
 
     expect(data.count).toBe(5);
@@ -354,7 +362,7 @@ describe('filter_menu', () => {
 
   it('filters for non-spicy items only', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, { spicy: false }),
+      await invoke(tools.filter_menu, { spicy: false }),
     );
 
     expect(data.count).toBe(17);
@@ -365,7 +373,7 @@ describe('filter_menu', () => {
 
   it('filters for vegetarian items only', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, { vegetarian: true }),
+      await invoke(tools.filter_menu, { vegetarian: true }),
     );
 
     expect(data.count).toBe(13);
@@ -376,7 +384,7 @@ describe('filter_menu', () => {
 
   it('filters for non-vegetarian items only', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, { vegetarian: false }),
+      await invoke(tools.filter_menu, { vegetarian: false }),
     );
 
     expect(data.count).toBe(9);
@@ -387,7 +395,7 @@ describe('filter_menu', () => {
 
   it('excludes items whose ingredients contain a term', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, { excludedIngredients: ['milk'] }),
+      await invoke(tools.filter_menu, { excludedIngredients: ['milk'] }),
     );
 
     expect(data.count).toBe(18);
@@ -401,7 +409,7 @@ describe('filter_menu', () => {
 
   it('matches excluded ingredients case-insensitively and as substrings', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, { excludedIngredients: ['  MILK  '] }),
+      await invoke(tools.filter_menu, { excludedIngredients: ['  MILK  '] }),
     );
 
     expect(data.count).toBe(18);
@@ -413,7 +421,7 @@ describe('filter_menu', () => {
 
   it('combines budget, vegetarian, and excluded-ingredient filters', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, {
+      await invoke(tools.filter_menu, {
         vegetarian: true,
         maxPriceCents: 20000,
         excludedIngredients: ['milk'],
@@ -432,7 +440,7 @@ describe('filter_menu', () => {
 
   it('returns an empty successful list when nothing matches', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, { vegetarian: true, spicy: true }),
+      await invoke(tools.filter_menu, { vegetarian: true, spicy: true }),
     );
 
     expect(data.count).toBe(0);
@@ -442,7 +450,7 @@ describe('filter_menu', () => {
 
   it('reports applied filters using parsed values', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, {
+      await invoke(tools.filter_menu, {
         maxPriceCents: 30000,
         spicy: false,
         vegetarian: true,
@@ -460,7 +468,7 @@ describe('filter_menu', () => {
 
   it('accepts a zero budget and returns an empty successful list', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, { maxPriceCents: 0 }),
+      await invoke(tools.filter_menu, { maxPriceCents: 0 }),
     );
 
     expect(data.count).toBe(0);
@@ -470,7 +478,7 @@ describe('filter_menu', () => {
 
   it('accepts the maximum supported budget', async () => {
     const data = expectSuccess<FilterMenuData>(
-      await invoke(tools.filterMenu, { maxPriceCents: 10_000_000 }),
+      await invoke(tools.filter_menu, { maxPriceCents: 10_000_000 }),
     );
 
     expect(data.count).toBe(22);
@@ -478,42 +486,42 @@ describe('filter_menu', () => {
 
   it('rejects a negative budget', async () => {
     expectFailure(
-      await invoke(tools.filterMenu, { maxPriceCents: -1 }),
+      await invoke(tools.filter_menu, { maxPriceCents: -1 }),
       'VALIDATION_ERROR',
     );
   });
 
   it('rejects a budget supplied as a string', async () => {
     expectFailure(
-      await invoke(tools.filterMenu, { maxPriceCents: '10000' }),
+      await invoke(tools.filter_menu, { maxPriceCents: '10000' }),
       'VALIDATION_ERROR',
     );
   });
 
   it('rejects a fractional budget', async () => {
     expectFailure(
-      await invoke(tools.filterMenu, { maxPriceCents: 100.5 }),
+      await invoke(tools.filter_menu, { maxPriceCents: 100.5 }),
       'VALIDATION_ERROR',
     );
   });
 
   it('rejects a budget above the supported bound', async () => {
     expectFailure(
-      await invoke(tools.filterMenu, { maxPriceCents: 10_000_001 }),
+      await invoke(tools.filter_menu, { maxPriceCents: 10_000_001 }),
       'VALIDATION_ERROR',
     );
   });
 
   it('rejects an empty excluded-ingredient list', async () => {
     expectFailure(
-      await invoke(tools.filterMenu, { excludedIngredients: [] }),
+      await invoke(tools.filter_menu, { excludedIngredients: [] }),
       'VALIDATION_ERROR',
     );
   });
 
   it('rejects an over-long excluded ingredient', async () => {
     expectFailure(
-      await invoke(tools.filterMenu, { excludedIngredients: ['x'.repeat(81)] }),
+      await invoke(tools.filter_menu, { excludedIngredients: ['x'.repeat(81)] }),
       'VALIDATION_ERROR',
     );
   });
@@ -525,14 +533,14 @@ describe('filter_menu', () => {
     );
 
     expectFailure(
-      await invoke(tools.filterMenu, { excludedIngredients }),
+      await invoke(tools.filter_menu, { excludedIngredients }),
       'VALIDATION_ERROR',
     );
   });
 
   it('rejects duplicate excluded ingredients after normalization', async () => {
     expectFailure(
-      await invoke(tools.filterMenu, {
+      await invoke(tools.filter_menu, {
         excludedIngredients: ['milk', ' MILK '],
       }),
       'VALIDATION_ERROR',
@@ -541,7 +549,7 @@ describe('filter_menu', () => {
 
   it('rejects unknown fields', async () => {
     expectFailure(
-      await invoke(tools.filterMenu, { category: 'mains' }),
+      await invoke(tools.filter_menu, { category: 'mains' }),
       'VALIDATION_ERROR',
     );
   });
@@ -550,7 +558,7 @@ describe('filter_menu', () => {
 describe('check_availability', () => {
   it('returns authoritative availability and price for an available item', async () => {
     const data = expectSuccess<AvailabilityData>(
-      await invoke(tools.checkAvailability, { menuItemId: 'chicken_biryani' }),
+      await invoke(tools.check_availability, { menuItemId: 'chicken_biryani' }),
     );
 
     const item = authoritativeItem('chicken_biryani');
@@ -565,7 +573,7 @@ describe('check_availability', () => {
 
   it('reports an out-of-stock item as a successful check', async () => {
     const data = expectSuccess<AvailabilityData>(
-      await invoke(tools.checkAvailability, { menuItemId: 'mutton_kacchi' }),
+      await invoke(tools.check_availability, { menuItemId: 'mutton_kacchi' }),
     );
 
     expect(data.available).toBe(false);
@@ -575,7 +583,7 @@ describe('check_availability', () => {
 
   it('returns MENU_ITEM_NOT_FOUND for an unknown slug', async () => {
     const error = expectFailure(
-      await invoke(tools.checkAvailability, { menuItemId: 'not_a_dish' }),
+      await invoke(tools.check_availability, { menuItemId: 'not_a_dish' }),
       'MENU_ITEM_NOT_FOUND',
     );
 
@@ -584,14 +592,14 @@ describe('check_availability', () => {
 
   it('rejects a malformed menu item ID', async () => {
     expectFailure(
-      await invoke(tools.checkAvailability, { menuItemId: 'Mutton Kacchi' }),
+      await invoke(tools.check_availability, { menuItemId: 'Mutton Kacchi' }),
       'VALIDATION_ERROR',
     );
   });
 
   it('rejects unknown fields', async () => {
     expectFailure(
-      await invoke(tools.checkAvailability, {
+      await invoke(tools.check_availability, {
         menuItemId: 'chicken_biryani',
         quantity: 1,
       }),
