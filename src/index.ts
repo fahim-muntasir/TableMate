@@ -6,6 +6,7 @@ import {
 } from './config/env.js';
 import { createLogger } from './logging/logger.js';
 import { createMenuService } from './services/menu.service.js';
+import { createConversationSessionStore } from './session/conversation-session-store.js';
 import { createMenuTools } from './agent/tools/index.js';
 import { createWaiterRunner } from './agent/runner.js';
 
@@ -44,11 +45,13 @@ function main(): number {
   });
 
   const menuService = createMenuService();
+  const sessionStore = createConversationSessionStore();
   const menuTools = createMenuTools({ menuService, logger });
   const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
   const waiter = createWaiterRunner({
     tools: menuTools,
     model: google(config.geminiModel),
+    sessionStore,
     logger,
   });
 

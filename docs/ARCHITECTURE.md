@@ -1,8 +1,8 @@
 # TableMate — System Architecture
 
-**Status:** Milestone 05 Gemini-backed menu agent implemented; cart/order and CLI
-remain design-only
-**Version:** 1.5
+**Status:** Milestone 06 conversation sessions and Milestone 05 Gemini-backed
+menu agent implemented; cart/order and CLI remain design-only
+**Version:** 1.6
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -17,9 +17,12 @@ frozen BDT mock menu). `src/services/menu.service.ts` implements deterministic
 menu reads and filtering. The read-only tool layer is implemented in
 `src/agent/tools/result.ts` (shared envelope and error mapping),
 `src/agent/tools/menu.tools.ts` (`get_menu`, `get_menu_item`, `filter_menu`,
-`check_availability`), and `src/agent/tools/index.ts` (exports). Money helpers,
-the remaining services, the agent runtime, the CLI, and the cart/order tools
-remain design-only and must not be implemented without approval.
+`check_availability`), and `src/agent/tools/index.ts` (exports). The Gemini
+agent runtime is implemented in `src/agent/waiter-agent.ts` and
+`src/agent/runner.ts`. `src/session/conversation-session-store.ts` manages
+in-memory, session-scoped `ModelMessage[]` history. Money helpers, cart/order
+services and tools, the interactive CLI, and business-state sessions remain
+design-only and must not be implemented without approval.
 
 ---
 
@@ -72,6 +75,7 @@ output is trusted for prices, inventory, totals, or authorization.
 flowchart LR
     Customer[Customer] -->|natural language| CLI[Terminal CLI]
     CLI -->|user turn| Runner[Agent Runner]
+    Runner <-->|session-scoped ModelMessage[]| ConversationStore[(In-Memory Conversation Session Store)]
     Runner -->|prompt + tools| SDK[Vercel AI SDK]
     SDK <-->|Gemini API| Model[Google Gemini]
     SDK -->|tool call| Tools[Typed Function Tools]
@@ -130,6 +134,7 @@ flowchart TB
 
     subgraph Core
         Domain[src/domain]
+        ConversationStore[src/session/conversation-session-store.ts]
         SessionStore[src/session/session-store.ts]
         SessionContext[src/session/session-context.ts]
         MenuData[src/data/menu.ts]
@@ -142,6 +147,7 @@ flowchart TB
     REPL --> Render
     REPL --> ApprovalUI
     AgentRunner --> AgentDef
+    AgentRunner --> ConversationStore
     AgentDef --> Instructions
     AgentDef --> ToolRegistry
     ToolRegistry --> ToolResult
@@ -184,7 +190,7 @@ flowchart TB
 
 | Module | Responsibility | Must not do |
 | --- | --- | --- |
-| `src/index.ts` | Load config, construct services, create the session, wire the agent and CLI, start the REPL | Contain business rules or prompt logic |
+| `src/index.ts` | Load config, construct services and the conversation store, wire the agent and CLI, start the REPL | Contain business rules or prompt logic |
 | `src/config/env.ts` | Load `.env`, validate variables with Zod, return typed config | Log secrets or read business state |
 | `src/domain/types.ts` | Zod schemas and inferred types for menu, preferences, cart, draft, order, and enums | Import SDK, CLI, or Node I/O |
 | `src/domain/money.ts` | Integer minor-unit arithmetic and BDT formatting | Use floating point for money |
@@ -197,11 +203,12 @@ flowchart TB
 | `src/services/order-draft.service.ts` | Snapshot the cart, validate availability, manage draft versions and staleness | Create orders |
 | `src/services/confirmation.service.ts` | Issue, validate, consume, and expire grants | Show UI or trust model arguments |
 | `src/services/order.service.ts` | Place an order atomically, enforce grants, idempotency, clear cart | Prompt the customer |
+| `src/session/conversation-session-store.ts` | Create, retrieve, update, and clear SDK message history per conversation | Depend on Gemini, terminal I/O, or business state |
 | `src/session/session-store.ts` | Map session IDs to business state; create/get sessions | Know about the SDK conversation |
 | `src/session/session-context.ts` | Define the app context passed to the agent run | Store secrets |
 | `src/agent/instructions.ts` | Build the system instruction text | Contain dynamic business facts |
 | `src/agent/waiter-agent.ts` | Construct the single `Agent` with tools and model config | Contain business rules |
-| `src/agent/runner.ts` | Run AI SDK turns, handle provider and approval results, enforce max steps and serial tool execution | Decide order validity |
+| `src/agent/runner.ts` | Run AI SDK turns with selected session history, handle provider results, enforce max steps and serial tool execution | Decide order validity or choose a session ID |
 | `src/agent/tools/*` | Validate tool input, call one service, map result to the envelope | Calculate totals or mutate state directly |
 | `src/cli/repl.ts` | Read input, handle `/help` and `/exit`, print agent output | Trust agent prose for prices |
 | `src/cli/render.ts` | Render authoritative cart, draft, and order panels from services | Ask the model for numbers |
@@ -215,6 +222,7 @@ cli -> agent -> services -> domain
 cli -> services
 services -> domain, data, session, zod (validation only)
 agent -> domain, services, session, ai, @ai-sdk/google, zod
+conversation-session-store -> ai (ModelMessage type and schema only)
 domain -> zod (validation only; no app layers)
 data -> domain
 config -> zod, dotenv
@@ -456,7 +464,8 @@ item objects by reference. `getMenuItem` and `getMenuItems` throw
 6. Create the tool registry bound to the services.
 7. Create the single `ToolLoopAgent` with instructions, tools, and configured
    Gemini model.
-8. Create the `WaiterRunner`, which owns process-local model-message history.
+8. Create the `ConversationSessionStore` and `WaiterRunner`, which use
+   session-scoped model-message history.
 9. Start the terminal REPL.
 
 ### 6.2 One user turn
@@ -517,8 +526,9 @@ grant remains an independent requirement for order placement.
 
 ### 6.5 Conversation memory
 
-`WaiterRunner` stores conversation messages in process memory. Business state is stored in
-`SessionStore`. They are intentionally separate:
+`ConversationSessionStore` stores each conversation's messages in process
+memory. Business state is stored separately in `SessionStore`. They are
+intentionally separate:
 
 - Conversation memory answers "what was said?"
 - Business state answers "what is in the cart, which draft is open, what was
@@ -620,7 +630,7 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 
 | State | Owner | Lifetime | Persistence |
 | --- | --- | --- | --- |
-| Conversation history | `WaiterRunner` model messages | Process | None |
+| Conversation history | `ConversationSessionStore` (`ModelMessage[]`) | Conversation session | In-memory only |
 | Business session | `SessionStore` | Process | None |
 | Cart | `SessionState.cart` | Session | None |
 | Drafts | `SessionState.drafts` | Session | None |
@@ -631,16 +641,48 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 
 ### 8.2 Session isolation
 
-- The composition root creates one session and passes its ID in the run context.
-  Session IDs use `sess_` + `crypto.randomUUID()`.
+- `ConversationSessionStore.createSession()` generates a `session_`-prefixed
+  `crypto.randomUUID()` for each customer conversation.
+- `WaiterRunner.runTurn(input, sessionId)` requires that ID. The runner retrieves
+  only that session's message history before calling the agent.
+- The model never chooses a session ID. It is an application argument and is
+  never included in a tool schema or prompt.
+- Malformed or missing IDs produce `INVALID_SESSION`; well-formed unknown or
+  cleared IDs produce `SESSION_NOT_FOUND` without calling Gemini.
+- `clearSession(sessionId)` removes the session and its history. Clearing an
+  unknown but valid ID returns `false`; malformed IDs are rejected.
+- Session records and message arrays are validated and copied at store
+  boundaries so callers cannot mutate stored history by retaining a reference.
 - Every service method takes a `sessionId` argument, supplied by the tool from
-  the run context.
-- The session store throws `SESSION_NOT_FOUND` for unknown IDs.
+  application-owned context.
 - Draft and order lookups are scoped to the session. A draft ID from another
   session must behave as `DRAFT_NOT_FOUND`, not leak its existence.
-- Tests must create at least two sessions and verify isolation.
+- Tests create multiple conversation sessions and verify prompt-history
+  isolation. Business-state session isolation remains covered by service tests
+  when those services are implemented.
 
-### 8.3 Cart state
+### 8.3 Conversation-history lifecycle
+
+The `ConversationSessionStore` is an in-memory repository independent of Gemini
+and terminal I/O. It stores the Vercel AI SDK's `ModelMessage[]` format and uses
+the installed SDK's `modelMessageSchema` to validate updates and return copied
+records. Its operations are `createSession`, `getSession`, `updateSession`, and
+`clearSession`.
+
+For each turn, the runner reads the requested session, passes its stored
+messages plus the new user message to `ToolLoopAgent.generate({ messages })`,
+then saves the user message and generated `responseMessages` after a successful
+completion. A failed or empty model response is not committed. Tool calls and
+their results are retained as part of the SDK response messages, so later turns
+can continue the conversation correctly. Histories from separate session IDs
+are never combined.
+
+The store interface is the persistence boundary for a future database or Redis
+adapter. The MVP does not persist sessions: clearing a session deletes it, and
+restarting the process loses every session and its history. Conversation history
+is separate from business state such as a cart or order.
+
+### 8.5 Cart state
 
 - The cart stores only `menuItemId` and `quantity`.
 - Prices are resolved from the menu service when building a `CartView`.
@@ -654,7 +696,7 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 - Any mutation marks the open draft stale.
 - A successful order clears the cart.
 
-### 8.4 Draft state
+### 8.6 Draft state
 
 - A draft is created from the current cart and is immutable.
 - It snapshots line names, unit prices, quantities, line totals, item count,
@@ -664,7 +706,7 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 - A cart mutation marks the open draft stale.
 - Only an `open` draft can be placed.
 
-### 8.5 Confirmation and order state
+### 8.7 Confirmation and order state
 
 - A grant is created only by the CLI approval handler after an accepted
   affirmative.
@@ -693,7 +735,7 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
   for an order that already exists returns that order without requiring a fresh
   grant. This is safe because the replay cannot create a second order.
 
-### 8.6 State transitions
+### 8.8 State transitions
 
 ```mermaid
 stateDiagram-v2
@@ -1011,7 +1053,7 @@ TableMate-agent/
     domain/{types,money,errors}.ts
     data/menu.ts
     services/*.service.ts
-    session/{session-store,session-context}.ts
+    session/{session-store,session-context,conversation-session-store}.ts
     agent/{waiter-agent,instructions,runner}.ts
     agent/tools/*.ts
     cli/{repl,render,approval}.ts
@@ -1027,11 +1069,15 @@ TableMate-agent/
 The following files exist today: `src/index.ts`, `src/config/log-level.ts`,
 `src/config/env.ts`, `src/logging/logger.ts`, `src/domain/types.ts`,
 `src/domain/errors.ts`, `src/data/menu.ts`, `src/services/menu.service.ts`,
+`src/session/conversation-session-store.ts`, `src/agent/instructions.ts`,
+`src/agent/waiter-agent.ts`, `src/agent/runner.ts`,
 `tests/setup.ts`, `tests/unit/config/env.test.ts`,
 `tests/unit/logging/logger.test.ts`, `tests/unit/domain/types.test.ts`,
-`tests/unit/domain/errors.test.ts`, `tests/unit/data/menu.test.ts`, and
-`tests/unit/services/menu.service.test.ts`. The rest of the tree is the approved
-target layout for later phases, not a claim about the current repository.
+`tests/unit/domain/errors.test.ts`, `tests/unit/data/menu.test.ts`,
+`tests/unit/services/menu.service.test.ts`,
+`tests/unit/session/conversation-session-store.test.ts`, and
+`tests/unit/agent/runner.test.ts`. Other modules in the tree remain planned,
+not a claim about the current repository.
 
 ---
 

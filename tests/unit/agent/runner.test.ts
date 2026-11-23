@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createWaiterRunner, MAX_INPUT_LENGTH, mapRunnerError } from '../../../src/agent/runner.js';
 import { createMenuTools } from '../../../src/agent/tools/index.js';
 import { createMenuService } from '../../../src/services/menu.service.js';
+import { createConversationSessionStore } from '../../../src/session/conversation-session-store.js';
 import type { Logger } from '../../../src/logging/logger.js';
 
 const tools = createMenuTools({ menuService: createMenuService() });
@@ -32,6 +33,17 @@ function createTestLogger(): Logger {
   return logger;
 }
 
+let nextSessionNumber = 1;
+
+function createTestSessions() {
+  const sessionStore = createConversationSessionStore({
+    createId: () =>
+      `00000000-0000-4000-8000-${String(nextSessionNumber++).padStart(12, '0')}`,
+  });
+  const sessionId = sessionStore.createSession().sessionId;
+  return { sessionStore, sessionId };
+}
+
 describe('mapRunnerError', () => {
   it('maps model errors to a safe customer message', () => {
     const error = new Error('provider failed with a secret at C:\\private\\provider.js');
@@ -48,9 +60,10 @@ describe('WaiterRunner', () => {
   it('runs a mocked Gemini model turn and returns its final text', async () => {
     const logger = createTestLogger();
     const model = textModel('Hello there.');
-    const runner = createWaiterRunner({ tools, model, logger, createTurnId: () => 'turn_test_1' });
+    const { sessionStore, sessionId } = createTestSessions();
+    const runner = createWaiterRunner({ tools, model, sessionStore, logger, createTurnId: () => 'turn_test_1' });
 
-    await expect(runner.runTurn('Hi')).resolves.toEqual({
+    await expect(runner.runTurn('Hi', sessionId)).resolves.toEqual({
       ok: true,
       text: 'Hello there.',
       turnId: 'turn_test_1',
@@ -63,10 +76,11 @@ describe('WaiterRunner', () => {
 
   it('rejects empty and oversized requests without contacting the model', async () => {
     const model = textModel('unused');
-    const runner = createWaiterRunner({ tools, model });
+    const { sessionStore, sessionId } = createTestSessions();
+    const runner = createWaiterRunner({ tools, model, sessionStore });
 
-    const empty = await runner.runTurn('  ');
-    const long = await runner.runTurn('x'.repeat(MAX_INPUT_LENGTH + 1));
+    const empty = await runner.runTurn('  ', sessionId);
+    const long = await runner.runTurn('x'.repeat(MAX_INPUT_LENGTH + 1), sessionId);
 
     expect(empty).toMatchObject({ ok: false, code: 'INVALID_INPUT' });
     expect(long).toMatchObject({ ok: false, code: 'INVALID_INPUT' });
@@ -77,12 +91,64 @@ describe('WaiterRunner', () => {
     const model = new MockLanguageModelV4({
       doGenerate: [textResponse('First response.'), textResponse('Follow up response.')],
     });
-    const runner = createWaiterRunner({ tools, model });
+    const { sessionStore, sessionId } = createTestSessions();
+    const runner = createWaiterRunner({ tools, model, sessionStore });
 
-    await runner.runTurn('First question');
-    await runner.runTurn('Follow up');
+    await runner.runTurn('First question', sessionId);
+    await runner.runTurn('Follow up', sessionId);
 
     expect(model.doGenerateCalls).toHaveLength(2);
     expect(model.doGenerateCalls[1]?.prompt).toHaveLength(4);
+    expect(sessionStore.getSession(sessionId).messages).toHaveLength(4);
+  });
+
+  it('keeps separate histories for independent sessions', async () => {
+    const model = new MockLanguageModelV4({
+      doGenerate: [
+        textResponse('Session A response.'),
+        textResponse('Session B response.'),
+        textResponse('Session A follow-up response.'),
+      ],
+    });
+    const sessionStore = createConversationSessionStore({
+      createId: (() => {
+        let id = 10;
+        return () =>
+          `00000000-0000-4000-8000-${String(id++).padStart(12, '0')}`;
+      })(),
+    });
+    const sessionA = sessionStore.createSession().sessionId;
+    const sessionB = sessionStore.createSession().sessionId;
+    const runner = createWaiterRunner({ tools, model, sessionStore });
+
+    await runner.runTurn('A private question', sessionA);
+    await runner.runTurn('B separate question', sessionB);
+    await runner.runTurn('A follow-up', sessionA);
+
+    const promptForB = JSON.stringify(model.doGenerateCalls[1]?.prompt);
+    const promptForAFollowUp = JSON.stringify(model.doGenerateCalls[2]?.prompt);
+    expect(promptForB).toContain('B separate question');
+    expect(promptForB).not.toContain('A private question');
+    expect(promptForAFollowUp).toContain('A private question');
+    expect(promptForAFollowUp).toContain('A follow-up');
+    expect(promptForAFollowUp).not.toContain('B separate question');
+  });
+
+  it('handles missing, malformed, and unknown session IDs without calling the model', async () => {
+    const model = textModel('unused');
+    const { sessionStore } = createTestSessions();
+    const runner = createWaiterRunner({ tools, model, sessionStore });
+
+    const missing = await runner.runTurn('Hello');
+    const malformed = await runner.runTurn('Hello', 'bad-id');
+    const unknown = await runner.runTurn(
+      'Hello',
+      'session_ffffffff-ffff-4fff-8fff-ffffffffffff',
+    );
+
+    expect(missing).toMatchObject({ ok: false, code: 'INVALID_SESSION' });
+    expect(malformed).toMatchObject({ ok: false, code: 'INVALID_SESSION' });
+    expect(unknown).toMatchObject({ ok: false, code: 'SESSION_NOT_FOUND' });
+    expect(model.doGenerateCalls).toHaveLength(0);
   });
 });

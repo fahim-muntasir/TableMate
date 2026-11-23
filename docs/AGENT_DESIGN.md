@@ -1,9 +1,9 @@
 # TableMate — Agent Design
 
-**Status:** Milestone 05 implemented: menu-only waiter agent, runner, and
-read-only menu and availability tools. Cart, order, approval, and CLI flows are
-future work.
-**Version:** 1.2
+**Status:** Milestones 05 and 06 implemented: menu-only waiter agent,
+session-scoped conversation history, and read-only menu and availability tools.
+Cart, order, approval, and CLI flows are future work.
+**Version:** 1.3
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/IMPLEMENTATION_PLAN.md`, `docs/TECHNICAL_DECISIONS.md`,
@@ -732,28 +732,38 @@ makes the atomicity argument in `docs/ARCHITECTURE.md` easy to hold.
 
 ---
 
-## 7. Session and run context
+## 7. Customer conversation sessions
 
-```ts
-interface TableMateContext {
-  sessionId: string;
-  turnId: string;
-}
-```
+`ConversationSessionStore` manages conversation history independently of
+Gemini and terminal input/output. Each new conversation gets a unique ID in the
+form `session_<UUID>`. The store is process-local and exposes these operations:
 
-- The composition root creates the session and passes application context to
-  the agent runtime.
-- The agent never sees `sessionId` in its instructions or tool schemas.
-- Future session-aware tools read the application-owned context and pass the
-  resolved session ID to their services.
-- If the context is missing or malformed, the tool returns `SESSION_NOT_FOUND`
-  rather than guessing.
-- A new `turnId` is generated per user input and used for log correlation.
+| Operation | Behavior |
+| --- | --- |
+| `createSession()` | Generate and return a new session with empty message history |
+| `getSession(sessionId)` | Return a validated copy; reject malformed or unknown IDs |
+| `updateSession(sessionId, messages)` | Replace history after validating it with the installed AI SDK `modelMessageSchema` |
+| `clearSession(sessionId)` | Delete the session and its history; return `false` if the valid ID is unknown |
 
-Conversation memory is an in-process `ModelMessage[]` owned by `WaiterRunner` and
-sent to the Vercel AI SDK `ToolLoopAgent` on each turn. Business state uses
-`SessionStore`. They are never merged, and conversation history is never used
-as the source of menu facts.
+The stored history uses the Vercel AI SDK `ModelMessage[]` contract. For each
+turn, the application passes the selected session ID to
+`WaiterRunner.runTurn(input, sessionId)`. The runner loads only that session's
+history and supplies it with the new user message to
+`ToolLoopAgent.generate({ messages })`. On successful completion it stores the
+new user message together with the agent's `responseMessages`, including tool
+calls and results. A failed or empty response is not added to history.
+
+Missing or malformed IDs return `INVALID_SESSION`; a well-formed unknown or
+cleared ID returns `SESSION_NOT_FOUND`. Neither case calls Gemini. Session IDs
+are application-controlled and never appear in instructions or tool schemas.
+The store validates and copies messages at its boundary, preventing one
+session's array or message objects from being shared with another session.
+
+Conversation history is separate from business state. The session store is an
+in-memory implementation with an API that can be backed by another repository
+later. No session survives process restart, and the MVP adds no long-term
+customer memory or database persistence. A new `turnId` is still generated per
+user input for log correlation.
 
 ---
 
@@ -762,13 +772,16 @@ as the source of menu facts.
 1. The CLI reads one line of input.
 2. It rejects empty input and input over 2,000 characters.
 3. It creates a `turnId` and logs `turn.start`.
-4. It calls `runner.runTurn(input)`.
-5. `ToolLoopAgent.generate()` runs Gemini with the registered tools and
-   in-process conversation history, bounded by 12 model steps.
+4. It calls `runner.runTurn(input, sessionId)` for the active conversation.
+5. The runner retrieves that session's history and calls
+   `ToolLoopAgent.generate({ messages })` with the stored messages and new user
+   message, bounded by 12 model steps.
 6. Tool calls execute sequentially (`toolCallConcurrency: 1`).
 7. If the model requests `place_order`, the runner handles the interruption
    described in section 9.
-8. The runner returns final text, or a safe error message.
+8. After successful generation, the runner stores the user message and SDK
+   `responseMessages` in that session, then returns final text. Otherwise it
+   returns a safe error message without changing history.
 9. The CLI prints the text, then renders authoritative panels if the turn
    changed cart, draft, or order state.
 10. The runner logs `turn.end` with duration and outcome.
