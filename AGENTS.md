@@ -1,11 +1,12 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 05–10 complete through deterministic order approval; CLI and payments remain unimplemented.**
+> **Status: Milestones 05–11 complete through the interactive CLI and deterministic order approval; payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
-> approval state machine, and their tests are implemented. Payment and interactive
-> CLI are not implemented. Do not start later tasks without explicit approval.
+> approval state machine, interactive terminal UI, and their tests are implemented.
+> Payment processing remains unimplemented. Do not start later tasks without
+> explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -63,13 +64,13 @@ Verified after the Gemini provider migration (2026-11-23):
   `agent/tools/index.ts`), session-scoped conversation history
   (`session/conversation-session-store.ts`), deterministic cart and order
   services, an order approval service/workflow, and registered menu, cart, and
-  order preparation tools. The interactive CLI and payment flow are not
-  implemented.
+  order preparation tools, and the interactive REPL and cart renderer. Payment
+  processing is not implemented.
 - `tests/` contains foundation unit tests for configuration and logging, plus
   domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
-  conversation-session, and cart-service tests. AI SDK mock-model integration
-  tests exercise the registered tools and session-aware runner without a live
-  provider.
+  conversation-session, cart, order, and approval tests. CLI tests inject
+  streams; AI SDK mock-model integration tests exercise tools and complete
+  runner/CLI workflows without a live provider.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`.
   `tsconfig.build.json` emits `dist/` from `src/`.
 - `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`, and

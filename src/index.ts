@@ -13,6 +13,7 @@ import { createOrderService } from './services/order.service.js';
 import { createConversationSessionStore } from './session/conversation-session-store.js';
 import { createCartTools, createMenuTools, createOrderTools } from './agent/tools/index.js';
 import { createWaiterRunner } from './agent/runner.js';
+import { runRepl } from './cli/repl.js';
 
 const APP_NAME = 'tablemate';
 
@@ -35,7 +36,7 @@ function resolveConfig(): AppConfig | undefined {
   }
 }
 
-function main(): number {
+async function main(): Promise<number> {
   const config = resolveConfig();
   if (config === undefined) {
     return 1;
@@ -73,10 +74,35 @@ function main(): number {
     toolCount: Object.keys(waiter.agent.tools).length,
   });
 
-  process.stdout.write(
-    'TableMate Restaurant Waiter is ready. The interactive terminal UI is not implemented yet.\n',
-  );
+  const sessionId = sessionStore.createSession().sessionId;
+  const abortController = new AbortController();
+  const handleInterrupt = (): void => abortController.abort();
+  process.once('SIGINT', handleInterrupt);
+  try {
+    await runRepl({
+      runner: waiter,
+      cartService,
+      sessionId,
+      input: process.stdin,
+      output: process.stdout,
+      signal: abortController.signal,
+      logger,
+    });
+  } catch (error) {
+    logger.error('app.cli_error', {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+    process.stderr.write('TableMate could not continue. Please restart the application.\n');
+    return 1;
+  } finally {
+    process.off('SIGINT', handleInterrupt);
+  }
   return 0;
 }
 
-process.exitCode = main();
+void main().then((exitCode) => {
+  process.exitCode = exitCode;
+}).catch(() => {
+  process.stderr.write('TableMate could not start because of an unexpected application error.\n');
+  process.exitCode = 1;
+});

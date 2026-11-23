@@ -1,11 +1,11 @@
 # TableMate — Implementation Plan
 
-**Status:** Approved. Phase 0, Phase 1 menu work, read-only menu tools, and the
-Milestone 05 Gemini-backed waiter agent are implemented. The owner-approved
-provider migration amendment supersedes the original OpenAI stack references
-below. The broader order approval flow and terminal remain future work.
-**Version:** 1.3
-**Date:** 2026-11-23
+**Status:** Approved. Milestones 05–11 are implemented, including the Gemini
+provider, order approval workflow, and interactive terminal. Historical tasks
+below describe the original plan and may be superseded by approved milestone
+decisions.
+**Version:** 1.4
+**Date:** 2026-11-24
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -766,52 +766,48 @@ implemented. Recommendation, cart, order, and registry tasks remain.
 ## 10. Phase 7 — CLI and composition root
 
 **Goal:** A usable terminal application.
+**Status:** Implemented as Milestone 11; direct order approval remains in the
+application workflow from Milestone 10.
 
 ### T7.1 — Renderer
 
 - **Size:** M
 - **Files:** `src/cli/render.ts`
 - **Depends on:** T3.2, T4.1, T4.3
-- **Changes:** `renderCart`, `renderDraft`, `renderOrder` produce plain-text
-  panels from service data. Include line quantities, unit prices, line totals,
-  item count, and total.
+- **Changes:** `renderCart` produces a plain-text panel from the authoritative
+  cart service view. The runner renders pending order summaries from validated
+  order snapshots.
 - **Acceptance:**
   - Numbers come from the backend, never from arguments supplied by the agent.
   - Output is plain ASCII, no ANSI-dependent meaning.
   - Empty cart renders a short message.
-- **Tests:** `tests/cli/render.test.ts`
-  - cart panel,
-  - draft panel,
-  - order panel,
-  - formatting and alignment.
+- **Tests:** `tests/cli/render.test.ts` covers cart details, totals, and the
+  empty-cart state.
 
-### T7.2 — Approval prompt
+### T7.2 — Application-owned approval
 
-- **Size:** M
-- **Files:** `src/cli/approval.ts`
-- **Depends on:** T7.1, T4.2
-- **Changes:** Show the draft, ask for `yes`/`y`, accept case-insensitively,
-  treat everything else as decline, and create the grant only on acceptance.
+- **Status:** Implemented in Milestone 10.
+- **Files:** `src/services/order-approval.service.ts`,
+  `src/services/order-approval-workflow.ts`, `src/agent/runner.ts`
+- **Changes:** The runner displays a backend order summary and routes the next
+  direct customer response through the application state machine. Exact `yes`/
+  `y` confirms, exact `no`/`n` cancels, and other input leaves confirmation
+  pending. The terminal loop does not decide authorization.
 - **Acceptance:**
   - Only `yes` and `y` create a grant.
-  - `no`, empty input, EOF, and anything else decline.
+  - Only `no` and `n` cancel; other input cannot authorize or cancel.
   - The prompt shows the authoritative total.
-  - The prompt is injectable for tests (no real stdin required).
-- **Tests:** `tests/cli/approval.test.ts`
-  - accepted answers,
-  - declined answers,
-  - case and whitespace handling,
-  - EOF,
-  - no grant on decline.
+- **Tests:** `tests/unit/services/order-approval.service.test.ts` and
+  `tests/integration/agent/waiter-agent.integration.test.ts`.
 
 ### T7.3 — REPL
 
 - **Size:** M
 - **Files:** `src/cli/repl.ts`
 - **Depends on:** T7.2, T6.4
-- **Changes:** `readline/promises` loop, `/help`, `/exit`, empty-input skip,
+- **Changes:** Node readline loop, `/help`, `/exit`, empty-input skip,
   2,000-character limit, Ctrl+C and EOF handling, and post-turn rendering of
-  authoritative panels.
+  authoritative cart panels when backend cart state changes.
 - **Acceptance:**
   - Empty input does not call the model.
   - `/help` prints commands without a model call.
@@ -830,9 +826,9 @@ implemented. Recommendation, cart, order, and registry tasks remain.
 - **Size:** M
 - **Files:** `src/index.ts`
 - **Depends on:** T7.3, T0.4, T0.5
-- **Changes:** Load config, create logger, menu source, session store, services
-  with an injectable clock, tool registry, agent, runner, and REPL. Start the
-  app. Handle startup failures safely.
+- **Changes:** Load config, create logger, menu source, session store, services,
+  tool registry, agent, runner, and REPL. Create one customer session at startup.
+  Handle startup failures safely.
 - **Acceptance:**
   - Only this file constructs concrete dependencies.
   - Missing config fails fast with a safe message.
@@ -846,7 +842,7 @@ implemented. Recommendation, cart, order, and registry tasks remain.
 ### T7.5 — README and final verification
 
 - **Size:** S
-- **Files:** `README.md`, `.env.example`
+- **Files:** `README.md`
 - **Depends on:** T7.4
 - **Changes:** Document setup, commands, environment variables, architecture
   links, and the confirmation flow. Remove the "pre-development" status once the

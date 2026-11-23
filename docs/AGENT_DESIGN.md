@@ -1,10 +1,10 @@
 # TableMate — Agent Design
 
-**Status:** Milestones 05–10 implemented: menu/cart tools, order preparation,
-session-scoped history, and application-owned confirmation. Payment and CLI
-flows remain future work.
-**Version:** 1.5
-**Date:** 2026-11-23
+**Status:** Milestones 05–11 implemented: menu/cart tools, order preparation,
+session-scoped history, application-owned confirmation, and an interactive CLI.
+Payment remains future work.
+**Version:** 1.6
+**Date:** 2026-11-24
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/IMPLEMENTATION_PLAN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -261,8 +261,8 @@ payload, and errors. Schemas are shown as Zod shapes for precision; the
 implementation may factor shared pieces (for example a `menuItemId` schema) into
 a small module.
 
-Sections 5.1–5.4 are implemented in `src/agent/tools/menu.tools.ts`. Sections
-5.5–5.10 are approved design for later milestones and are not implemented yet.
+Sections 5.1–5.11 are implemented across `src/agent/tools/menu.tools.ts`,
+`src/agent/tools/cart.tools.ts`, and `src/agent/tools/order.tools.ts`.
 
 ### 5.1 `get_menu`
 
@@ -726,8 +726,9 @@ user input for log correlation.
 8. After successful generation, the runner stores the user message and SDK
    `responseMessages` in that session, then returns final text. Otherwise it
    returns a safe error message without changing history.
-9. The CLI prints the text, then renders authoritative panels if the turn
-   changed cart, draft, or order state.
+9. The CLI prints the text, then renders the authoritative cart if the turn
+   changed cart state. The runner presents the backend order summary when an
+   order enters pending confirmation.
 10. The runner logs `turn.end` with duration and outcome.
 
 The runner never streams in the MVP. It returns a complete string.
@@ -886,7 +887,12 @@ Milestone 08 cart scenarios covered:
 4. Strict schemas reject model-supplied session IDs and prices.
 5. Two sessions remain isolated, including through the agent runner.
 6. A contextual follow-up uses conversation history to identify the prior item.
-7. Order tools remain unregistered and order placement is not claimed.
+7. Order preparation tools are registered; no confirmation tool is available to
+   the model.
+
+Milestone 11 CLI scenarios use injected streams and a mock runner, plus a
+mock-model integration workflow that covers cart updates, order summaries,
+confirmation, and cancellation through the REPL.
 
 Order scenarios covered:
 

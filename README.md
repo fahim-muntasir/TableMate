@@ -6,19 +6,20 @@ recommendations, manage a cart, and place an order after explicit confirmation.
 
 ## Development status
 
-**Milestones 05–10 are implemented:** the Gemini-backed TableMate waiter has
+**Milestones 01–11 are implemented:** the Gemini-backed TableMate waiter has
 session-scoped conversation history, deterministic cart and order services,
-session-bound tools, and an application-owned explicit order approval flow. The
-interactive terminal UI and payment processing are not implemented.
+session-bound tools, an application-owned order approval flow, and an interactive
+terminal experience. Payment processing is not implemented.
 
-Implemented and verified:
+Implemented; automated test coverage is in place:
 
 - strict TypeScript with ESM and separate typecheck/build configurations,
 - npm scripts for development, build, start, typecheck, and tests,
 - Vitest with a Node environment and deterministic AI SDK mock models,
 - environment loading and validation with Zod,
 - a structured JSON-lines logger with redaction,
-- a minimal entry point that validates configuration and reports readiness,
+- a terminal REPL with a generated customer session, `/help` and `/exit`,
+  Ctrl+C/EOF handling, and safe model-error messages,
 - domain types and Zod validation schemas for menu items, dietary and customer
   preferences, cart views, order drafts, and orders,
 - a domain error taxonomy with customer-safe messages,
@@ -35,17 +36,19 @@ Implemented and verified:
   validating input with Zod and returning the shared `{ ok, data }` or
   `{ ok, error }` envelope. Cart ownership comes from trusted application
   context; model arguments cannot contain session IDs or prices.
-- a single `TableMate Restaurant Waiter` agent with separate menu and cart
+- a single `TableMate Restaurant Waiter` agent with menu, cart, and order
   instructions, a safe tool-loop runner configured through `GEMINI_MODEL`, and mocked
   tests for menu retrieval, recommendations, availability, allergen filtering,
   clarification, tool errors, and unregistered tools.
 - immutable order snapshots with session-bound draft, validation, confirmation,
   cancellation, and cart-clear behavior; no model-callable confirmation tool.
+- plain-text cart panels formatted from backend prices and totals, plus an
+  application-rendered order summary with an exact confirmation prompt.
 
 The application maintains order and approval state in process memory; process
-restart discards it. The entry point
-constructs the agent and reports readiness; interactive turns are not available
-until the terminal UI milestone.
+restart discards it. Each process starts one new conversation session. Confirm
+orders with `yes` or `y`; cancel with `no` or `n`. Other input leaves a pending
+confirmation open.
 
 ## Requirements
 
@@ -110,13 +113,22 @@ npm run build
 npm start
 ```
 
-With valid configuration, the app writes a structured `app.start` record to
-stderr and a readiness line to stdout, then exits with code `0`:
+With valid configuration, the app writes structured startup logs to stderr and
+opens an interactive conversation on stdout:
 
 ```text
 {"timestamp":"...","level":"info","event":"app.start","fields":{...}}
-TableMate Restaurant Waiter is ready. The interactive terminal UI is not implemented yet.
+Welcome to TableMate Bistro.
+You are chatting with the TableMate Restaurant Waiter.
+Ask about the menu, recommendations, or your cart. Type /help for commands.
+You>
 ```
+
+Type natural-language requests to explore the menu and manage the cart. The CLI
+shows authoritative cart totals after a cart change and presents the backend
+order summary before asking for confirmation. Type `/help` to see commands,
+`/exit` to end the conversation, or press Ctrl+C to leave. A model or tool error
+is shown safely and does not end the conversation.
 
 With missing configuration it exits with code `1` and prints a safe message:
 
@@ -141,9 +153,11 @@ src/
   agent/tools/result.ts    Tool result envelope and error mapping
   agent/tools/menu.tools.ts Menu and availability tools
   agent/tools/index.ts     Tool-layer exports
-  agent/instructions.ts    Menu-only waiter instructions
+  agent/instructions.ts    Waiter, cart, and order instructions
   agent/waiter-agent.ts    Single agent definition
   agent/runner.ts          Vercel AI SDK tool-loop runner and safe error mapping
+  cli/repl.ts              Interactive terminal conversation loop
+  cli/render.ts            Backend cart panel formatting
   logging/logger.ts   JSON-lines logger with levels, context, and redaction
   index.ts            Composition root and startup entry point
 tests/
@@ -155,7 +169,9 @@ tests/
   unit/services/      Service tests
   unit/session/       Conversation-session isolation tests
   unit/agent/tools/   Tool contract and envelope tests
+  cli/                CLI rendering and REPL tests
   integration/agent/  Mock-model tool execution tests
+  integration/cli/    Mock-model customer workflows through the REPL
 ```
 
 ## Documentation

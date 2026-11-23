@@ -1,9 +1,9 @@
 # TableMate — Testing Strategy
 
-**Status:** Approved; Milestones 05–07 agent, conversation-session, and cart
-service tests are implemented.
-**Version:** 1.5
-**Date:** 2026-11-23
+**Status:** Approved; Milestones 05–11 agent, session, cart, order approval,
+and interactive CLI tests are implemented.
+**Version:** 1.6
+**Date:** 2026-11-24
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TECHNICAL_DECISIONS.md`
@@ -36,7 +36,8 @@ Tests assert state transitions, exact error codes, and tool call sequences.
 | Tool contract | `tests/unit/agent/tools/` | Schemas, envelopes, session source | No |
 | Agent behavior | `tests/integration/agent/` | Menu-agent tool selection and response behavior | Scripted |
 | Security | `tests/security/` | Injection, isolation, bypass, leakage | Scripted |
-| CLI | `tests/cli/` | Input handling, prompts, rendering | Fake runner |
+| CLI | `tests/cli/` | Input handling, safe errors, cart rendering | Fake runner |
+| CLI integration | `tests/integration/cli/` | Full customer conversation, cart mutation, and order confirmation/cancellation | Scripted model |
 
 The layers are deliberately overlapping at the boundaries. For example, the
 order workflow is tested directly in integration tests and again through the
@@ -95,7 +96,7 @@ npm run typecheck              # types only
 Coverage commands are intentionally omitted until `@vitest/coverage-v8` is
 approved and installed.
 
-### 3.4 Implemented test scope (Phases 0-1, Milestones 05-07)
+### 3.4 Implemented test scope overview
 
 | File | Coverage |
 | --- | --- |
@@ -111,6 +112,11 @@ approved and installed.
 | `tests/unit/agent/tools/menu.tools.test.ts` | tool names and strict schemas, authoritative-fact descriptions, unknown fields/session IDs/price overrides rejected by schemas, budget bounds |
 | `tests/integration/agent/waiter-agent.integration.test.ts` | Gemini agent with mock model, actual menu retrieval through registered tools, budget filter arguments, availability error propagation, no unregistered tools; no live model or API key |
 | `tests/unit/agent/runner.test.ts` | mocked generation, message history, input bounds, safe provider errors |
+| `tests/unit/services/order.service.test.ts` | order snapshots, lifecycle, stock and stale-cart checks, session ownership, grant enforcement, expiry, duplicate confirmation |
+| `tests/unit/services/order-approval.service.test.ts` | pending state, direct yes/no parsing, session/order binding, single-use grants, expiry, invalid input |
+| `tests/cli/render.test.ts` | backend cart lines, BDT formatting, item count, totals, empty state |
+| `tests/cli/repl.test.ts` | help/exit, empty and long inputs, recoverable errors, cart rendering, injected interrupt |
+| `tests/integration/cli/repl.integration.test.ts` | scripted model through cart addition, order summary, direct confirmation/cancellation, and session history |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -458,23 +464,25 @@ the model fully cooperates.
 
 ## 11. CLI tests
 
-Directory: `tests/cli/`.
-
-Inject input and output so tests never touch a real terminal.
+Unit tests live in `tests/cli/`; end-to-end REPL workflows live in
+`tests/integration/cli/`. Inject readable and writable streams so tests never
+touch a real terminal, and use the Vercel AI SDK mock model for agent turns.
 
 | Area | Cases |
 | --- | --- |
-| REPL | empty input ignored, `/help`, `/exit`, EOF, Ctrl+C, long input rejected, failed turn survives |
-| Approval | `yes`, `Y`, ` y `, `no`, empty, EOF, arbitrary text |
-| Render | cart panel, draft panel, order panel, empty cart, alignment, totals |
-| Runner integration | agent text followed by authoritative panel |
+| REPL | empty input, `/help`, `/exit`, EOF, injected Ctrl+C signal, long input, recoverable runner failure |
+| Confirmation | `yes`/`y` confirms; `no`/`n` cancels; other text leaves the prompt pending; no model call for the decision |
+| Render | backend cart lines, prices, item count, subtotal, total, empty cart |
+| Integration | cart addition, conversation continuity, order summary, direct confirmation and cancellation |
 
 Assertions:
 
-- Approval creates a grant only for `yes`/`y`.
-- Decline creates no grant and no order.
-- The prompt shows the backend total.
-- The renderer never reads numbers from agent arguments.
+- Approval creates a grant only for exact trimmed `yes` or `y` while the
+  session has a pending order.
+- Exact `no`/`n` cancels without clearing the cart; other responses do not
+  authorize or cancel.
+- The runner's order prompt and CLI cart panel show backend totals.
+- A failed model turn does not terminate the REPL.
 - Output is plain text; meaning does not depend on ANSI codes.
 
 ---

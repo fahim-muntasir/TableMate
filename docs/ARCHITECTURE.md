@@ -1,17 +1,18 @@
 # TableMate — System Architecture
 
-**Status:** Milestones 05–10 implemented: Gemini-backed waiter agent, menu/cart
-tools, session history, order management, and application-owned approval. The
-interactive CLI and payments remain future work.
-**Version:** 1.9
-**Date:** 2026-11-23
+**Status:** Milestones 05–11 implemented: Gemini-backed waiter agent, menu/cart
+tools, session history, order management, application-owned approval, and
+interactive terminal REPL. Payment processing remains future work.
+**Version:** 2.0
+**Date:** 2026-11-24
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
 
-**Implementation status (2026-11-23):** Phase 0 is implemented and verified:
+**Implementation status (2026-11-24):** Phase 0 is implemented and verified:
 strict TypeScript/ESM configuration, npm scripts, Vitest, `src/config/env.ts`,
-`src/logging/logger.ts`, and a one-shot `src/index.ts`. The Phase 1 domain model
+`src/logging/logger.ts`, and the interactive composition root in `src/index.ts`.
+The Phase 1 domain model
 is implemented in `src/domain/types.ts` (Zod schemas with inferred types),
 `src/domain/errors.ts` (error taxonomy), and `src/data/menu.ts` (a validated,
 frozen BDT mock menu). `src/services/menu.service.ts` implements deterministic
@@ -29,7 +30,8 @@ bound by the application runner. `OrderService` owns immutable order snapshots
 and lifecycle transitions. `OrderApprovalService` stores one-use approvals and
 `WaiterRunner` routes direct customer responses to it without a model call.
 Order preparation tools are registered; confirmation remains application-only.
-The interactive CLI remains unimplemented.
+`src/cli/repl.ts` runs the interactive conversation and renders cart changes
+from backend state.
 
 ---
 
@@ -90,17 +92,18 @@ flowchart LR
     Services --> Domain[Domain Model]
     Services --> MenuData[(Mock Menu Data)]
     Services --> SessionStore[(In-Memory Session Store)]
-    CLI -->|final confirmation| Approval[Approval Handler]
-    Approval -->|grant / reject| Confirmation[Confirmation Service]
-    Confirmation --> SessionStore
-    CLI -->|authoritative summaries| Renderer[Deterministic Renderer]
-    Renderer --> SessionStore
+    CLI -->|direct customer response| Runner
+    Runner -->|yes / no decision| Approval[Order Approval Workflow]
+    Approval -->|grant / cancel| OrderSvc[Order Service]
+    CLI -->|cart changes| Renderer[Deterministic Cart Renderer]
+    Renderer --> CartSvc[Cart Service]
 ```
 
 ### 2.1 External dependencies
 
 - Google Gemini through the `@ai-sdk/google` provider and Vercel AI SDK.
-- Node.js terminal (`readline/promises`).
+- Node.js terminal (`node:readline`) with injectable streams and an abort signal
+  for graceful Ctrl+C handling.
 - No database, cache, queue, web server, or external restaurant system.
 
 ---
@@ -117,7 +120,6 @@ flowchart TB
     subgraph Interface
         REPL[src/cli/repl.ts]
         Render[src/cli/render.ts]
-        ApprovalUI[src/cli/approval.ts]
         Logger[src/logging/logger.ts]
     end
 
@@ -134,9 +136,9 @@ flowchart TB
         AvailabilitySvc[availability.service]
         RecommendationSvc[recommendation.service]
         CartSvc[cart.service]
-        DraftSvc[order-draft.service]
-        ConfirmationSvc[confirmation.service]
         OrderSvc[order.service]
+        ApprovalSvc[order-approval.service]
+        ApprovalWorkflow[order-approval-workflow.service]
     end
 
     subgraph Core
@@ -152,9 +154,9 @@ flowchart TB
     Index --> AgentRunner
     Index --> Logger
     REPL --> Render
-    REPL --> ApprovalUI
     AgentRunner --> AgentDef
     AgentRunner --> ConversationStore
+    AgentRunner --> ApprovalWorkflow
     AgentDef --> Instructions
     AgentDef --> ToolRegistry
     ToolRegistry --> ToolResult
@@ -162,12 +164,8 @@ flowchart TB
     ToolRegistry --> AvailabilitySvc
     ToolRegistry --> RecommendationSvc
     ToolRegistry --> CartSvc
-    ToolRegistry --> DraftSvc
     ToolRegistry --> OrderSvc
-    ApprovalUI --> ConfirmationSvc
     Render --> CartSvc
-    Render --> DraftSvc
-    Render --> OrderSvc
     MenuSvc --> MenuData
     AvailabilitySvc --> MenuData
     RecommendationSvc --> MenuData
@@ -175,13 +173,9 @@ flowchart TB
     CartSvc --> MenuSvc
     CartSvc --> MenuData
     CartSvc --> AvailabilitySvc
-    DraftSvc --> SessionStore
-    DraftSvc --> CartSvc
-    DraftSvc --> AvailabilitySvc
-    ConfirmationSvc --> SessionStore
-    OrderSvc --> SessionStore
-    OrderSvc --> DraftSvc
-    OrderSvc --> ConfirmationSvc
+    ApprovalWorkflow --> ApprovalSvc
+    ApprovalWorkflow --> OrderSvc
+    OrderSvc --> ApprovalSvc
     OrderSvc --> AvailabilitySvc
     Services --> Domain
     SessionStore --> Domain
@@ -217,9 +211,8 @@ flowchart TB
 | `src/agent/waiter-agent.ts` | Construct the single `Agent` with tools and model config | Contain business rules |
 | `src/agent/runner.ts` | Run AI SDK turns, render backend order summaries, and route direct yes/no input to the approval workflow while pending | Decide order validity or choose a session ID |
 | `src/agent/tools/*` | Validate tool input, call one service, map result to the envelope | Calculate totals or mutate state directly |
-| `src/cli/repl.ts` | Read input, handle `/help` and `/exit`, print agent output | Trust agent prose for prices |
-| `src/cli/render.ts` | Render authoritative cart, draft, and order panels from services | Ask the model for numbers |
-| `src/cli/approval.ts` | Future terminal adapter for direct confirmation input | Auto-approve or infer consent |
+| `src/cli/repl.ts` | Read input, handle `/help`, `/exit`, EOF, and interrupts; call the runner and render cart changes | Trust agent prose for prices or authorize orders independently |
+| `src/cli/render.ts` | Format authoritative cart lines and BDT totals | Ask the model for numbers |
 | `src/logging/logger.ts` | Structured logs, levels, correlation IDs, redaction | Log secrets or full prompts by default |
 
 ### 4.1 Dependency rules
@@ -499,12 +492,12 @@ ID, and returned as `INTERNAL_ERROR` without a stack trace.
 
 ### 6.4 Approval
 
-Only read-only menu tools are currently registered, so the application has no
-approval flow yet. When order tools are implemented, the runner must use the
-Vercel AI SDK user-approval mechanism and verify its request/response loop
-against the installed SDK. The application must load the authoritative draft,
-ask the customer, and create the backend grant only on `yes`/`y`. The backend
-grant remains an independent requirement for order placement.
+Order preparation tools are registered, but no model-callable confirmation tool
+exists. The runner presents the validated order snapshot and routes the next
+direct customer reply through `OrderApprovalWorkflow`. Only exact `yes`/`y`
+creates a grant; exact `no`/`n` cancels the pending order. Other input keeps the
+pending summary available. The confirmation grant and order service remain
+independent backend checks.
 
 ### 6.5 Conversation memory
 
@@ -926,7 +919,7 @@ flowchart LR
     Tool -->|safe envelope| Model
     Model -->|prose| CLI
     CLI -->|authoritative panels| User
-    Approval[CLI approval] -->|grant| Confirmation
+    Approval[Direct customer response] -->|session/order-bound grant| Confirmation
     Confirmation -->|single-use grant| OrderService
 ```
 
@@ -1043,7 +1036,7 @@ TableMate-agent/
     session/{session-store,session-context,conversation-session-store}.ts
     agent/{waiter-agent,instructions,runner}.ts
     agent/tools/*.ts
-    cli/{repl,render,approval}.ts
+    cli/{repl,render}.ts
     logging/logger.ts
   tests/
     unit/
@@ -1053,18 +1046,11 @@ TableMate-agent/
     cli/
 ```
 
-The following files exist today: `src/index.ts`, `src/config/log-level.ts`,
-`src/config/env.ts`, `src/logging/logger.ts`, `src/domain/types.ts`,
-`src/domain/errors.ts`, `src/data/menu.ts`, `src/services/menu.service.ts`,
-`src/session/conversation-session-store.ts`, `src/agent/instructions.ts`,
-`src/agent/waiter-agent.ts`, `src/agent/runner.ts`,
-`tests/setup.ts`, `tests/unit/config/env.test.ts`,
-`tests/unit/logging/logger.test.ts`, `tests/unit/domain/types.test.ts`,
-`tests/unit/domain/errors.test.ts`, `tests/unit/data/menu.test.ts`,
-`tests/unit/services/menu.service.test.ts`,
-`tests/unit/session/conversation-session-store.test.ts`, and
-`tests/unit/agent/runner.test.ts`. Other modules in the tree remain planned,
-not a claim about the current repository.
+Implemented terminal modules are `src/cli/repl.ts` and `src/cli/render.ts`.
+The REPL receives its runner, cart service, session ID, input/output streams, and
+optional interrupt signal as dependencies. It handles commands and presentation;
+the runner owns model interaction and the approval state machine. `src/index.ts`
+creates a single session and wires these modules to the Gemini-backed agent.
 
 ---
 
@@ -1085,5 +1071,6 @@ The following capabilities were verified in installed `ai@7.0.179` and
   `createGoogleGenerativeAI`.
 - Vitest `5.1.1` runs on Node `v22.23.1` with TypeScript `7.0.2`.
 
-Order approval and resumption remain unimplemented; verify the current AI SDK
-approval flow against installed types when that milestone is approved.
+The application-owned order approval workflow is verified by deterministic
+service and runner integration tests. No provider-specific approval API is
+required.
