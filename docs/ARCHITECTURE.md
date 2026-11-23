@@ -1,7 +1,8 @@
 # TableMate — System Architecture
 
-**Status:** Phase 0 (application foundation) implemented; later phases are design-only
-**Version:** 1.1
+**Status:** Phase 1 domain model and menu service implemented; later phases are
+design-only
+**Version:** 1.3
 **Date:** 2026-11-22
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -9,9 +10,13 @@
 
 **Implementation status (2026-11-22):** Phase 0 is implemented and verified:
 strict TypeScript/ESM configuration, npm scripts, Vitest, `src/config/env.ts`,
-`src/logging/logger.ts`, and a one-shot `src/index.ts`. The domain, service,
-tool, agent, and CLI layers described below remain design-only and must not be
-implemented without approval.
+`src/logging/logger.ts`, and a one-shot `src/index.ts`. The Phase 1 domain model
+is implemented in `src/domain/types.ts` (Zod schemas with inferred types),
+`src/domain/errors.ts` (error taxonomy), and `src/data/menu.ts` (a validated,
+frozen BDT mock menu). `src/services/menu.service.ts` implements deterministic
+menu reads and filtering. Money helpers, the remaining services, tools, the
+agent, and the CLI remain design-only and must not be implemented without
+approval.
 
 ---
 
@@ -177,10 +182,10 @@ flowchart TB
 | --- | --- | --- |
 | `src/index.ts` | Load config, construct services, create the session, wire the agent and CLI, start the REPL | Contain business rules or prompt logic |
 | `src/config/env.ts` | Load `.env`, validate variables with Zod, return typed config | Log secrets or read business state |
-| `src/domain/types.ts` | Shared types: menu, cart, draft, order, confirmation, context, tool result | Import SDK, CLI, or Node I/O |
-| `src/domain/money.ts` | Integer-cent arithmetic and currency formatting | Use floating point for money |
+| `src/domain/types.ts` | Zod schemas and inferred types for menu, preferences, cart, draft, order, and enums | Import SDK, CLI, or Node I/O |
+| `src/domain/money.ts` | Integer minor-unit arithmetic and BDT formatting | Use floating point for money |
 | `src/domain/errors.ts` | Error taxonomy and domain error class/factory | Depend on SDK or HTTP concepts |
-| `src/data/menu.ts` | Mock menu for the single restaurant | Mutate at runtime |
+| `src/data/menu.ts` | Validated, frozen mock menu for the single restaurant | Mutate at runtime |
 | `src/services/menu.service.ts` | List, filter, and retrieve menu items | Call the model or format chat prose |
 | `src/services/availability.service.ts` | Check stock for an item and quantity | Reserve or decrement inventory in MVP |
 | `src/services/recommendation.service.ts` | Deterministic filtering, scoring, and match reasons | Generate prose or call the model |
@@ -204,16 +209,18 @@ flowchart TB
 ```text
 cli -> agent -> services -> domain
 cli -> services
-services -> domain, data, session
+services -> domain, data, session, zod (validation only)
 agent -> domain, services, session, @openai/agents, zod
-domain -> (no imports from app layers)
+domain -> zod (validation only; no app layers)
 data -> domain
 config -> zod, dotenv
 index.ts -> all layers
 ```
 
-- `services/` must not import `@openai/agents`.
-- `domain/` must not import Node `fs`, `process`, or the SDK.
+- `services/` must not import `@openai/agents`. It may import Zod to validate
+  its own parameters.
+- `domain/` must not import Node `fs`, `process`, or the SDK. It may import Zod
+  because the domain schemas are the source of truth for the inferred types.
 - `agent/tools/` must not import `src/cli`.
 - Only the composition root constructs concrete services.
 - Tests may import any layer, but should prefer the narrowest layer.
@@ -231,11 +238,16 @@ index.ts -> all layers
 
 ## 5. Domain model
 
-The following types are illustrative contracts. Implementation will refine names
-and placement, but the semantics are required.
+The implemented model lives in `src/domain/types.ts`. Zod schemas are the single
+source of truth, and TypeScript types are inferred from them. `CartLine` is the
+cart item (the requested "CartItem"), and `CartView` is the authoritative cart
+(the requested "Cart"). `priceCents` is BDT minor units (poisha), so `25000`
+means BDT 250.00. `isAvailable`, `isVegetarian`, and `isSpicy` are convenience
+flags kept consistent with `stockQuantity`, `dietaryTags`, and `preferenceTags`
+by schema refinements.
 
 ```ts
-type Currency = 'USD';
+type Currency = 'BDT';
 
 type MenuCategory = 'starters' | 'mains' | 'desserts' | 'drinks';
 
@@ -265,17 +277,33 @@ interface MenuItem {
   name: string;
   description: string;
   category: MenuCategory;
-  priceCents: number;
+  priceCents: number; // BDT minor units (poisha)
   currency: Currency;
+  isAvailable: boolean;
+  isVegetarian: boolean;
+  isSpicy: boolean;
+  ingredients: string[];
   dietaryTags: DietaryTag[];
   allergens: Allergen[];
   preferenceTags: PreferenceTag[];
   stockQuantity: number; // 0 means unavailable
 }
 
+interface DietaryPreferences {
+  requiredTags: DietaryTag[];
+  excludedAllergens: Allergen[];
+}
+
+interface CustomerPreferences {
+  dietary: DietaryPreferences;
+  preferredTags: PreferenceTag[];
+  maxPriceCents?: number; // BDT minor units
+  category?: MenuCategory;
+}
+
 interface CartLine {
   menuItemId: string;
-  quantity: number;
+  quantity: number; // 1-20
 }
 
 interface CartViewLine {
@@ -295,7 +323,7 @@ interface CartView {
   currency: Currency;
 }
 
-interface OrderDraftLine {
+interface OrderLine {
   menuItemId: string;
   name: string;
   unitPriceCents: number;
@@ -310,23 +338,13 @@ interface OrderDraft {
   sessionId: string;
   version: number;
   status: DraftStatus;
-  lines: OrderDraftLine[];
+  lines: OrderLine[];
   itemCount: number;
   subtotalCents: number;
   totalCents: number;
   currency: Currency;
   cartFingerprint: string;
   createdAt: string;
-}
-
-interface ConfirmationGrant {
-  confirmationId: string;
-  sessionId: string;
-  draftId: string;
-  draftVersion: number;
-  createdAt: string;
-  expiresAt: string;
-  consumedAt?: string;
 }
 
 type OrderStatus = 'placed';
@@ -337,12 +355,27 @@ interface Order {
   draftId: string;
   draftVersion: number;
   status: OrderStatus;
-  lines: OrderDraftLine[];
+  lines: OrderLine[];
   itemCount: number;
   totalCents: number;
   currency: Currency;
   placedAt: string;
   idempotencyKey: string;
+}
+```
+
+`ConfirmationGrant` and `SessionState` remain design-only and are not part of
+the implemented domain model yet:
+
+```ts
+interface ConfirmationGrant {
+  confirmationId: string;
+  sessionId: string;
+  draftId: string;
+  draftVersion: number;
+  createdAt: string;
+  expiresAt: string;
+  consumedAt?: string;
 }
 
 interface SessionState {
@@ -358,7 +391,7 @@ interface SessionState {
 
 ### 5.1 Money rules
 
-- All amounts are integer cents.
+- All amounts are integer BDT minor units (poisha). 100 poisha = BDT 1.
 - Formatting happens in `src/domain/money.ts` and the CLI renderer.
 - No tax, tip, or service charge in the MVP. `subtotalCents === totalCents`.
 - A line total is `unitPriceCents * quantity`.
@@ -378,6 +411,32 @@ cartFingerprint = SHA-256("itemA:2|itemB:1") // or a deterministic string join
 
 A simple deterministic join is sufficient for the MVP; hashing is optional. The
 important property is equality comparison, not cryptographic strength.
+
+### 5.3 Menu service filtering
+
+`createMenuService(menu)` returns `listMenu`, `getMenuItem`, and `getMenuItems`.
+The default menu is `MENU_ITEMS`; the factory exists so tests can inject
+fixtures. Every method validates its own arguments with Zod and throws a
+`DomainError`, never a raw string.
+
+| Filter | Rule |
+| --- | --- |
+| `availableOnly` | Defaults to `true`, matching the `list_menu` tool contract. `false` includes out-of-stock items. |
+| `category` | Exact match on one of the four menu categories. |
+| `maxPriceCents` | Inclusive maximum per item, in BDT minor units. |
+| `spicy` | `true` keeps only spicy items; `false` keeps only non-spicy items. Omitted means no filter. |
+| `vegetarian` | `true` keeps only vegetarian items; `false` keeps only non-vegetarian items. Omitted means no filter. |
+| `excludedIngredients` | Case-insensitive substring match against the item's ingredient list. `milk` also excludes `milk powder`. |
+| `query` | Case-insensitive substring match over name and description. |
+| `limit` | Applied after filtering. `truncated` reports whether more items matched. |
+
+Results are ordered by category (`starters`, `mains`, `desserts`, `drinks`), then
+by name using code-unit comparison, then by ID. Code-unit comparison is used
+instead of locale collation so ordering is identical on every machine. The
+service never sorts or mutates the source array, and returns the authoritative
+item objects by reference. `getMenuItem` and `getMenuItems` throw
+`MENU_ITEM_NOT_FOUND` for unknown IDs; malformed IDs and filter objects throw
+`VALIDATION_ERROR`. An empty match is a successful empty list, not an error.
 
 ---
 
@@ -959,10 +1018,13 @@ TableMate-agent/
 ```
 
 The following files exist today: `src/index.ts`, `src/config/log-level.ts`,
-`src/config/env.ts`, `src/logging/logger.ts`, `tests/setup.ts`,
-`tests/unit/config/env.test.ts`, and `tests/unit/logging/logger.test.ts`. The
-rest of the tree is the approved target layout for later phases, not a claim
-about the current repository.
+`src/config/env.ts`, `src/logging/logger.ts`, `src/domain/types.ts`,
+`src/domain/errors.ts`, `src/data/menu.ts`, `src/services/menu.service.ts`,
+`tests/setup.ts`, `tests/unit/config/env.test.ts`,
+`tests/unit/logging/logger.test.ts`, `tests/unit/domain/types.test.ts`,
+`tests/unit/domain/errors.test.ts`, `tests/unit/data/menu.test.ts`, and
+`tests/unit/services/menu.service.test.ts`. The rest of the tree is the approved
+target layout for later phases, not a claim about the current repository.
 
 ---
 

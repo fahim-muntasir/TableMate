@@ -1,9 +1,9 @@
 # TableMate — Implementation Plan
 
-**Status:** Proposed, awaiting human approval. No task in this plan may be
-started before approval.
-**Version:** 1.0
-**Date:** 2026-11-21
+**Status:** Approved. Phase 0 is complete; the Phase 1 domain model is in
+progress.
+**Version:** 1.1
+**Date:** 2026-11-22
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -184,21 +184,32 @@ only tooling and config in place.
 **Goal:** Establish the types, money rules, error taxonomy, and authoritative
 menu.
 
+**Status (2026-11-22):** Domain types, Zod schemas, the error taxonomy, the mock
+menu, and the menu service are implemented and tested. T1.1 is partial (menu,
+preferences, cart, draft, and order types; confirmation/session/result-envelope
+types remain), and T1.3, T1.4, and T1.5 are complete. T1.2 and later tasks
+remain.
+
 ### T1.1 — Domain types
 
 - **Size:** M
 - **Files:** `src/domain/types.ts`
 - **Depends on:** T0.2
 - **Changes:** Define `Currency`, `MenuCategory`, `DietaryTag`, `Allergen`,
-  `PreferenceTag`, `MenuItem`, `CartLine`, `CartView`, `OrderDraftLine`,
-  `OrderDraft`, `DraftStatus`, `ConfirmationGrant`, `Order`, `SessionState`,
-  and the tool result envelope types from `docs/AGENT_DESIGN.md`.
+  `PreferenceTag`, `MenuItem`, `DietaryPreferences`, `CustomerPreferences`,
+  `CartLine`, `CartViewLine`, `CartView`, `OrderLine`, `OrderDraft`,
+  `DraftStatus`, `Order`, and `OrderStatus` as Zod schemas with inferred
+  TypeScript types. `ConfirmationGrant`, `SessionState`, and the tool result
+  envelope types remain pending.
 - **Acceptance:**
   - No imports from `@openai/agents`, `src/agent`, `src/cli`, `fs`, or
     `process`.
   - Types match the contracts in `docs/ARCHITECTURE.md` and
     `docs/AGENT_DESIGN.md`.
-- **Tests:** compile-time only; no runtime test needed.
+  - Schemas enforce integer BDT minor units, unique menu IDs, and consistent
+    availability/dietary/spicy flags.
+- **Tests:** `tests/unit/domain/types.test.ts` — schema validation for menu
+  items, preferences, cart views, drafts, and orders.
 
 ### T1.2 — Money helpers
 
@@ -206,11 +217,11 @@ menu.
 - **Files:** `src/domain/money.ts`
 - **Depends on:** T1.1
 - **Changes:** `lineTotalCents(unitPriceCents, quantity)`,
-  `sumCents(values)`, `formatUsd(cents)`, and a guard that rejects
-  non-integer or negative cents.
+  `sumCents(values)`, `formatBdt(minorUnits)`, and a guard that rejects
+  non-integer or negative minor units.
 - **Acceptance:**
   - All arithmetic uses integers.
-  - `formatUsd(1250)` returns `"$12.50"`.
+  - `formatBdt(1250)` returns `"BDT 12.50"`.
   - Non-integer input throws a domain error, not a silent rounding.
 - **Tests:** `tests/unit/domain/money.test.ts`
   - line totals,
@@ -225,6 +236,10 @@ menu.
 - **Depends on:** T1.1
 - **Changes:** `ToolErrorCode` union, `DomainError` class with `code`,
   `retryable`, `safeMessage`, and factory helpers for each code.
+- **Status (2026-11-22):** Complete for the current call sites. All documented
+  codes, the retryable mapping, and customer-safe default messages exist.
+  `validationError` and `menuItemNotFound` are implemented; additional per-code
+  factories are added when a service needs them, rather than up front.
 - **Acceptance:**
   - Every code in `docs/AGENT_DESIGN.md` section 4.2 exists.
   - `DomainError` is the only error type services throw.
@@ -239,10 +254,10 @@ menu.
 - **Size:** M
 - **Files:** `src/data/menu.ts`
 - **Depends on:** T1.1
-- **Changes:** At least 12 items across starters, mains, desserts, and drinks.
+- **Changes:** At least 15 items across starters, mains, desserts, and drinks.
   Include vegetarian, vegan, gluten-free, dairy-free, nut-free, and halal
-  coverage, several allergens, a few out-of-stock items, and realistic USD
-  prices in cents.
+  coverage, several allergens, an out-of-stock item, and realistic BDT prices in
+  minor units (poisha).
 - **Acceptance:**
   - IDs are stable slugs.
   - At least one item has `stockQuantity: 0`.
@@ -251,7 +266,7 @@ menu.
   - No real brand names or personal data.
 - **Tests:** `tests/unit/data/menu.test.ts`
   - unique IDs,
-  - positive integer prices,
+  - non-negative integer prices,
   - valid enums,
   - at least one item per category,
   - at least one unavailable item.
@@ -262,23 +277,30 @@ menu.
 - **Files:** `src/services/menu.service.ts`
 - **Depends on:** T1.1, T1.3, T1.4
 - **Changes:** `listMenu(filters)`, `getMenuItem(id)`, `getMenuItems(ids)`.
-  Filter by category, availability, and a case-insensitive query over name and
-  description. Deterministic ordering.
+  Filter by category, availability, maximum price per item, spicy preference,
+  vegetarian preference, excluded ingredients, and a case-insensitive query over
+  name and description. Deterministic ordering. Filters are validated with a
+  strict Zod schema.
+- **Status (2026-11-22):** Complete. The factory accepts an injectable menu
+  (default `MENU_ITEMS`) so tests can supply fixtures; production code uses the
+  validated mock menu.
 - **Acceptance:**
-  - Unknown ID throws `MENU_ITEM_NOT_FOUND`.
-  - Filters compose.
-  - Ordering is category then name.
+  - Unknown ID throws `MENU_ITEM_NOT_FOUND`; malformed input throws
+    `VALIDATION_ERROR`.
+  - Filters compose, and conflicting filters return an empty list, not an error.
+  - Ordering is category, then name, then ID.
   - `limit` is applied after filtering, and a `truncated` flag is reported.
+  - The source menu is never mutated or reordered.
 - **Tests:** `tests/unit/services/menu.service.test.ts`
-  - list all,
-  - category filter,
-  - query filter,
-  - available-only filter,
-  - unknown ID,
-  - limit and truncation.
+  - list all, category filter, query filter, available-only filter,
+  - budget, spicy, vegetarian, and excluded-ingredient filters,
+  - combined filters, empty results, unavailable items,
+  - unknown and malformed IDs,
+  - limit and truncation,
+  - immutability and injected menus.
 
 **Phase 1 exit:** Menu data and prices can be retrieved deterministically with
-no model or SDK involvement.
+no model or SDK involvement. Achieved by T1.4 and T1.5.
 
 ---
 
@@ -910,10 +932,8 @@ The implementation plan is complete when:
 
 ## 16. Recommended next task
 
-**T1.1 — Domain types.**
+**T1.2 — Money helpers.**
 
-Phase 0 is complete. T1.1 is the smallest change that unblocks the deterministic
-core: it defines shared types without runtime behavior. T1.2 and T1.3 follow.
-
-Do not start T1.1 until the human owner approves Phase 1 and confirms the open
-questions in `docs/PRD.md` section 16 that affect scope.
+Phase 0 is complete, and the Phase 1 domain model, error taxonomy, mock menu,
+and menu service are implemented. T1.2 is the remaining deterministic-core
+prerequisite before Phase 2. Do not start it without human approval.

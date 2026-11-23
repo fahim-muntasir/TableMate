@@ -1,10 +1,11 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: PHASE 0 COMPLETE (application foundation).**
-> Tooling, configuration, logging, and a minimal entry point are implemented and
-> verified. Restaurant features, domain logic, services, tools, and the agent
-> runtime are not implemented. Do not start Phase 1 or any later milestone
-> without explicit approval from the human owner.
+> **Status: PHASE 1 IN PROGRESS (domain model and menu service implemented).**
+> Phase 0 is complete. The domain types, Zod validation schemas, error taxonomy,
+> validated mock menu, and the deterministic menu service are implemented and
+> verified. Money helpers, the remaining services, tools, the agent runtime, and
+> the CLI are not implemented. Do not start any later task or phase without
+> explicit approval from the human owner.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -47,16 +48,19 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after Phase 0 (2026-11-22):
+Verified after the Phase 1 menu-service task (2026-11-22):
 
 - `package.json` is ESM (`"type": "module"`) with scripts for `dev`, `build`,
   `start`, `typecheck`, `test`, `test:watch`, and `check`.
 - Installed: `@openai/agents@0.22.0`, `zod@4.6.7`, `dotenv@18.0.10`,
   `typescript@7.0.2`, `tsx`, `@types/node@^22.12.0`, and `vitest@5.1.1`.
-- `src/` contains only foundation modules: `config/log-level.ts`,
-  `config/env.ts`, `logging/logger.ts`, and `index.ts`. There is no restaurant
-  domain, service, tool, agent, or CLI code yet.
-- `tests/` contains foundation unit tests for configuration and logging.
+- `src/` contains foundation modules (`config/log-level.ts`, `config/env.ts`,
+  `logging/logger.ts`, `index.ts`), the domain model (`domain/types.ts`), the
+  error taxonomy (`domain/errors.ts`), the validated mock menu (`data/menu.ts`),
+  and the deterministic menu service (`services/menu.service.ts`). There are no
+  other services, tools, agent, or CLI modules yet.
+- `tests/` contains foundation unit tests for configuration and logging, plus
+  domain validation, error-taxonomy, mock-menu, and menu-service tests.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`.
   `tsconfig.build.json` emits `dist/` from `src/`.
 - `.env.example` documents `OPENAI_API_KEY`, `OPENAI_MODEL`, `LOG_LEVEL`, and
@@ -134,7 +138,8 @@ These invariants are mandatory and must be covered by tests:
 
 ### 4.5 Money and identifiers
 
-- Store money as integer cents. Never use floating-point arithmetic for money.
+- The MVP currency is BDT. Store money as integer minor units (poisha); 100
+  poisha = BDT 1. Never use floating-point arithmetic for money.
 - Format money only at the presentation boundary.
 - Menu item IDs are stable slugs such as `margherita_pizza`.
 - Draft, order, and confirmation IDs use `crypto.randomUUID()` with prefixes:
@@ -153,7 +158,7 @@ src/
     env.ts                     Environment loading and Zod validation
   domain/
     types.ts                   Shared domain types
-    money.ts                   Integer-cent helpers and formatting
+    money.ts                   Integer minor-unit helpers and formatting
     errors.ts                  Domain error taxonomy
   data/
     menu.ts                    Mock menu for the single restaurant
@@ -199,9 +204,9 @@ Dependency direction:
 ```text
 cli -> agent -> services -> domain
 cli -> services
-services -> domain, data, session
+services -> domain, data, session, Zod
 agent -> domain, services, session, OpenAI Agents SDK, Zod
-domain -> nothing (no Node I/O, no SDK)
+domain -> Zod (validation only; no Node I/O, no SDK)
 data -> domain
 config -> Zod, dotenv
 index.ts -> everything (composition root)
@@ -210,8 +215,9 @@ index.ts -> everything (composition root)
 Rules:
 
 - `domain/` must not import `@openai/agents`, `src/agent`, `src/cli`, or Node
-  filesystem/process APIs.
-- `services/` must not import `@openai/agents` or `src/cli`.
+  filesystem/process APIs. It may import Zod for schema validation.
+- `services/` must not import `@openai/agents` or `src/cli`. It may import Zod to
+  validate its own parameters.
 - `agent/tools/` may import services and domain, but must not contain business
   rules.
 - Only `src/index.ts` constructs concrete dependencies and starts the CLI.
@@ -527,8 +533,9 @@ LOG_LEVEL=info               # debug | info | warn | error
 TRACING_ENABLED=false        # opt-in SDK tracing
 ```
 
-These scripts and variables are implemented and verified as of Phase 0. Do not
-add scripts, dependencies, or coverage tooling without approval.
+These scripts and variables are implemented and verified as of Phase 0 and the
+Phase 1 domain-model task. Do not add scripts, dependencies, or coverage tooling
+without approval.
 
 ---
 

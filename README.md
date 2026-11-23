@@ -6,7 +6,8 @@ recommendations, manage a cart, and place an order after explicit confirmation.
 
 ## Development status
 
-**Phase 0 (application foundation) is complete.**
+**Phase 0 (application foundation) is complete. The Phase 1 domain model and
+menu service are in progress.**
 
 Implemented and verified:
 
@@ -15,9 +16,17 @@ Implemented and verified:
 - Vitest with a Node environment and tracing disabled in tests,
 - environment loading and validation with Zod,
 - a structured JSON-lines logger with redaction,
-- a minimal entry point that validates configuration and reports readiness.
+- a minimal entry point that validates configuration and reports readiness,
+- domain types and Zod validation schemas for menu items, dietary and customer
+  preferences, cart views, order drafts, and orders,
+- a domain error taxonomy with customer-safe messages,
+- a validated, frozen mock menu with 23 BDT-priced items across starters, mains,
+  desserts, and drinks,
+- a deterministic menu service for listing, filtering, and retrieving items by
+  category, budget, spicy/vegetarian preference, excluded ingredients, text
+  query, and availability.
 
-Not implemented yet: menu data, domain types, services, cart, drafts, order
+Not implemented yet: money helpers, cart and order services, order
 confirmation, tools, the agent runtime, and the interactive terminal UI. The
 entry point is intentionally one-shot for this phase.
 
@@ -106,12 +115,19 @@ Copy .env.example to .env and fill in the required values.
 src/
   config/log-level.ts Shared log level names and type
   config/env.ts       Environment loading, Zod validation, typed AppConfig
+  data/menu.ts        Validated, frozen BDT mock menu
+  domain/types.ts     Zod schemas and inferred domain types
+  domain/errors.ts    Domain error taxonomy and safe messages
+  services/menu.service.ts Deterministic menu reads and filtering
   logging/logger.ts   JSON-lines logger with levels, context, and redaction
   index.ts            Minimal entry point
 tests/
   setup.ts            Disables SDK tracing for every test run
   unit/config/        Configuration tests
+  unit/data/          Mock menu tests
+  unit/domain/        Domain validation and error tests
   unit/logging/       Logger tests
+  unit/services/      Service tests
 ```
 
 ## Documentation

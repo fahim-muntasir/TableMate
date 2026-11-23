@@ -1,8 +1,9 @@
 # TableMate — Product Requirements Document (PRD)
 
-**Status:** Pre-development / approved scope pending
-**Version:** 1.0
-**Date:** 2026-11-21
+**Status:** Approved scope; Phase 0 complete, Phase 1 domain model and menu
+service in progress
+**Version:** 1.2
+**Date:** 2026-11-22
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -228,12 +229,12 @@ them.
 ### FR-04 — Budget-based filtering
 
 - FR-04.1: The system must filter recommendations by a maximum price per item,
-  expressed in integer cents.
+  expressed in integer minor units (poisha).
 - FR-04.2: The budget applies to the item price, not the cart total. This is an
   MVP assumption (A-04).
 - FR-04.3: If the customer's budget intent is ambiguous (for example, "I have
-  $30" without saying whether that is per item or total), the agent must ask a
-  clarifying question.
+  BDT 1,500" without saying whether that is per item or total), the agent must
+  ask a clarifying question.
 - FR-04.4: The system must not invent discounts, price changes, or total-budget
   optimization.
 - FR-04.5: A budget that matches no items must produce an empty result with
@@ -261,7 +262,8 @@ them.
 - FR-06.4: The customer must be able to remove a line.
 - FR-06.5: The customer must be able to view the cart with line quantities, line
   totals, item count, subtotal, and total.
-- FR-06.6: All totals must be computed by the backend in integer cents.
+- FR-06.6: All totals must be computed by the backend in integer minor units
+  (poisha).
 - FR-06.7: Quantities must be integers from 1 to 20 per line (A-06).
 - FR-06.8: The cart must allow at most 20 distinct lines and 50 total items
   (A-06).
@@ -460,7 +462,7 @@ The full instruction strategy and tool catalog are in
 
 ## 11. Business logic requirements
 
-- BLR-01: All money is stored and calculated as integer cents.
+- BLR-01: All money is stored and calculated as integer minor units (poisha).
 - BLR-02: Line total = unit price × quantity. Subtotal = sum of line totals.
   Total = subtotal in the MVP; there is no tax, tip, or service charge (A-03).
 - BLR-03: The backend is the only source of prices and totals.
@@ -540,8 +542,8 @@ The MVP is accepted when all of the following are demonstrated:
 
 - AC-01: A customer can ask "What's on the menu?" and receive only items from
   the mock menu with correct prices.
-- AC-02: A customer can ask for a vegetarian recommendation under $15 and receive
-  only available vegetarian items at or below $15.
+- AC-02: A customer can ask for a vegetarian recommendation under BDT 1,500 and
+  receive only available vegetarian items at or below BDT 1,500.
 - AC-03: A customer can exclude an allergen and receive items that do not list
   that allergen, with a clear safety disclaimer.
 - AC-04: A customer can add, update, and remove cart items and see correct line
@@ -615,8 +617,8 @@ requirement.
   a mixed menu of at least 10 items. Menu content and prices are mock data.
 - A-02: The MVP runs one customer session per process. The store is session-scoped
   for testability, but the CLI creates only one session.
-- A-03: Currency is USD. Money is stored as integer cents. There is no tax, tip,
-  or service charge; total equals subtotal.
+- A-03: Currency is BDT. Money is stored as integer minor units (poisha). There
+  is no tax, tip, or service charge; total equals subtotal.
 - A-04: "Budget" means a maximum price per item. Total-budget optimization is out
   of scope; ambiguous budget requests require clarification.
 - A-05: Dietary tags and allergens are mock data and are not a medical guarantee.

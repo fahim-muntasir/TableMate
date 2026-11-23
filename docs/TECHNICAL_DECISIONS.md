@@ -1,8 +1,9 @@
 # TableMate — Technical Decisions
 
-**Status:** Proposed, awaiting human approval
-**Version:** 1.0
-**Date:** 2026-11-21
+**Status:** Phase 0 complete; the Phase 1 domain model and menu service are in
+progress. Individual ADR statuses are listed in the decision index.
+**Version:** 1.2
+**Date:** 2026-11-22
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -37,7 +38,7 @@ plan. Verified facts about the installed SDK are separated from assumptions.
 | ADR-006 | Two independent confirmation gates | Proposed |
 | ADR-007 | Idempotency keyed by draft ID and draft version | Proposed |
 | ADR-008 | In-memory state with synchronous service mutations | Proposed |
-| ADR-009 | Integer cents and USD only | Proposed |
+| ADR-009 | Integer minor units and BDT only | Accepted (Phase 1) |
 | ADR-010 | Conversation memory is separate from business state | Proposed |
 | ADR-011 | SDK default model, no hardcoded model name | Proposed |
 | ADR-012 | Serial tool execution within a turn | Proposed |
@@ -51,6 +52,8 @@ plan. Verified facts about the installed SDK are separated from assumptions.
 | ADR-020 | SDK tracing disabled by default | Proposed |
 | ADR-021 | Minimal dependency set | Accepted |
 | ADR-022 | Environment loading and validation | Accepted (Phase 0) |
+| ADR-023 | Zod schemas define domain types | Accepted (Phase 1) |
+| ADR-024 | Menu filtering semantics live in the service | Accepted (Phase 1) |
 
 ---
 
@@ -292,26 +295,32 @@ sequence. SDK tool execution is serialized with
 
 ---
 
-## 11. ADR-009 — Integer cents and USD only
+## 11. ADR-009 — Integer minor units and BDT only
 
 **Context.** Floating-point money produces rounding errors and ambiguous
-totals.
+totals. The MVP restaurant prices are in Bangladeshi taka (BDT).
 
-**Decision.** All amounts are integer cents. A `Currency` type is fixed to
-`'USD'`. Formatting happens only in `src/domain/money.ts` and the CLI renderer.
-There is no tax, tip, or service charge; `totalCents === subtotalCents`.
+**Decision.** All amounts are integer BDT minor units (poisha); 100 poisha =
+BDT 1. A `Currency` type is fixed to `'BDT'`. Formatting happens only in
+`src/domain/money.ts` and the CLI renderer. There is no tax, tip, or service
+charge; `totalCents === subtotalCents`.
 
 **Alternatives considered.**
 
-- Floating-point dollars: rejected; incorrect for money.
-- A decimal library: rejected; integer cents are sufficient and dependency-free.
+- Floating-point taka: rejected; incorrect for money.
+- Whole-taka integers: rejected; loses the poisha subunit and breaks the
+  integer-minor-unit rule.
+- A decimal library: rejected; integer minor units are sufficient and
+  dependency-free.
 - Multi-currency: rejected; out of scope.
 
 **Consequences.**
 
 - All arithmetic is exact.
-- Menu data and tests use cents, which is slightly less readable; formatting
-  helpers mitigate this.
+- The field names `priceCents` and `maxPriceCents` are retained for compatibility
+  with the tool contracts, but they mean BDT minor units.
+- Menu data and tests use minor units, which is slightly less readable;
+  formatting helpers mitigate this.
 - Changing currency later requires a deliberate data migration.
 
 ---
@@ -454,11 +463,11 @@ tests, finishing with `model.assertComplete()`. Disable tracing in tests.
 - `tests/setup.ts` disables SDK tracing for every test run.
 - If `ScriptedModel` cannot express the approval/resume flow, a small fake
   `Model` is allowed with a documented reason.
-- Coverage tooling is not installed in Phase 0. Adding `@vitest/coverage-v8` and
+- Coverage tooling is not installed yet. Adding `@vitest/coverage-v8` and
   coverage thresholds requires approval and a plan update.
 
-**Verified.** Vitest `5.1.1` runs the foundation suite on Node `v22.23.1` with
-TypeScript `7.0.2`.
+**Verified.** Vitest `5.1.1` runs the foundation and domain suites on Node
+`v22.23.1` with TypeScript `7.0.2`.
 
 ---
 
@@ -660,7 +669,90 @@ of a developer's local `.env` file.
 
 ---
 
-## 25. Verified SDK facts
+## 25. ADR-023 — Zod schemas define domain types
+
+**Status.** Accepted (Phase 1).
+
+**Context.** The domain model needs both compile-time types and runtime
+validation for mock menu data and future tool/service boundaries. Hand-writing a
+TypeScript interface and a separate Zod schema invites drift.
+
+**Decision.** `src/domain/types.ts` defines Zod schemas and derives every
+TypeScript type with `z.infer`. The schemas enforce stable slug IDs, integer BDT
+minor units, known enum values, quantity limits, line-total arithmetic, unique
+menu IDs, and consistency between `isAvailable`, `isVegetarian`, `isSpicy`, and
+their underlying stock/tag fields. `src/data/menu.ts` parses the raw mock menu
+through `menuSchema` at module load and freezes the result.
+
+**Alternatives considered.**
+
+- Hand-written interfaces plus separate schemas: rejected; two definitions can
+  drift.
+- Hand-written interfaces only: rejected; mock data and future external inputs
+  would have no runtime validation.
+- A schema library other than Zod: rejected; Zod is already the approved
+  validation dependency.
+- Putting schemas in `src/data/` only: rejected; cart, order, and preference
+  contracts also need validation.
+
+**Consequences.**
+
+- Domain types and validators cannot drift because the types are inferred.
+- `src/domain/types.ts` imports Zod. This is a validation-only dependency, not
+  Node I/O, the SDK, or the CLI, so the layer boundary remains intact.
+- Invalid mock data fails fast at module load instead of reaching a service.
+- Denormalized flags (`isAvailable`, `isVegetarian`, `isSpicy`) must be kept
+  consistent by schema refinements when data is added or edited.
+
+---
+
+## 26. ADR-024 — Menu filtering semantics live in the service
+
+**Status.** Accepted (Phase 1).
+
+**Context.** Menu reads must be deterministic and must not depend on the model.
+Several filters can be combined, and some choices (tri-state booleans, ingredient
+matching, ordering, the availability default) are ambiguous unless written down.
+
+**Decision.** `src/services/menu.service.ts` owns all menu filtering and exposes
+`listMenu`, `getMenuItem`, and `getMenuItems`. Specific rules:
+
+- `availableOnly` defaults to `true`, matching the `list_menu` tool contract.
+- `spicy` and `vegetarian` are tri-state: `true` keeps only matching items,
+  `false` keeps only non-matching items, and an omitted field means no filter.
+- `excludedIngredients` matches case-insensitively as a substring of any
+  ingredient, so `milk` also excludes `milk powder`. This is deliberately
+  conservative for allergen-adjacent requests; allergen exclusion remains the
+  recommendation service's job.
+- Ordering is category, then name by code-unit comparison, then ID. Locale
+  collation is not used, so ordering is identical on every machine.
+- `limit` is applied after filtering; `count` is the number of returned items
+  and `truncated` reports whether more matched.
+- An empty match is a successful empty list. Unknown IDs throw
+  `MENU_ITEM_NOT_FOUND`; malformed filters or IDs throw `VALIDATION_ERROR`.
+- The service sorts a copy and returns the authoritative item objects by
+  reference; it never mutates or reorders the menu array.
+
+**Alternatives considered.**
+
+- Filtering in the tool adapter: rejected; business rules belong in services.
+- Filtering in the prompt or model: rejected; the model is not a source of truth.
+- Locale-aware name sorting: rejected; results could differ across machines.
+- Exact ingredient equality only: rejected; `milk` should catch `milk powder`.
+- Treating `spicy: false` as "no filter": rejected; customers explicitly ask for
+  non-spicy dishes.
+
+**Consequences.**
+
+- Combined filters are unit-testable without a model or API key.
+- The `list_menu` tool can stay a thin adapter over `listMenu`.
+- Ingredient exclusion is a convenience filter, not an allergen guarantee. The
+  agent must still relay the mock-data disclaimer.
+- Adding a filter requires a schema change, a service branch, and tests.
+
+---
+
+## 27. Verified SDK facts
 
 Verified against installed type definitions or official documentation at
 documentation time:
@@ -680,7 +772,7 @@ documentation time:
 | Approval normalization | `tool({ needsApproval: true })` normalizes the returned tool's `needsApproval` to an async function |
 | Tooling | Node `v22.23.1`, npm `10.9.8`, TypeScript `7.0.2`, Vitest `5.1.1`, Zod `4.6.7`, `dotenv` `18.0.10` installed and verified |
 
-## 26. Unverified items
+## 28. Unverified items
 
 These must be confirmed during the relevant task. Do not present them as facts
 until verified.
@@ -696,7 +788,7 @@ until verified.
 
 ---
 
-## 27. Rejected global alternatives
+## 29. Rejected global alternatives
 
 | Alternative | Why rejected |
 | --- | --- |
@@ -711,7 +803,7 @@ until verified.
 
 ---
 
-## 28. Future decisions (not approved)
+## 30. Future decisions (not approved)
 
 If the product grows, these will need new ADRs:
 
