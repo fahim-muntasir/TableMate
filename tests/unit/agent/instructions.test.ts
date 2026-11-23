@@ -13,48 +13,57 @@ describe('waiter instructions', () => {
   });
 
   it('requires the model to use tools for authoritative facts', () => {
-    expect(WAITER_INSTRUCTIONS).toMatch(/Before you state any menu fact/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/source of truth for menu items/i);
     expect(WAITER_INSTRUCTIONS).toMatch(/Never invent/i);
-    expect(WAITER_INSTRUCTIONS).toMatch(/Do not perform operations outside/i);
-    expect(WAITER_INSTRUCTIONS).toMatch(/distinguish confirmed facts/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/Distinguish retrieved facts/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/Never claim to perform an action a tool did not confirm/i);
   });
 
   it('requires availability checks before availability claims', () => {
     expect(WAITER_INSTRUCTIONS).toMatch(
-      /Never claim an item is available unless check_availability returned/i,
+      /Never say an item is available unless check_availability confirmed it/i,
     );
   });
 
   it('requires dietary and allergen care', () => {
-    expect(WAITER_INSTRUCTIONS).toMatch(/Never ignore an explicit restriction/i);
-    expect(WAITER_INSTRUCTIONS).toMatch(/Never guarantee that a dish is safe/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/Take explicit dietary restrictions seriously/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/Never guarantee allergy safety/i);
     expect(WAITER_INSTRUCTIONS).toMatch(/limited mock data/i);
   });
 
   it('requires honest handling of tool failures', () => {
     expect(WAITER_INSTRUCTIONS).toMatch(
-      /do not pretend the operation succeeded/i,
+      /do not present its operation or facts as successful/i,
     );
   });
 
   it('asks for clarification when a request is ambiguous', () => {
-    expect(WAITER_INSTRUCTIONS).toMatch(/ask one short clarifying question/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/ask one concise question instead of guessing/i);
     expect(WAITER_INSTRUCTIONS).toMatch(/at most one clarifying question/i);
   });
 
-  it('limits the current milestone to menu and availability tools', () => {
+  it('names the registered menu and cart tools while excluding order tools', () => {
     expect(WAITER_INSTRUCTIONS).toContain('get_menu');
     expect(WAITER_INSTRUCTIONS).toContain('get_menu_item');
     expect(WAITER_INSTRUCTIONS).toContain('filter_menu');
     expect(WAITER_INSTRUCTIONS).toContain('check_availability');
-    expect(WAITER_INSTRUCTIONS).not.toContain('get_cart');
-    expect(WAITER_INSTRUCTIONS).not.toContain('add_to_cart');
+    expect(WAITER_INSTRUCTIONS).toContain('get_cart');
+    expect(WAITER_INSTRUCTIONS).toContain('add_to_cart');
+    expect(WAITER_INSTRUCTIONS).toContain('remove_from_cart');
+    expect(WAITER_INSTRUCTIONS).toContain('update_cart_quantity');
     expect(WAITER_INSTRUCTIONS).not.toContain('create_order_draft');
     expect(WAITER_INSTRUCTIONS).not.toContain('place_order');
   });
 
-  it('states that cart and ordering are not available yet', () => {
-    expect(WAITER_INSTRUCTIONS).toMatch(/Cart and ordering are not available yet/i);
+  it('states order placement is not available', () => {
+    expect(WAITER_INSTRUCTIONS).toMatch(/Order placement is not available/i);
+  });
+
+  it('requires trusted session context, backend prices, and confirmed cart changes', () => {
+    expect(WAITER_INSTRUCTIONS).toMatch(/application supplies the current customer's session/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/Never provide or accept prices in cart operations/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/Claim a cart change succeeded only when that tool returns ok: true/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/If the item or requested change is ambiguous/i);
   });
 
   it('contains no prices, quantities, or session identifiers', () => {

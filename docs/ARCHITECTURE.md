@@ -1,8 +1,9 @@
 # TableMate — System Architecture
 
-**Status:** Milestone 06 conversation sessions and Milestone 05 Gemini-backed
-menu agent implemented; cart/order and CLI remain design-only
-**Version:** 1.6
+**Status:** Milestones 05–08 implemented: Gemini-backed waiter agent, menu and
+cart tools, conversation sessions, and deterministic cart business logic. Order
+and CLI remain future work.
+**Version:** 1.8
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -20,9 +21,12 @@ menu reads and filtering. The read-only tool layer is implemented in
 `check_availability`), and `src/agent/tools/index.ts` (exports). The Gemini
 agent runtime is implemented in `src/agent/waiter-agent.ts` and
 `src/agent/runner.ts`. `src/session/conversation-session-store.ts` manages
-in-memory, session-scoped `ModelMessage[]` history. Money helpers, cart/order
-services and tools, the interactive CLI, and business-state sessions remain
-design-only and must not be implemented without approval.
+in-memory, session-scoped `ModelMessage[]` history. The deterministic
+`src/services/cart.service.ts` keeps cart lines isolated by customer session and
+resolves menu prices through `MenuService`. `src/agent/tools/cart.tools.ts`
+exposes cart operations with strict model input schemas and session context
+bound by the application runner. Order services and tools, the interactive CLI,
+and business-state sessions remain design-only.
 
 ---
 
@@ -165,7 +169,7 @@ flowchart TB
     AvailabilitySvc --> MenuData
     RecommendationSvc --> MenuData
     RecommendationSvc --> AvailabilitySvc
-    CartSvc --> SessionStore
+    CartSvc --> MenuSvc
     CartSvc --> MenuData
     CartSvc --> AvailabilitySvc
     DraftSvc --> SessionStore
@@ -199,7 +203,7 @@ flowchart TB
 | `src/services/menu.service.ts` | List, filter, and retrieve menu items | Call the model or format chat prose |
 | `src/services/availability.service.ts` | Check stock for an item and quantity | Reserve or decrement inventory in MVP |
 | `src/services/recommendation.service.ts` | Deterministic filtering, scoring, and match reasons | Generate prose or call the model |
-| `src/services/cart.service.ts` | Add, update, remove, view cart; enforce limits; invalidate drafts | Calculate order authorization |
+| `src/services/cart.service.ts` | Keep session-keyed cart lines in memory; add, update, remove, view, and clear carts; resolve menu data and enforce cart limits | Accept prices, calculate order authorization, or depend on the agent/CLI |
 | `src/services/order-draft.service.ts` | Snapshot the cart, validate availability, manage draft versions and staleness | Create orders |
 | `src/services/confirmation.service.ts` | Issue, validate, consume, and expire grants | Show UI or trust model arguments |
 | `src/services/order.service.ts` | Place an order atomically, enforce grants, idempotency, clear cart | Prompt the customer |
@@ -632,7 +636,7 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 | --- | --- | --- | --- |
 | Conversation history | `ConversationSessionStore` (`ModelMessage[]`) | Conversation session | In-memory only |
 | Business session | `SessionStore` | Process | None |
-| Cart | `SessionState.cart` | Session | None |
+| Cart | `CartService` session-keyed in-memory map | Customer session | None |
 | Drafts | `SessionState.drafts` | Session | None |
 | Confirmation grants | `SessionState.confirmations` | Session + TTL | None |
 | Orders | `SessionState.orders` | Session | None |
@@ -684,17 +688,29 @@ is separate from business state such as a cart or order.
 
 ### 8.5 Cart state
 
-- The cart stores only `menuItemId` and `quantity`.
-- Prices are resolved from the menu service when building a `CartView`.
+- `CartService` stores only `menuItemId` and `quantity` in a map keyed by the
+  application-supplied customer session ID. It has no dependency on terminal
+  I/O, Gemini, or agent tools.
+- `getCart` resolves item names, current menu prices, and availability through
+  `MenuService`. The service accepts no price argument. It calculates line
+  totals, subtotal, and total using integer BDT minor units (poisha); total
+  equals subtotal in this MVP.
 - The cart is validated on every mutation:
   - item exists,
   - item is available,
   - quantity is an integer in `[1, 20]`,
   - line count does not exceed 20,
   - total item count does not exceed 50.
-- Adding an existing item merges quantities and revalidates the resulting total.
-- Any mutation marks the open draft stale.
-- A successful order clears the cart.
+- Adding an existing item merges quantities and checks the combined quantity
+  against stock and cart limits before committing. Failed operations leave the
+  cart unchanged.
+- `removeItem`, `updateQuantity`, `clearCart`, `calculateSubtotal`, and
+  `calculateTotal` are synchronous service operations. These operations are
+  available through the four cart tools. Those tools resolve the session from
+  validated AI SDK tool context created by the application, never model input.
+- When draft management is implemented, successful cart mutations must mark the
+  open draft stale. Order placement will clear the cart after its confirmation
+  gate succeeds.
 
 ### 8.6 Draft state
 

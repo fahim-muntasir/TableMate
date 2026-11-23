@@ -1,7 +1,8 @@
 # TableMate — Testing Strategy
 
-**Status:** Approved; Milestone 05 Gemini agent behavior tests are implemented.
-**Version:** 1.4
+**Status:** Approved; Milestones 05–07 agent, conversation-session, and cart
+service tests are implemented.
+**Version:** 1.5
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -94,7 +95,7 @@ npm run typecheck              # types only
 Coverage commands are intentionally omitted until `@vitest/coverage-v8` is
 approved and installed.
 
-### 3.4 Implemented test scope (Phases 0-1 and Phase 5 menu tools)
+### 3.4 Implemented test scope (Phases 0-1, Milestones 05-07)
 
 | File | Coverage |
 | --- | --- |
@@ -104,6 +105,8 @@ approved and installed.
 | `tests/unit/domain/errors.test.ts` | every documented code, retryable mapping, safe default messages, custom messages, cause handling, factories |
 | `tests/unit/data/menu.test.ts` | item count, unique slug IDs, non-negative integer BDT prices, category/dietary coverage, flag consistency, frozen data |
 | `tests/unit/services/menu.service.test.ts` | default listing, availability, category, budget, spicy, vegetarian, excluded ingredients, query, limit/truncation, combined filters, empty results, validation, unknown IDs, immutability, injected menus |
+| `tests/unit/services/cart.service.test.ts` | add, repeated-add merge, actual menu prices, unavailable/unknown items, quantity and stock validation, update/remove/clear, cart limits, totals, invalid session IDs, session isolation, and no mutation on failure |
+| `tests/unit/session/conversation-session-store.test.ts` | unique sessions, validated message updates, retrieval, clearing, invalid/unknown IDs, and isolation |
 | `tests/unit/agent/tools/result.test.ts` | success envelope, domain-error mapping, unexpected-error mapping, log redaction, safe internal error, invalid-input fallback |
 | `tests/unit/agent/tools/menu.tools.test.ts` | tool names and strict schemas, authoritative-fact descriptions, unknown fields/session IDs/price overrides rejected by schemas, budget bounds |
 | `tests/integration/agent/waiter-agent.integration.test.ts` | Gemini agent with mock model, actual menu retrieval through registered tools, budget filter arguments, availability error propagation, no unregistered tools; no live model or API key |

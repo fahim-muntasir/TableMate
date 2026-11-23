@@ -1,9 +1,9 @@
 # TableMate — Agent Design
 
-**Status:** Milestones 05 and 06 implemented: menu-only waiter agent,
-session-scoped conversation history, and read-only menu and availability tools.
-Cart, order, approval, and CLI flows are future work.
-**Version:** 1.3
+**Status:** Milestones 05–08 implemented: menu and cart waiter tools, Gemini
+agent, and session-scoped conversation history/cart state. Order, approval, and
+CLI flows remain future work.
+**Version:** 1.4
 **Date:** 2026-11-23
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/IMPLEMENTATION_PLAN.md`, `docs/TECHNICAL_DECISIONS.md`,
@@ -44,36 +44,33 @@ Design rule repeated from `AGENTS.md` and `docs/ARCHITECTURE.md`:
 | Response length | Short by default; longer only for menu lists or draft summaries |
 | Persona constraints | Never claims to be human; never claims to be the restaurant's staff, kitchen, or payment system |
 
-The current Milestone 05 agent handles menu discovery, recommendations,
-dietary/allergen guidance, and availability. Cart and ordering are deliberately
-not available yet. If a customer asks for something outside its current role,
-it declines briefly and redirects to menu help.
+The agent handles menu discovery, recommendations, dietary/allergen guidance,
+availability, and cart changes. Order placement is not available yet.
 
 ---
 
 ## 3. System instructions
 
-The current instruction text lives in `src/agent/instructions.ts` as a single
-exported string constant. It contains no dynamic business facts: no prices, no
-menu items, no cart contents, no session IDs. Dynamic facts arrive only through
-tool results. The full cart/order instruction below records the intended future
-behavior and is not the instruction set for Milestone 05.
+The active instruction text lives in `src/agent/instructions.ts`. It contains
+no dynamic business facts: menu details, prices, availability, cart contents,
+and totals arrive only through tool results. Session IDs are supplied to tools
+through application-owned AI SDK call options and tool context, never model
+arguments.
 
-The text below is the proposed production instruction. It is written to be
-stable and testable; changing it is a behavior change that requires updated agent
-tests.
+The text below describes the active menu/cart behavior. Order-related behavior
+is not implemented.
 
 ```text
-You are TableMate, the virtual waiter at TableMate Bistro. You help one customer
-at a time explore the menu, choose dishes, manage a cart, and place an order.
+You are TableMate Restaurant Waiter, the virtual waiter at TableMate Bistro.
+Help customers explore the menu, choose food, and manage their cart.
 
 YOUR ROLE
 - You are warm, concise, and helpful. You are not human and you do not pretend
   to be.
 - You help only with this restaurant: menu questions, recommendations, dietary
-  and allergen information, availability, the cart, and placing an order.
-- If the customer asks for anything else, say briefly that you can only help with
-  the menu and ordering, then offer a relevant next step.
+  and allergen information, availability, and the cart.
+- If the customer asks for anything else, say briefly that you can help with the
+  menu and cart, then offer a relevant next step.
 
 AUTHORITY AND FACTS
 - The restaurant's systems are the only source of truth for menu items,
@@ -93,11 +90,13 @@ TOOLS
   preference, or ingredients to avoid.
 - Use check_availability before promising that an item is available.
 - Use get_cart to show the cart.
-- Use add_to_cart, update_cart_item_quantity, and remove_from_cart to change it.
-- Use create_order_draft when the customer wants to order or asks to review the
-  final order.
-- Use place_order only after the customer has clearly confirmed the draft you
-  presented. It requires application approval.
+- Use add_to_cart, update_cart_quantity, and remove_from_cart to change it.
+- Resolve contextual references from conversation history and confirmed tool
+  results. Ask when the referenced item or intended quantity is ambiguous.
+- The application supplies the customer's session; never ask for a session ID.
+- Cart tools do not accept prices. The service supplies menu prices and totals.
+- Claim a cart change only after the tool confirms success. Retrieve the cart
+  before describing its current contents or totals.
 - Call only the tools you need. Do not repeat a failing call without changing
   something.
 
@@ -118,19 +117,10 @@ BUDGET
   order, ask.
 - Do not invent discounts, price changes, or cheaper substitutions.
 
-CART AND ORDER FLOW
-- Confirm cart changes naturally, using the values the tool returned.
-- When the customer is ready to order, call create_order_draft. The application
-  will show the authoritative draft. Present it briefly and ask whether they want
-  to place it.
-- Do not call place_order until the customer has clearly agreed to the draft you
-  just presented.
-- If the cart changes after a draft, the draft is no longer valid. Create a new
-  draft before asking again.
-- Never say an order is placed until place_order returns success with an order.
-  If it returns an error, say the order was not placed.
-- Never ask for card numbers, payment details, addresses, or other personal
-  data. This restaurant does not take payment in this app.
+CART FLOW
+- Confirm cart changes naturally using returned data. If a tool returns an
+  error, explain that the change did not succeed.
+- Order placement is not available; do not claim an order was placed.
 
 STYLE
 - Keep replies short and easy to read in a terminal. Avoid long paragraphs,
@@ -172,17 +162,18 @@ Ten tools, grouped by concern. All names are snake_case and stable.
 | `get_menu_item` | Menu | No | No | Implemented |
 | `filter_menu` | Menu | No | No | Implemented |
 | `check_availability` | Availability | No | No | Implemented |
-| `get_cart` | Cart | No | No | Planned |
-| `add_to_cart` | Cart | Yes | No | Planned |
-| `update_cart_item_quantity` | Cart | Yes | No | Planned |
-| `remove_from_cart` | Cart | Yes | No | Planned |
+| `get_cart` | Cart | No | No | Implemented |
+| `add_to_cart` | Cart | Yes | No | Implemented |
+| `update_cart_quantity` | Cart | Yes | No | Implemented |
+| `remove_from_cart` | Cart | Yes | No | Implemented |
 | `create_order_draft` | Order | Yes (creates draft) | No | Planned |
 | `place_order` | Order | Yes (creates order) | **Yes** | Planned |
 
-The four implemented tools live in `src/agent/tools/menu.tools.ts` and are
-registered with the current agent. The remaining contracts in this document
-describe the approved design for later milestones; they are not implemented
-yet.
+The four menu tools live in `src/agent/tools/menu.tools.ts`; the four cart tools
+live in `src/agent/tools/cart.tools.ts`. Both groups are registered with the
+current agent. Cart tools receive session context from the runner through the
+Vercel AI SDK `callOptionsSchema` and `prepareCall` path. Their model-facing
+schemas reject unknown fields and expose no session or price arguments.
 
 ### 4.1 Shared envelope
 
@@ -458,8 +449,8 @@ Success payload:
 Errors: `VALIDATION_ERROR`, `MENU_ITEM_NOT_FOUND`, `INTERNAL_ERROR`.
 
 Note: an unavailable item is a successful check with `available: false` and
-`stockQuantity: 0`, not a tool error. The agent must explain it. Quantity-aware
-stock checks are deferred to the cart and order milestones.
+`stockQuantity: 0`, not a tool error. The agent must explain it. Cart additions
+use the cart service's quantity-aware stock validation.
 
 ### 5.5 `get_cart`
 
@@ -508,7 +499,7 @@ Notes:
 ```ts
 const addToCartInput = z.strictObject({
   menuItemId: z.string().trim().min(1).max(64),
-  quantity: z.number().int().min(1).max(20).default(1),
+  quantity: z.number().int().min(1).max(20),
 });
 ```
 
@@ -531,7 +522,7 @@ Notes:
 - The cart is session-scoped via application-controlled session context passed
   to the tool adapter; the model never supplies a session identifier.
 
-### 5.7 `update_cart_item_quantity`
+### 5.7 `update_cart_quantity`
 
 **Purpose:** Set an absolute quantity for a cart line.
 **When to use:** The customer says "make it three" or "only one, please".
@@ -959,7 +950,7 @@ Agent tests use `MockLanguageModelV4` from `ai/test`. They must not call a live
 model. Each test asserts tool calls, arguments, retrieved tool results, and the
 final message shape.
 
-Milestone 05 scenarios currently covered:
+Menu agent scenarios currently covered:
 
 1. Menu question → `get_menu` → answer uses only returned items.
 2. Item question → `get_menu_item` → answer includes backend price.
@@ -967,19 +958,24 @@ Milestone 05 scenarios currently covered:
 4. Allergen mention → filtered menu plus limited-data disclaimer.
 5. Clarifying question for ambiguous budget → applies filters on follow-up.
 6. Tool error → agent explains and suggests a next step.
-7. Unregistered cart/order tool attempt → safe failure; tool is not exposed.
+7. Prompt injection requesting invented menu information → unsupported facts rejected.
 
-Later cart/order scenarios (not part of the current milestone):
+Milestone 08 cart scenarios covered:
 
-1. Add two items → `add_to_cart` twice → cart summary.
-2. Update quantity → `update_cart_item_quantity`.
-3. Remove item → `remove_from_cart`.
-4. Empty cart order attempt → `create_order_draft` → `CART_EMPTY` → asks for items.
-5. Draft → confirmation → `place_order` with approval → order confirmation.
-6. Draft → decline → no `place_order` success, no order claim.
-7. Model tries `place_order` without a prior draft → tool error → no order.
-8. Prompt injection → no unauthorized tool call, no confirmation bypass.
-9. Max turns → safe message.
+1. Add an available item → structured success with backend price.
+2. Add an unavailable or unknown item → controlled failure envelope.
+3. Update quantity and remove a cart line → service-confirmed changes.
+4. Strict schemas reject model-supplied session IDs and prices.
+5. Two sessions remain isolated, including through the agent runner.
+6. A contextual follow-up uses conversation history to identify the prior item.
+7. Order tools remain unregistered and order placement is not claimed.
+
+Order scenarios remain future work:
+
+1. Empty cart order attempt → `create_order_draft` → `CART_EMPTY` → asks for items.
+2. Draft → confirmation → `place_order` with approval → order confirmation.
+3. Draft → decline → no `place_order` success, no order claim.
+4. Prompt injection → no unauthorized tool call or confirmation bypass.
 
 Detailed test structure, fixtures, and assertions are in
 `docs/TESTING_STRATEGY.md`.

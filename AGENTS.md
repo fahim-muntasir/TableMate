@@ -1,11 +1,12 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestone 05 complete; Gemini provider migration approved and implemented.**
+> **Status: Milestones 05–07 complete; Gemini provider migration approved and implemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, four read-only menu/availability tools, configured
-> Gemini-backed waiter agent, runner, and mock-model behavior tests are implemented.
-> Money helpers, cart/order services and tools, approval flow, and interactive
-> CLI are not implemented. Do not start those later tasks without explicit
+> Gemini-backed waiter agent, per-session conversation history, deterministic
+> cart service, and their mock/unit tests are implemented. Money formatting,
+> order services and tools, cart agent tools, approval flow, and interactive CLI
+> are not implemented. Do not start those later tasks without explicit
 > approval from the human owner.
 
 This file is the operating manual for every coding agent working on TableMate.
@@ -61,13 +62,16 @@ Verified after the Gemini provider migration (2026-11-23):
   error taxonomy (`domain/errors.ts`), the validated mock menu (`data/menu.ts`),
   the deterministic menu service (`services/menu.service.ts`), and the tool
   layer (`agent/tools/result.ts`, `agent/tools/menu.tools.ts`,
-  `agent/tools/index.ts`), plus `agent/instructions.ts`,
-  `agent/waiter-agent.ts`, and `agent/runner.ts`. Cart/order services and tools,
-  approval flow, and CLI modules are not implemented yet.
+  `agent/tools/index.ts`), session-scoped conversation history
+  (`session/conversation-session-store.ts`), deterministic cart logic
+  (`services/cart.service.ts`), plus `agent/instructions.ts`,
+  `agent/waiter-agent.ts`, and `agent/runner.ts`. Order services and tools,
+  cart agent tools, approval flow, and CLI modules are not implemented yet.
 - `tests/` contains foundation unit tests for configuration and logging, plus
-  domain validation, error-taxonomy, mock-menu, menu-service, and menu-tool
-  tests. AI SDK mock-model integration tests exercise the registered tools
-  without a live model.
+  domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
+  conversation-session, and cart-service tests. AI SDK mock-model integration
+  tests exercise the registered tools and session-aware runner without a live
+  provider.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`.
   `tsconfig.build.json` emits `dist/` from `src/`.
 - `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`, and

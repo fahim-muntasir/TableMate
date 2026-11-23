@@ -6,9 +6,9 @@ recommendations, manage a cart, and place an order after explicit confirmation.
 
 ## Development status
 
-**Milestone 05 is implemented:** the TableMate Restaurant Waiter agent uses the
-read-only menu tools and configurable model, with scripted behavior coverage.
-The interactive terminal UI and cart/order workflow are not implemented yet.
+**Milestones 05–08 are implemented:** the Gemini-backed TableMate waiter has
+session-scoped conversation history, deterministic cart business logic, and
+session-bound cart tools. Order workflow and terminal UI are not implemented.
 
 Implemented and verified:
 
@@ -26,19 +26,23 @@ Implemented and verified:
 - a deterministic menu service for listing, filtering, and retrieving items by
   category, budget, spicy/vegetarian preference, excluded ingredients, text
   query, and availability,
-- four read-only agent tools built with the Vercel AI SDK `tool()` API:
-  `get_menu`, `get_menu_item`, `filter_menu`, and `check_availability`, each
+- an in-memory `ConversationSessionStore` that isolates Vercel AI SDK message
+  history by customer session, and a deterministic `CartService` that stores
+  session-keyed item quantities, checks availability and stock, and derives
+  prices and totals from `MenuService`,
+- menu and cart agent tools built with the Vercel AI SDK `tool()` API, each
   validating input with Zod and returning the shared `{ ok, data }` or
-  `{ ok, error }` envelope.
-- a single `TableMate Restaurant Waiter` agent with separate, menu-only system
+  `{ ok, error }` envelope. Cart ownership comes from trusted application
+  context; model arguments cannot contain session IDs or prices.
+- a single `TableMate Restaurant Waiter` agent with separate menu and cart
   instructions, a safe tool-loop runner configured through `GEMINI_MODEL`, and mocked
   tests for menu retrieval, recommendations, availability, allergen filtering,
   clarification, tool errors, and unregistered tools.
 
-Not implemented yet: money helpers, cart and order services, order
-confirmation, cart and order tools, and the interactive terminal UI. The entry
-point constructs the agent and reports readiness; interactive turns are not
-available until the terminal UI milestone.
+Not implemented yet: money formatting helpers, order services, order
+confirmation, and the interactive terminal UI. The entry point
+constructs the agent and reports readiness; interactive turns are not available
+until the terminal UI milestone.
 
 ## Requirements
 
@@ -129,6 +133,8 @@ src/
   domain/types.ts     Zod schemas and inferred domain types
   domain/errors.ts    Domain error taxonomy and safe messages
   services/menu.service.ts Deterministic menu reads and filtering
+  services/cart.service.ts Deterministic session-scoped cart operations
+  session/conversation-session-store.ts In-memory conversation histories
   agent/tools/result.ts    Tool result envelope and error mapping
   agent/tools/menu.tools.ts Menu and availability tools
   agent/tools/index.ts     Tool-layer exports
@@ -144,6 +150,7 @@ tests/
   unit/domain/        Domain validation and error tests
   unit/logging/       Logger tests
   unit/services/      Service tests
+  unit/session/       Conversation-session isolation tests
   unit/agent/tools/   Tool contract and envelope tests
   integration/agent/  Mock-model tool execution tests
 ```

@@ -2,12 +2,15 @@ import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import { WAITER_INSTRUCTIONS } from '../../../src/agent/instructions.js';
 import { createWaiterRunner } from '../../../src/agent/runner.js';
-import { createMenuTools } from '../../../src/agent/tools/index.js';
+import { createCartTools, createMenuTools } from '../../../src/agent/tools/index.js';
+import { createCartService } from '../../../src/services/cart.service.js';
 import { createMenuService } from '../../../src/services/menu.service.js';
 import { createConversationSessionStore } from '../../../src/session/conversation-session-store.js';
 import { filterMenuParameters } from '../../../src/agent/tools/menu.tools.js';
 
-const tools = createMenuTools({ menuService: createMenuService() });
+const menuService = createMenuService();
+const cartService = createCartService(menuService);
+const allTools = { ...createMenuTools({ menuService }), ...createCartTools({ cartService }) };
 type MockResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
 let nextSessionNumber = 100;
 
@@ -18,7 +21,7 @@ function createRunner(model: MockLanguageModelV4) {
   });
   const sessionId = sessionStore.createSession().sessionId;
   return {
-    runner: createWaiterRunner({ tools, model, sessionStore }),
+    runner: createWaiterRunner({ tools: allTools, model, sessionStore }),
     sessionId,
   };
 }
@@ -173,8 +176,47 @@ describe('TableMate Gemini agent behavior', () => {
   });
 
   it('keeps tools limited to menu lookup and does not expose ordering operations', () => {
-    expect(Object.keys(tools).sort()).toEqual([
-      'check_availability', 'filter_menu', 'get_menu', 'get_menu_item',
+    expect(Object.keys(allTools).sort()).toEqual([
+      'add_to_cart', 'check_availability', 'filter_menu', 'get_cart', 'get_menu',
+      'get_menu_item', 'remove_from_cart', 'update_cart_quantity',
     ]);
+  });
+
+  it('passes trusted session context to cart tools and preserves session isolation', async () => {
+    const model = new MockLanguageModelV4({
+      doGenerate: [toolCall('add_to_cart', JSON.stringify({ menuItemId: 'chicken_shashlik', quantity: 2 })), response('Added two items.')],
+    });
+    const { runner, sessionId } = createRunner(model);
+    const otherSessionId = 'session_00000000-0000-4000-8000-000000000999';
+    const result = await runner.runTurn('Add two of chicken_shashlik.', sessionId);
+
+    expect(result.ok).toBe(true);
+    expect(cartService.getCart(sessionId).lines).toMatchObject([
+      { menuItemId: 'chicken_shashlik', quantity: 2 },
+    ]);
+    expect(cartService.getCart(otherSessionId).lines).toEqual([]);
+    expect(model.doGenerateCalls).toHaveLength(2);
+    expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).not.toContain('sessionId');
+  });
+
+  it('uses prior conversation context for a follow-up cart addition', async () => {
+    const model = new MockLanguageModelV4({
+      doGenerate: [
+        toolCall('add_to_cart', JSON.stringify({ menuItemId: 'vegetable_samosa', quantity: 1 })),
+        response('Added one vegetable samosa.'),
+        toolCall('add_to_cart', JSON.stringify({ menuItemId: 'vegetable_samosa', quantity: 2 })),
+        response('Added two more vegetable samosas.'),
+      ],
+    });
+    const { runner, sessionId } = createRunner(model);
+
+    await runner.runTurn('Add a vegetable samosa.', sessionId);
+    const followup = await runner.runTurn('Add two more of those.', sessionId);
+
+    expect(followup.ok).toBe(true);
+    expect(cartService.getCart(sessionId).lines).toMatchObject([
+      { menuItemId: 'vegetable_samosa', quantity: 3 },
+    ]);
+    expect(JSON.stringify(model.doGenerateCalls[2]?.prompt)).toContain('Add a vegetable samosa.');
   });
 });

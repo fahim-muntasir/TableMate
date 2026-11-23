@@ -60,7 +60,7 @@ export function mapRunnerError(_error: unknown): RunnerErrorMapping {
 
 /** Runs one turn through the AI SDK agent and keeps its conversation in process. */
 export class WaiterRunner {
-  readonly agent: ToolLoopAgent<never, ToolSet>;
+  readonly agent: ToolLoopAgent<{ sessionId: string }, ToolSet>;
   readonly #logger: Logger | undefined;
   readonly #sessionStore: ConversationSessionStore;
   readonly #maxTurns: number;
@@ -148,6 +148,7 @@ export class WaiterRunner {
     try {
       const result = await this.agent.generate({
         messages: [...session.messages, { role: 'user', content: input }],
+        options: { sessionId },
       });
 
       if (
