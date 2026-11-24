@@ -1,6 +1,6 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 05–11 complete through the interactive CLI and deterministic order approval; payments remain unimplemented.**
+> **Status: Milestones 05–12 complete through the interactive CLI, deterministic order approval, and full MVP integration testing; payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
@@ -70,7 +70,10 @@ Verified after the Gemini provider migration (2026-11-23):
   domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
   conversation-session, cart, order, and approval tests. CLI tests inject
   streams; AI SDK mock-model integration tests exercise tools and complete
-  runner/CLI workflows without a live provider.
+  runner/CLI workflows without a live provider. Milestone 12 adds deterministic
+  full-MVP scenario tests, independent order-workflow and cart-draft
+  invalidation integration tests, session-isolation coverage, and safe
+  error-handling assertions.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`.
   `tsconfig.build.json` emits `dist/` from `src/`.
 - `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`, and

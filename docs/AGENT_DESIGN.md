@@ -1,8 +1,8 @@
 # TableMate — Agent Design
 
-**Status:** Milestones 05–11 implemented: menu/cart tools, order preparation,
-session-scoped history, application-owned confirmation, and an interactive CLI.
-Payment remains future work.
+**Status:** Milestones 05–12 implemented: menu/cart tools, order preparation,
+session-scoped history, application-owned confirmation, an interactive CLI, and
+deterministic full MVP integration coverage. Payment remains future work.
 **Version:** 1.6
 **Date:** 2026-11-24
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,

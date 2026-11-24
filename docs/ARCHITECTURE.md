@@ -1,8 +1,9 @@
 # TableMate — System Architecture
 
-**Status:** Milestones 05–11 implemented: Gemini-backed waiter agent, menu/cart
-tools, session history, order management, application-owned approval, and
-interactive terminal REPL. Payment processing remains future work.
+**Status:** Milestones 05–12 implemented: Gemini-backed waiter agent, menu/cart
+tools, session history, order management, application-owned approval,
+interactive terminal REPL, and deterministic full MVP integration coverage.
+Payment processing remains future work.
 **Version:** 2.0
 **Date:** 2026-11-24
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,

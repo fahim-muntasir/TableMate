@@ -6,10 +6,11 @@ recommendations, manage a cart, and place an order after explicit confirmation.
 
 ## Development status
 
-**Milestones 01–11 are implemented:** the Gemini-backed TableMate waiter has
+**Milestones 01–12 are implemented:** the Gemini-backed TableMate waiter has
 session-scoped conversation history, deterministic cart and order services,
-session-bound tools, an application-owned order approval flow, and an interactive
-terminal experience. Payment processing is not implemented.
+session-bound tools, an application-owned order approval flow, an interactive
+terminal experience, and end-to-end MVP integration coverage. Payment
+processing is not implemented.
 
 Implemented; automated test coverage is in place:
 
@@ -44,6 +45,10 @@ Implemented; automated test coverage is in place:
   cancellation, and cart-clear behavior; no model-callable confirmation tool.
 - plain-text cart panels formatted from backend prices and totals, plus an
   application-rendered order summary with an exact confirmation prompt.
+- deterministic full-MVP integration tests covering recommendations, cart
+  changes, order lifecycle transitions, rejection, confirmation, duplicate
+  confirmation, concurrent customer sessions, availability changes, and safe
+  error handling with mocked models only.
 
 The application maintains order and approval state in process memory; process
 restart discards it. Each process starts one new conversation session. Confirm

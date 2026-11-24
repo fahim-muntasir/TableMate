@@ -1,9 +1,9 @@
 # TableMate — Implementation Plan
 
-**Status:** Approved. Milestones 05–11 are implemented, including the Gemini
-provider, order approval workflow, and interactive terminal. Historical tasks
-below describe the original plan and may be superseded by approved milestone
-decisions.
+**Status:** Approved. Milestones 05–12 are implemented, including the Gemini
+provider, order approval workflow, interactive terminal, and full MVP
+integration tests. Historical tasks below describe the original plan and may be
+superseded by approved milestone decisions.
 **Version:** 1.4
 **Date:** 2026-11-24
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
@@ -973,3 +973,29 @@ descriptions above.
 - Installed runtime versions: `ai@7.0.179` and `@ai-sdk/google@4.0.124`.
 - Verify runtime changes with `npm run typecheck`, `npm test`, and
   `npm run build`.
+
+---
+
+## 18. Milestone 12 — Full MVP integration testing
+
+**Status:** Implemented. Testing-only milestone; no production architecture or
+dependencies changed.
+
+The milestone exercises the complete customer flow with the real menu, cart,
+order, approval, session, tool, and runner implementations. External model calls
+are deterministic `MockLanguageModelV4` responses from `ai/test`; no test
+requires a live provider or API key.
+
+- `tests/integration/mvp/full-mvp.integration.test.ts` covers recommendations,
+  spicy/budget filtering, multiple cart additions, quantity updates and
+  removals, order summary, rejection, confirmation, duplicate confirmation,
+  concurrent sessions, availability changes while pending, invalid sessions,
+  empty-cart ordering, cross-session order access, and safe provider failure.
+- `tests/integration/order-workflow.test.ts` covers the backend lifecycle and
+  approval workflow independently of the model.
+- `tests/integration/cart-draft-invalidation.test.ts` covers stale-draft
+  rejection and atomic failed mutations.
+
+A dedicated composition-root startup test remains deferred as documented in
+`docs/TESTING_STRATEGY.md`; configuration validation is covered by unit tests
+and the application is exercised manually with `npm run dev`.

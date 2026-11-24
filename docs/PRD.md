@@ -1,7 +1,8 @@
 # TableMate — Product Requirements Document (PRD)
 
-**Status:** Approved scope; Phase 0 and the Phase 1 menu work complete, with the
-read-only menu tools implemented
+**Status:** Approved scope; Milestones 01–12 implemented, with deterministic
+menu, cart, order, approval, CLI, and full MVP integration coverage complete.
+Payment processing remains out of scope.
 **Version:** 1.3
 **Date:** 2026-11-23
 **Owner:** Human project owner
