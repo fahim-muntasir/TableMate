@@ -1,9 +1,9 @@
 # TableMate — Technical Decisions
 
-**Status:** Milestones 05–10 implemented. Individual ADR statuses
+**Status:** Milestones 05–12 implemented. Individual ADR statuses
 are listed in the decision index.
-**Version:** 1.4
-**Date:** 2026-11-23
+**Version:** 1.5
+**Date:** 2026-11-24
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -34,10 +34,10 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-001 | One agent, one restaurant, one session per process | Proposed |
 | ADR-002 | Layered architecture with deterministic services | Proposed |
 | ADR-003 | Tools are thin adapters with a standard result envelope | Proposed |
-| ADR-004 | Session identity comes only from `RunContext` | Proposed |
-| ADR-005 | Drafts are immutable priced snapshots | Proposed |
+| ADR-004 | Session identity comes only from application tool context | Accepted (Milestone 09) |
+| ADR-005 | Drafts are immutable priced snapshots | Accepted (Milestone 10) |
 | ADR-006 | Application-owned direct customer confirmation | Accepted (Milestone 10) |
-| ADR-007 | Idempotency keyed by draft ID and draft version | Proposed |
+| ADR-007 | Order identity and repeat-confirmation rejection | Accepted (Milestone 10) |
 | ADR-008 | In-memory state with synchronous service mutations | Proposed |
 | ADR-009 | Integer minor units and BDT only | Accepted (Phase 1) |
 | ADR-010 | Conversation memory is separate from business state | Proposed |
@@ -133,7 +133,7 @@ must be predictable, compact, and safe.
 **Decision.** Every tool:
 
 1. validates input with a strict Zod schema,
-2. reads `sessionId` from `RunContext`,
+2. reads `sessionId` from validated application tool context (`contextSchema`),
 3. calls exactly one service method,
 4. returns `{ ok: true, data }` or
    `{ ok: false, error: { code, message, retryable } }`.
@@ -157,15 +157,16 @@ Tools accept no session, price, total, discount, or confirmation token.
 
 ---
 
-## 6. ADR-004 — Session identity comes only from `RunContext`
+## 6. ADR-004 — Session identity comes only from application tool context
 
 **Context.** A model can be tricked into supplying any session ID. Accepting one
 would break isolation.
 
-**Decision.** Tool schemas have no `sessionId` field. Tools read
-`runContext.context.sessionId`. Services require a session ID argument supplied
-by the tool. Unknown sessions throw `SESSION_NOT_FOUND`. Cross-session draft
-lookups return `DRAFT_NOT_FOUND` to avoid leaking existence.
+**Decision.** Tool schemas have no `sessionId` field. Tools read the session from
+the AI SDK tool execution context declared by the application's
+`contextSchema`. Services require a session ID argument supplied by the tool.
+Malformed session IDs throw `VALIDATION_ERROR`. Cross-session order lookups
+return `ORDER_NOT_FOUND` to avoid leaking existence.
 
 **Alternatives considered.**
 
@@ -177,8 +178,8 @@ lookups return `DRAFT_NOT_FOUND` to avoid leaking existence.
 
 **Consequences.**
 
-- Tools are slightly less convenient to call in isolation; tests construct a
-  `RunContext` or call services directly.
+- Tools are slightly less convenient to call in isolation; tests construct the
+  tool context or call services directly.
 - Session isolation is testable and explicit.
 
 ---
@@ -188,10 +189,13 @@ lookups return `DRAFT_NOT_FOUND` to avoid leaking existence.
 **Context.** A customer confirms specific contents at a specific price. If the
 cart or menu changes underneath, the confirmation is meaningless.
 
-**Decision.** `create_order_draft` snapshots line names, unit prices, quantities,
-line totals, item count, subtotal, total, currency, and a cart fingerprint. The
-draft is immutable. A cart mutation or a newer draft marks the open draft
-`stale`. Only an `open` draft can be placed.
+**Decision.** `create_order_draft` creates an order in status `DRAFT` and
+snapshots line names, unit prices, quantities, line totals, item count,
+subtotal, total, currency, and a cart fingerprint. The snapshot is immutable. A
+later cart mutation makes it stale; `validateOrder` and `confirmOrder` compare
+the current cart fingerprint and reject a mismatch with `ORDER_STALE`. Staleness
+is a check, not a stored status. Only a validated `PENDING_CONFIRMATION` order
+can be confirmed.
 
 **Alternatives considered.**
 
@@ -204,7 +208,8 @@ draft is immutable. A cart mutation or a newer draft marks the open draft
 **Consequences.**
 
 - A price change requires a new draft.
-- Stale drafts are a normal, expected state, not an error condition in the UI.
+- A stale draft is reported as `ORDER_STALE` and requires a new draft; the cart
+  is never cleared as a side effect.
 - Draft storage is slightly larger; irrelevant in memory.
 
 ---
@@ -238,15 +243,19 @@ services. All state is in memory and is lost on process restart.
 
 ---
 
-## 9. ADR-007 — Idempotency keyed by draft ID and draft version
+## 9. ADR-007 — Order identity and repeat-confirmation rejection
 
-**Context.** Users repeat "yes". Networks retry. A duplicate order is a serious
-bug.
+**Context.** Users repeat "yes". Networks retry. A duplicate confirmation is a
+serious bug.
 
-**Decision.** The idempotency key is `draftId + ':' + draftVersion`. If an order
-already exists for the key, `placeOrder` returns it with `alreadyPlaced: true`
-instead of creating another. The grant is single-use, and the draft transitions
-to `placed` before returning.
+**Decision.** The order ID (`ord_` prefix) is the identity; there is no separate
+draft ID or draft version. Confirmation is a single synchronous transition from
+`PENDING_CONFIRMATION` to `CONFIRMED` guarded by a single-use grant. Repeating a
+confirmation for an already-confirmed order is rejected with
+`ORDER_ALREADY_CONFIRMED`; a cancelled order is rejected with `ORDER_CANCELLED`;
+a used grant is rejected with `CONFIRMATION_ALREADY_USED`. No path creates a
+second order for the same snapshot, and the cart is cleared only on the single
+successful transition.
 
 **Alternatives considered.**
 
@@ -254,12 +263,15 @@ to `placed` before returning.
   ordered twice at different times.
 - A client-supplied request ID: rejected; the model must not supply
   authorization-adjacent values, and the CLI does not need one.
+- Returning the existing order on a repeat confirmation: rejected; it would make
+  a failed client retry indistinguishable from a fresh success and weaken the
+  single-use guarantee.
 - No idempotency, rely on UI: rejected; not a guarantee.
 
 **Consequences.**
 
-- Replays are safe and observable.
-- A draft can produce at most one order for its lifetime.
+- Replays are safe and observable as deterministic errors.
+- A confirmed order can never be confirmed again.
 - Sequential orders require a new draft, which is the intended flow.
 
 ---
@@ -271,9 +283,8 @@ transactions, and failure modes.
 
 **Decision.** Store sessions, carts, drafts, grants, and orders in an in-memory
 `Map`. Service methods are synchronous and complete their check-and-commit
-without `await`. Order placement validates and commits in one synchronous
-sequence. SDK tool execution is serialized with
-`maxFunctionToolConcurrency: 1`.
+without `await`. Order confirmation validates and commits in one synchronous
+sequence. SDK tool execution is serialized with `toolCallConcurrency: 1`.
 
 **Alternatives considered.**
 
@@ -299,9 +310,9 @@ sequence. SDK tool execution is serialized with
 totals. The MVP restaurant prices are in Bangladeshi taka (BDT).
 
 **Decision.** All amounts are integer BDT minor units (poisha); 100 poisha =
-BDT 1. A `Currency` type is fixed to `'BDT'`. Formatting happens only in
-`src/domain/money.ts` and the CLI renderer. There is no tax, tip, or service
-charge; `totalCents === subtotalCents`.
+BDT 1. A `Currency` type is fixed to `'BDT'`. Arithmetic lives with the domain
+schemas and services; BDT formatting happens only in `src/cli/render.ts`. There
+is no tax, tip, or service charge; `totalCents === subtotalCents`.
 
 **Alternatives considered.**
 

@@ -23,6 +23,18 @@ describe('order agent tools', () => {
     expect(validateOrderParameters.safeParse({ orderId: ORDER_ID, priceCents: 1 }).success).toBe(false);
   });
 
+  it('registers every order tool with provider-strict schemas', () => {
+    const menuService = createMenuService();
+    const cartService = createCartService(menuService);
+    const approvalService = createOrderApprovalService();
+    const orderService = createOrderService({ cartService, menuService, approvalService });
+    const tools = createOrderTools({ orderService });
+
+    for (const definition of Object.values(tools)) {
+      expect(definition.strict).toBe(true);
+    }
+  });
+
   it('creates and validates orders from trusted application context only', async () => {
     const menuService = createMenuService();
     const cartService = createCartService(menuService);

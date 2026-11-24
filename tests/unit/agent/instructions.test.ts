@@ -25,10 +25,22 @@ describe('waiter instructions', () => {
     );
   });
 
-  it('requires dietary and allergen care', () => {
-    expect(WAITER_INSTRUCTIONS).toMatch(/Take explicit dietary restrictions seriously/i);
+  it('requires dietary and allergen care using backend facts', () => {
+    expect(WAITER_INSTRUCTIONS).toMatch(/Use filter_menu for vegetarian, spicy, budget, and ingredient-exclusion/i);
+    expect(WAITER_INSTRUCTIONS).toMatch(/dietaryTags and allergens returned by menu tools/i);
     expect(WAITER_INSTRUCTIONS).toMatch(/Never guarantee allergy safety/i);
     expect(WAITER_INSTRUCTIONS).toMatch(/limited mock data/i);
+  });
+
+  it('forbids collecting payment or sensitive personal data', () => {
+    expect(WAITER_INSTRUCTIONS).toMatch(
+      /Never ask for or accept payment card details, bank details, addresses, or other sensitive personal data/i,
+    );
+    expect(WAITER_INSTRUCTIONS).toMatch(/Payment is not available/i);
+  });
+
+  it('forbids invented discounts and price changes', () => {
+    expect(WAITER_INSTRUCTIONS).toMatch(/Never invent discounts, price changes, or cheaper substitutions/i);
   });
 
   it('requires honest handling of tool failures', () => {

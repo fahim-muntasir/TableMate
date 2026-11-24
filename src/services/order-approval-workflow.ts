@@ -24,11 +24,29 @@ export interface OrderApprovalWorkflowOptions {
   readonly approvalService: OrderApprovalAuthority;
 }
 
+const ALREADY_INACTIVE_ORDER_CODES = new Set(['ORDER_CANCELLED', 'ORDER_INVALID_STATE']);
+
 /** Bridges direct customer input to the one-use application grant and order service. */
 export function createOrderApprovalWorkflow({
   orderService,
   approvalService,
 }: OrderApprovalWorkflowOptions): OrderApprovalWorkflow {
+  /**
+   * Cancellation is idempotent for the workflow. An order can already be
+   * terminal when a late or repeated response arrives; that must not turn an
+   * expired/declined result into an internal failure.
+   */
+  function cancelOrderIfActive(sessionId: string, orderId: string): void {
+    try {
+      orderService.cancelOrder(sessionId, orderId);
+    } catch (error) {
+      if (error instanceof DomainError && ALREADY_INACTIVE_ORDER_CODES.has(error.code)) {
+        return;
+      }
+      throw error;
+    }
+  }
+
   return {
     shouldHandleCustomerResponse(sessionId, response) {
       const normalized = response.trim().toLowerCase();
@@ -46,7 +64,7 @@ export function createOrderApprovalWorkflow({
     cancelPendingOrder(sessionId) {
       const pending = approvalService.getPending(sessionId);
       if (pending === undefined) return;
-      orderService.cancelOrder(sessionId, pending.orderId);
+      cancelOrderIfActive(sessionId, pending.orderId);
       approvalService.clearPending(sessionId, pending.orderId);
     },
 
@@ -57,7 +75,7 @@ export function createOrderApprovalWorkflow({
         if (decision.kind === 'missing') return { kind: 'missing' };
         if (decision.kind === 'resolved') return decision;
         if (decision.kind === 'expired') {
-          orderService.cancelOrder(sessionId, decision.orderId);
+          cancelOrderIfActive(sessionId, decision.orderId);
           approvalService.clearPending(sessionId, decision.orderId);
           return decision;
         }
@@ -68,9 +86,9 @@ export function createOrderApprovalWorkflow({
           };
         }
         if (decision.kind === 'declined') {
-          const order = orderService.cancelOrder(sessionId, decision.orderId);
+          cancelOrderIfActive(sessionId, decision.orderId);
           approvalService.clearPending(sessionId, decision.orderId);
-          return { kind: 'declined', orderId: order.orderId };
+          return { kind: 'declined', orderId: decision.orderId };
         }
 
         approvedOrderId = decision.orderId;

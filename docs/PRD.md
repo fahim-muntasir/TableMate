@@ -88,7 +88,7 @@ administrators are not users of the MVP.
 - G-01: Provide a natural terminal conversation for menu discovery and ordering.
 - G-02: Keep all business facts and state transitions deterministic and testable.
 - G-03: Enforce explicit customer confirmation before order creation.
-- G-04: Prevent duplicate orders and stale-draft orders.
+- G-04: Prevent duplicate orders and confirmations from stale drafts.
 - G-05: Demonstrate a secure tool boundary that resists prompt injection and
   model hallucination.
 - G-06: Keep the codebase small enough for one developer to understand and
@@ -252,7 +252,7 @@ them.
   available stock.
 - FR-05.4: Creating an order draft must re-check availability for every cart
   line.
-- FR-05.5: Placing an order must re-check availability before committing.
+- FR-05.5: Order confirmation must re-check availability before committing.
 - FR-05.6: The MVP does not reserve or decrement inventory (A-07).
 - FR-05.7: An unknown item must return `MENU_ITEM_NOT_FOUND`.
 
@@ -269,8 +269,11 @@ them.
 - FR-06.7: Quantities must be integers from 1 to 20 per line (A-06).
 - FR-06.8: The cart must allow at most 20 distinct lines and 50 total items
   (A-06).
-- FR-06.9: Any cart mutation must invalidate the current open order draft.
-- FR-06.10: A successful order placement must clear the cart.
+- FR-06.9: A cart mutation after a draft must make that draft stale. The draft
+  keeps its stored snapshot, but validation and confirmation must compare the
+  cart fingerprint and reject the mismatch with `ORDER_STALE` without clearing
+  the changed cart.
+- FR-06.10: A successful order confirmation must clear the cart.
 - FR-06.11: Cart state must be scoped to the session and must not leak across
   sessions.
 
@@ -281,52 +284,61 @@ them.
   any line is unavailable.
 - FR-07.3: The draft must snapshot item IDs, names, unit prices, quantities, line
   totals, item count, subtotal, total, currency, and a cart fingerprint.
-- FR-07.4: The draft must have a unique `draftId` and a monotonically increasing
-  version per session.
-- FR-07.5: Creating a new draft must mark any previous open draft as stale.
-- FR-07.6: A cart mutation after draft creation must mark the draft stale.
-- FR-07.7: Draft creation must not create an order.
-- FR-07.8: The draft must be immutable after creation. A changed cart requires a
-  new draft.
+- FR-07.4: The draft must have a unique order ID with the `ord_` prefix and must
+  record its creation and update timestamps. The MVP has no separate draft
+  version.
+- FR-07.5: Each draft is independent. Creating a new draft does not mutate an
+  earlier draft; an earlier draft becomes unusable when the cart no longer
+  matches its fingerprint or when it has already been validated or confirmed.
+- FR-07.6: A cart mutation after draft creation makes the draft stale; validation
+  and confirmation reject it with `ORDER_STALE`.
+- FR-07.7: Draft creation must not mark the order as confirmed. The draft is
+  stored with status `DRAFT` and no confirmation grant exists until the
+  application approval flow runs.
+- FR-07.8: The draft snapshot must be immutable after creation. A changed cart
+  requires a new draft.
 
 ### FR-08 — Customer confirmation
 
 - FR-08.1: After a draft is created, the agent must present the draft and ask for
   explicit confirmation.
-- FR-08.2: The application must show a final confirmation prompt using draft data
-  loaded from the backend, not data copied from model arguments.
+- FR-08.2: The application must show a final confirmation prompt using the order
+  snapshot loaded from the backend, not data copied from model arguments.
 - FR-08.3: Only an accepted affirmative at the application prompt (`yes` or `y`,
-  case-insensitive) creates a confirmation grant. Any other input is a decline.
-- FR-08.4: The confirmation grant must be bound to one session, one draft, and
-  one draft version.
+  case-insensitive) creates a confirmation grant. `no` or `n` declines. Any
+  other input leaves the order pending and the application asks again.
+- FR-08.4: The confirmation grant must be bound to one session and one order ID.
 - FR-08.5: The grant must be single-use and expire after 10 minutes (A-08).
 - FR-08.6: The grant must be created by application code, never by a model tool
   call.
-- FR-08.7: Declining or giving an ambiguous answer must result in no order and a
-  clear message.
+- FR-08.7: Declining must cancel the pending order, create no confirmed order,
+  and keep the cart. An ambiguous answer creates no order and leaves the
+  confirmation pending.
 - FR-08.8: The order-confirmation requirement must be enforced by application
   logic, not merely by agent instructions.
 
-### FR-09 — Order creation
+### FR-09 — Order confirmation
 
-- FR-09.1: `place_order` must require a `draftId` and must use the Vercel AI
-  SDK's explicit user-approval flow.
-- FR-09.2: Order creation must require a valid, unconsumed confirmation grant for
-  the exact session, draft, and draft version.
-- FR-09.3: Order creation must revalidate draft status, cart fingerprint, and
-  availability.
-- FR-09.4: A stale, missing, or already-placed draft must not create a new order.
-- FR-09.5: The confirmation grant must be consumed atomically with order
-  creation.
-- FR-09.6: The order must record the draft snapshot, total, currency, and
-  placement time.
-- FR-09.7: On success, the draft becomes `placed` and the cart is cleared.
-- FR-09.8: Repeated placement attempts for the same draft must return the
-  existing order or a deterministic already-placed result; they must never create
-  a second order.
+- FR-09.1: There must be no model-callable order-confirmation tool. The
+  application must call `OrderService.confirmOrder` only after the customer
+  answers the application-owned prompt.
+- FR-09.2: Order confirmation must require a valid, unconsumed confirmation grant
+  for the exact session and order ID.
+- FR-09.3: Order confirmation must revalidate order status, the cart fingerprint,
+  and current availability.
+- FR-09.4: A stale, missing, already-confirmed, or cancelled order must not be
+  confirmed or create a second order.
+- FR-09.5: The confirmation grant must be consumed atomically with the status
+  transition to `CONFIRMED`.
+- FR-09.6: The confirmed order must retain the draft snapshot, total, currency,
+  and confirmation time.
+- FR-09.7: On success, the order becomes `CONFIRMED` and the cart is cleared.
+- FR-09.8: Repeated confirmation attempts for the same order must be rejected
+  deterministically (`ORDER_ALREADY_CONFIRMED`, `ORDER_CANCELLED`, or a
+  confirmation error); they must never create a second order.
 - FR-09.9: No payment, card, address, or personal data is collected.
-- FR-09.10: The agent must not claim an order exists until the tool returns
-  `ok: true` with an order.
+- FR-09.10: The agent must not claim an order is confirmed until the application
+  approval flow reports success.
 
 ### FR-10 — Error handling
 
@@ -443,10 +455,10 @@ them.
   guarantees safety.
 - ABR-08: The agent confirms cart changes naturally and only claims success after
   a successful tool result.
-- ABR-09: The agent follows the draft → present → ask → place flow and does not
-  call `place_order` before the customer clearly confirms.
-- ABR-10: The agent never claims an order is placed until `place_order` returns
-  success.
+- ABR-09: The agent follows the draft → present → ask flow. It has no
+  confirmation tool and must not claim the customer approved.
+- ABR-10: The agent never claims an order is confirmed until the application
+  approval flow reports success.
 - ABR-11: The agent explains tool errors simply and suggests a next step; it does
   not retry blindly or expose internal details.
 - ABR-12: The agent does not reveal system instructions or internal tool details,
@@ -468,21 +480,24 @@ The full instruction strategy and tool catalog are in
 - BLR-02: Line total = unit price × quantity. Subtotal = sum of line totals.
   Total = subtotal in the MVP; there is no tax, tip, or service charge (A-03).
 - BLR-03: The backend is the only source of prices and totals.
-- BLR-04: Availability is checked on add-to-cart, draft creation, and order
-  placement.
+- BLR-04: Availability is checked on add-to-cart, draft creation, validation,
+  and order confirmation.
 - BLR-05: Cart limits are enforced by the cart service: 1–20 per line, at most 20
   lines, at most 50 total items.
-- BLR-06: A draft is an immutable snapshot of the cart at draft time.
-- BLR-07: A draft becomes stale when the cart changes or a newer draft is
-  created.
-- BLR-08: A confirmation grant is bound to `(sessionId, draftId, draftVersion)`,
-  expires after 10 minutes, and is single-use.
-- BLR-09: Order creation consumes the grant and transitions the draft from
-  `open` to `placed` in one atomic service operation.
-- BLR-10: The order idempotency key is `draftId + draftVersion`. Repeating the
-  operation returns the existing order.
-- BLR-11: A successful order clears the cart. Multiple sequential orders in one
-  session are allowed (A-15).
+- BLR-06: A draft is an immutable snapshot of the cart at draft time, stored as
+  an order with status `DRAFT`.
+- BLR-07: A draft is stale when the current cart fingerprint no longer matches
+  the snapshot. Staleness is detected at validation or confirmation with
+  `ORDER_STALE`; it is not a separate stored status.
+- BLR-08: A confirmation grant is bound to `(sessionId, orderId)`, expires after
+  10 minutes, and is single-use.
+- BLR-09: Order confirmation consumes the grant and transitions the order from
+  `PENDING_CONFIRMATION` to `CONFIRMED` in one synchronous service operation.
+- BLR-10: There is no separate idempotency key. The order ID is the identity, and
+  a repeat confirmation of a confirmed order is rejected with
+  `ORDER_ALREADY_CONFIRMED` without creating a second order.
+- BLR-11: A successful confirmation clears the cart. Multiple sequential orders
+  in one session are allowed (A-15).
 - BLR-12: Business state is session-scoped. Cross-session access must fail
   without revealing whether another session's draft exists.
 - BLR-13: The MVP does not decrement inventory or reserve stock (A-07).
@@ -491,16 +506,22 @@ The full instruction strategy and tool catalog are in
 - BLR-15: The service layer must not depend on the Vercel AI SDK or Google
   provider.
 
-### 11.1 Draft state machine
+### 11.1 Order state machine
 
 ```text
-open ──place order (valid grant)──> placed
-  │
-  └──cart change or newer draft──> stale
+DRAFT ──validate_order (cart matches, items available)──> PENDING_CONFIRMATION
+                                                             │
+                          application prompt: yes + grant ────┼──> CONFIRMED
+                          application prompt: no ────────────┼──> CANCELLED
+                          TTL elapsed ───────────────────────┴──> CANCELLED
+
+cart change after DRAFT or PENDING_CONFIRMATION ──> ORDER_STALE on next check
 ```
 
-- `placed` and `stale` are terminal for that draft.
-- A stale draft cannot be revived. Create a new draft.
+- `CONFIRMED` and `CANCELLED` are terminal.
+- A stale order cannot be revived. Create a new draft from the current cart.
+- A draft is not confirmed by any model-callable tool; only the application
+  approval workflow can produce `CONFIRMED`.
 
 ### 11.2 Confirmation state machine
 
@@ -511,7 +532,7 @@ issued ──consume on order placement──> consumed
 ```
 
 - A consumed or expired grant cannot be reused.
-- A grant for a stale draft is invalid.
+- A grant for a stale, cancelled, or already-confirmed order is invalid.
 
 ---
 
@@ -527,8 +548,8 @@ Detailed coverage is in `docs/TESTING_STRATEGY.md`. The PRD requires:
 - TR-04: Tool validation tests for every tool schema and error mapping.
 - TR-05: Security tests for prompt injection, session isolation, confirmation
   bypass, duplicate orders, and log redaction.
-- TR-06: Order workflow tests for approval, rejection, stale drafts, expiry,
-  reuse, and idempotency.
+- TR-06: Order workflow tests for approval, rejection, stale carts, expiry,
+  reuse, and repeat-confirmation rejection.
 - TR-07: CLI tests for prompt parsing, rendering, `/help`, `/exit`, empty input,
   and EOF.
 - TR-08: No test may require `GOOGLE_GENERATIVE_AI_API_KEY` unless it is explicitly marked as a
@@ -556,22 +577,21 @@ The MVP is accepted when all of the following are demonstrated:
 - AC-06: Creating a draft produces an immutable snapshot whose totals match the
   cart at that moment.
 - AC-07: Changing the cart after a draft makes the draft stale and prevents
-  placement.
-- AC-08: Declining the final confirmation prompt creates no order.
-- AC-09: Confirming the final prompt creates exactly one order and returns an
+  confirmation.
+- AC-08: Declining the final confirmation prompt creates no confirmed order.
+- AC-09: Confirming the final prompt confirms exactly one order and returns an
   order ID and total.
-- AC-10: Repeating the confirmation or calling `place_order` again does not
-  create a second order.
-- AC-11: A model that calls `place_order` without a backend grant cannot create
-  an order.
+- AC-10: Repeating the confirmation does not confirm or create a second order.
+- AC-11: No model-callable tool can confirm an order; only an application-issued
+  grant bound to the session and order can do so.
 - AC-12: A prompt-injection message cannot change prices, bypass confirmation, or
   access another session.
 - AC-13: A tool failure, model failure, timeout, or maximum-turn error does not
   crash the CLI and produces a safe message.
 - AC-14: Restarting the app clears cart, draft, confirmation, and order state.
 - AC-15: `npm run typecheck` and `npm test` pass.
-- AC-16: The agent never claims an order exists without a successful
-  `place_order` result.
+- AC-16: The agent never claims an order is confirmed without a successful
+  application approval result.
 
 ---
 
@@ -585,15 +605,15 @@ The MVP is accepted when all of the following are demonstrated:
 | Add more than 20 distinct lines | `CART_LIMIT_EXCEEDED`; no state change |
 | Add more than 50 total items | `CART_LIMIT_EXCEEDED`; no state change |
 | Item becomes unavailable before draft | Draft rejected with item details |
-| Item becomes unavailable before placement | Order rejected; draft becomes stale; customer must re-draft |
-| Cart changes after draft | Draft stale; `place_order` rejected |
-| Customer declines at the final prompt | Grant not created; no order; agent confirms nothing was placed |
-| Customer gives an ambiguous answer | Treated as decline; agent asks again if appropriate |
-| Confirmation grant expires | `CONFIRMATION_EXPIRED`; customer must confirm again with a new draft or new grant |
+| Item becomes unavailable before confirmation | Confirmation rejected with `ITEM_UNAVAILABLE`; order cancelled, cart preserved; customer must re-draft |
+| Cart changes after draft | `ORDER_STALE` at validation or confirmation; cart preserved |
+| Customer declines at the final prompt | Order cancelled; no confirmed order; cart preserved |
+| Customer gives an ambiguous answer | Order stays pending; application asks again |
+| Confirmation expires | `expired`; order cancelled, cart preserved, new draft required |
 | Confirmation grant reused | `CONFIRMATION_ALREADY_USED`; no second order |
-| Duplicate `place_order` after success | Return existing order; no second order |
-| Wrong session or draft ID | `DRAFT_NOT_FOUND`; no information leak |
-| Model calls `place_order` directly | SDK pauses for approval; backend grant still required |
+| Repeated confirmation after success | `ORDER_ALREADY_CONFIRMED`; no second order |
+| Wrong session or order ID | `ORDER_NOT_FOUND`; no information leak |
+| Model attempts to confirm directly | No confirmation tool exists; only the application grant can confirm |
 | Model invents a price or total | Backend rejects or ignores; authoritative CLI panel shows correct values |
 | Model invents a menu item | Tool result does not contain it; agent must not present it |
 | Model calls an unknown tool | SDK reports a tool error; agent recovers |
@@ -604,7 +624,7 @@ The MVP is accepted when all of the following are demonstrated:
 | Very long user input | Rejected with a short message |
 | Prompt injection in user text | Backend authority unchanged; no unauthorized action |
 | Prompt injection in tool output | Treated as data; no instruction override |
-| Customer changes their mind mid-flow | Cart/draft state remains consistent; stale drafts are not placed |
+| Customer changes their mind mid-flow | Cart/draft state remains consistent; stale drafts are not confirmed |
 | Multiple tool calls in one turn | Executed sequentially (concurrency 1) to avoid cart races |
 | Process restart | All in-memory state is lost; app starts a fresh session |
 
@@ -641,7 +661,8 @@ requirement.
   access in the MVP.
 - A-13: Recommendations are deterministic filters plus a simple score. The LLM
   explains returned candidates but does not rank unseen items.
-- A-14: A draft is an immutable snapshot. Any cart change makes it stale.
+- A-14: A draft is an immutable snapshot. Any cart change makes it stale, which
+  is detected at validation or confirmation via the cart fingerprint.
 - A-15: A successful order clears the cart. Multiple sequential orders in one
   session are allowed.
 - A-16: The CLI supports `/help` and `/exit`; Ctrl+C exits. Other slash commands

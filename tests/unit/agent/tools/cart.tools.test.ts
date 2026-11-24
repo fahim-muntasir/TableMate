@@ -42,6 +42,12 @@ describe('cart agent tools', () => {
     expect(getCartParameters.safeParse({ sessionId: 'x' }).success).toBe(false);
   });
 
+  it('registers every cart tool with provider-strict schemas', () => {
+    for (const definition of Object.values(tools)) {
+      expect(definition.strict).toBe(true);
+    }
+  });
+
   it('adds available items using service prices and returns a structured result', async () => {
     const result = await execute('add_to_cart', { menuItemId: 'chicken_shashlik', quantity: 2 });
 

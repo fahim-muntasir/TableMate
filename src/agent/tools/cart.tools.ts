@@ -32,7 +32,7 @@ export interface CartToolOptions {
 
 /** Cart tools take ownership only from validated application-supplied context. */
 export function createCartTools({ cartService, logger }: CartToolOptions) {
-  const context = { contextSchema: cartSessionContextSchema };
+  const context = { contextSchema: cartSessionContextSchema, strict: true } as const;
 
   return {
     add_to_cart: tool({

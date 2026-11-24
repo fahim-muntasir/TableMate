@@ -22,7 +22,7 @@ export interface OrderToolOptions {
 
 /** The agent can prepare and inspect orders, but cannot approve or confirm them. */
 export function createOrderTools({ orderService, logger }: OrderToolOptions) {
-  const context = { contextSchema: orderSessionContextSchema };
+  const context = { contextSchema: orderSessionContextSchema, strict: true } as const;
   return {
     create_order_draft: tool({
       ...context,

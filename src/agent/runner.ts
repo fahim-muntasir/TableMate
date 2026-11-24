@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type {
   LanguageModel,
-  ModelMessage,
   ToolLoopAgent,
   ToolSet,
 } from 'ai';
@@ -86,7 +85,6 @@ export class WaiterRunner {
   readonly #maxTurns: number;
   readonly #createTurnId: () => string;
   readonly #approvalWorkflow: OrderApprovalWorkflow | undefined;
-  readonly #history: ModelMessage[] = [];
 
   constructor({
     tools,

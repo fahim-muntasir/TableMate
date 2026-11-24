@@ -50,8 +50,8 @@ The design therefore separates:
 
 - **Conversation orchestration** — Vercel AI SDK `ToolLoopAgent`, Gemini, and
   registered menu tools.
-- **Business services** — menu, availability, recommendations, cart, drafts,
-  confirmations, and orders.
+- **Business services** — menu (including availability and recommendation
+  filtering), cart, order lifecycle, and application-owned approval.
 - **Domain model** — types, money rules, state transitions, and errors.
 - **Infrastructure** — mock menu data, in-memory session store, terminal I/O,
   and logging.
@@ -134,19 +134,15 @@ flowchart TB
 
     subgraph Services
         MenuSvc[menu.service]
-        AvailabilitySvc[availability.service]
-        RecommendationSvc[recommendation.service]
         CartSvc[cart.service]
         OrderSvc[order.service]
         ApprovalSvc[order-approval.service]
-        ApprovalWorkflow[order-approval-workflow.service]
+        ApprovalWorkflow[order-approval-workflow]
     end
 
     subgraph Core
         Domain[src/domain]
         ConversationStore[src/session/conversation-session-store.ts]
-        SessionStore[src/session/session-store.ts]
-        SessionContext[src/session/session-context.ts]
         MenuData[src/data/menu.ts]
     end
 
@@ -162,25 +158,16 @@ flowchart TB
     AgentDef --> ToolRegistry
     ToolRegistry --> ToolResult
     ToolRegistry --> MenuSvc
-    ToolRegistry --> AvailabilitySvc
-    ToolRegistry --> RecommendationSvc
     ToolRegistry --> CartSvc
     ToolRegistry --> OrderSvc
     Render --> CartSvc
     MenuSvc --> MenuData
-    AvailabilitySvc --> MenuData
-    RecommendationSvc --> MenuData
-    RecommendationSvc --> AvailabilitySvc
     CartSvc --> MenuSvc
-    CartSvc --> MenuData
-    CartSvc --> AvailabilitySvc
     ApprovalWorkflow --> ApprovalSvc
     ApprovalWorkflow --> OrderSvc
+    OrderSvc --> MenuSvc
     OrderSvc --> ApprovalSvc
-    OrderSvc --> AvailabilitySvc
     Services --> Domain
-    SessionStore --> Domain
-    SessionContext --> Domain
 ```
 
 > The diagram is a responsibility map, not a strict import graph. The import
@@ -194,20 +181,15 @@ flowchart TB
 | --- | --- | --- |
 | `src/index.ts` | Load config, construct services and the conversation store, wire the agent and CLI, start the REPL | Contain business rules or prompt logic |
 | `src/config/env.ts` | Load `.env`, validate variables with Zod, return typed config | Log secrets or read business state |
-| `src/domain/types.ts` | Zod schemas and inferred types for menu, preferences, cart, orders, and enums | Import SDK, CLI, or Node I/O |
-| `src/domain/money.ts` | Integer minor-unit arithmetic and BDT formatting | Use floating point for money |
+| `src/domain/types.ts` | Zod schemas and inferred types for menu, preferences, cart, orders, and enums; also owns total arithmetic | Import SDK, CLI, or Node I/O |
 | `src/domain/errors.ts` | Error taxonomy and domain error class/factory | Depend on SDK or HTTP concepts |
 | `src/data/menu.ts` | Validated, frozen mock menu for the single restaurant | Mutate at runtime |
-| `src/services/menu.service.ts` | List, filter, and retrieve menu items | Call the model or format chat prose |
-| `src/services/availability.service.ts` | Check stock for an item and quantity | Reserve or decrement inventory in MVP |
-| `src/services/recommendation.service.ts` | Deterministic filtering, scoring, and match reasons | Generate prose or call the model |
+| `src/services/menu.service.ts` | List, filter, retrieve, and validate availability for menu items; deterministic filtering covers recommendation constraints | Call the model or format chat prose |
 | `src/services/cart.service.ts` | Keep session-keyed cart lines in memory; add, update, remove, view, and clear carts; resolve menu data and enforce cart limits | Accept prices, calculate order authorization, or depend on the agent/CLI |
 | `src/services/order.service.ts` | Create immutable snapshots, validate availability, and manage order lifecycle | Prompt the customer or accept model-controlled prices |
 | `src/services/order-approval.service.ts` | Store pending session/order approval, validate direct customer responses, and issue/consume one-use grants | Read terminal input or accept model-generated approval |
-| `src/services/order-approval-workflow.ts` | Coordinate explicit approval response with confirmation or cancellation | Call the model or read terminal input |
+| `src/services/order-approval-workflow.ts` | Coordinate explicit approval response with confirmation, cancellation, or expiry; cancellation is idempotent | Call the model or read terminal input |
 | `src/session/conversation-session-store.ts` | Create, retrieve, update, and clear SDK message history per conversation | Depend on Gemini, terminal I/O, or business state |
-| `src/session/session-store.ts` | Map session IDs to business state; create/get sessions | Know about the SDK conversation |
-| `src/session/session-context.ts` | Define the app context passed to the agent run | Store secrets |
 | `src/agent/instructions.ts` | Build the system instruction text | Contain dynamic business facts |
 | `src/agent/waiter-agent.ts` | Construct the single `Agent` with tools and model config | Contain business rules |
 | `src/agent/runner.ts` | Run AI SDK turns, render backend order summaries, and route direct yes/no input to the approval workflow while pending | Decide order validity or choose a session ID |
@@ -215,6 +197,14 @@ flowchart TB
 | `src/cli/repl.ts` | Read input, handle `/help`, `/exit`, EOF, and interrupts; call the runner and render cart changes | Trust agent prose for prices or authorize orders independently |
 | `src/cli/render.ts` | Format authoritative cart lines and BDT totals | Ask the model for numbers |
 | `src/logging/logger.ts` | Structured logs, levels, correlation IDs, redaction | Log secrets or full prompts by default |
+
+The module layout in `AGENTS.md` also names `domain/money.ts`,
+`services/availability.service.ts`, `services/recommendation.service.ts`,
+`session/session-store.ts`, and `session/session-context.ts` as planned
+boundaries. They are not separate files in the current implementation:
+availability and recommendation filtering live in `menu.service.ts`, money
+arithmetic lives with the domain schemas, and session identity is carried by the
+agent tool context and the conversation store. Do not describe them as existing.
 
 ### 4.1 Dependency rules
 
@@ -394,11 +384,12 @@ The fingerprint is a deterministic string derived from the cart's sorted
 changed after the draft was created.
 
 ```text
-cartFingerprint = SHA-256("itemA:2|itemB:1") // or a deterministic string join
+cartFingerprint = "itemA:2|itemB:1"
 ```
 
-A simple deterministic join is sufficient for the MVP; hashing is optional. The
-important property is equality comparison, not cryptographic strength.
+The implementation uses this deterministic, sorted string join. Hashing would
+add no value in the MVP; the important property is equality comparison, not
+cryptographic strength.
 
 ### 5.3 Menu service filtering
 
@@ -545,12 +536,19 @@ type ToolErrorCode =
   | 'CART_EMPTY'
   | 'CART_ITEM_NOT_FOUND'
   | 'CART_LIMIT_EXCEEDED'
-  | 'DRAFT_NOT_FOUND'
-  | 'DRAFT_STALE'
+  | 'DRAFT_NOT_FOUND'          // retained in the taxonomy; no longer emitted
+  | 'DRAFT_STALE'              // retained in the taxonomy; replaced by ORDER_STALE
   | 'CONFIRMATION_REQUIRED'
   | 'CONFIRMATION_EXPIRED'
   | 'CONFIRMATION_ALREADY_USED'
-  | 'ORDER_ALREADY_PLACED'
+  | 'ORDER_ALREADY_PLACED'     // retained in the taxonomy; no longer emitted
+  | 'ORDER_NOT_FOUND'
+  | 'ORDER_EXPIRED'
+  | 'ORDER_CANCELLED'
+  | 'ORDER_ALREADY_CONFIRMED'
+  | 'ORDER_INVALID_STATE'
+  | 'ORDER_STALE'
+  | 'ORDER_ID_COLLISION'
   | 'SESSION_NOT_FOUND'
   | 'UNAUTHORIZED_SESSION_ACCESS'
   | 'INTERNAL_ERROR';
@@ -733,7 +731,7 @@ stateDiagram-v2
     PENDING_CONFIRMATION --> PENDING_CONFIRMATION: invalid or missing response
     PENDING_CONFIRMATION --> CONFIRMED: explicit yes/y and valid grant
     PENDING_CONFIRMATION --> CANCELLED: explicit no/n
-    PENDING_CONFIRMATION --> PENDING_CONFIRMATION: expires (confirmation rejected)
+    PENDING_CONFIRMATION --> CANCELLED: TTL elapsed on next response
     CONFIRMED --> EmptyCart: cart cleared
     CANCELLED --> Cart: cart retained
     EmptyCart --> [*]
@@ -1031,19 +1029,18 @@ TableMate-agent/
     index.ts
     config/env.ts
     config/log-level.ts
-    domain/{types,money,errors}.ts
+    domain/{types,errors}.ts
     data/menu.ts
-    services/*.service.ts
-    session/{session-store,session-context,conversation-session-store}.ts
+    services/{menu,cart,order,order-approval}.service.ts
+    services/order-approval-workflow.ts
+    session/conversation-session-store.ts
     agent/{waiter-agent,instructions,runner}.ts
-    agent/tools/*.ts
+    agent/tools/{menu,cart,order,result,index}.ts
     cli/{repl,render}.ts
     logging/logger.ts
   tests/
-    unit/
-    integration/
-    agent/
-    security/
+    unit/{agent,config,data,domain,logging,services,session}/
+    integration/{agent,cli,mvp}/
     cli/
 ```
 

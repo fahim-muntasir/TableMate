@@ -181,6 +181,27 @@ describe('order workflow integration', () => {
     expect(workflow.getPendingOrder(SESSION_A)).toBeUndefined();
   });
 
+  it('returns a stable expired result for repeated responses after expiry', () => {
+    const { cartService, orderService, workflow, advance } = createHarness();
+    cartService.addItem(SESSION_A, 'chicken_shashlik', 1);
+    const draft = orderService.createOrderDraft(SESSION_A);
+    orderService.validateOrder(SESSION_A, draft.orderId);
+    advance(DEFAULT_PENDING_ORDER_TTL_MS);
+
+    const first = workflow.submitCustomerResponse(SESSION_A, 'yes');
+    const repeatedYes = workflow.submitCustomerResponse(SESSION_A, 'yes');
+    const repeatedNo = workflow.submitCustomerResponse(SESSION_A, 'no');
+
+    expect(first).toEqual({ kind: 'expired', orderId: draft.orderId });
+    expect(repeatedYes).toEqual({ kind: 'expired', orderId: draft.orderId });
+    expect(repeatedNo).toEqual({ kind: 'expired', orderId: draft.orderId });
+    expect(orderService.getOrder(SESSION_A, draft.orderId).status).toBe(
+      'CANCELLED',
+    );
+    expect(cartService.getCart(SESSION_A).itemCount).toBe(1);
+    expect(workflow.getPendingOrder(SESSION_A)).toBeUndefined();
+  });
+
   it('declines a pending order without clearing the cart', () => {
     const { cartService, orderService, workflow } = createHarness();
     cartService.addItem(SESSION_A, 'vegetable_samosa', 2);
