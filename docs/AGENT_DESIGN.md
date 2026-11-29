@@ -1,10 +1,11 @@
 # TableMate — Agent Design
 
-**Status:** Milestones 05–12 implemented: menu/cart tools, order preparation,
-session-scoped history, application-owned confirmation, an interactive CLI, and
-deterministic full MVP integration coverage. Payment remains future work.
-**Version:** 1.6
-**Date:** 2026-11-24
+**Status:** Milestones 05–13 implemented: menu/cart tools, order preparation,
+session-scoped history, application-owned confirmation, an interactive CLI, a
+Telegram adapter over the same runner, and deterministic full MVP integration
+coverage. Payment remains future work.
+**Version:** 1.7
+**Date:** 2026-11-29
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/IMPLEMENTATION_PLAN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -713,10 +714,12 @@ user input for log correlation.
 
 ## 8. Turn lifecycle
 
-1. The CLI reads one line of input.
+1. The interface reads one line of input (terminal) or one Telegram text message.
 2. It rejects empty input and input over 2,000 characters.
 3. It creates a `turnId` and logs `turn.start`.
-4. It calls `runner.runTurn(input, sessionId)` for the active conversation.
+4. It calls `runner.runTurn(input, sessionId)` for the active conversation. The
+   terminal uses its process session; Telegram uses the session mapped to the
+   Telegram user.
 5. The runner retrieves that session's history and calls
    `ToolLoopAgent.generate({ messages })` with the stored messages and new user
    message, bounded by 12 model steps.
@@ -726,9 +729,10 @@ user input for log correlation.
 8. After successful generation, the runner stores the user message and SDK
    `responseMessages` in that session, then returns final text. Otherwise it
    returns a safe error message without changing history.
-9. The CLI prints the text, then renders the authoritative cart if the turn
-   changed cart state. The runner presents the backend order summary when an
-   order enters pending confirmation.
+9. The terminal prints the text and renders the authoritative cart if the turn
+   changed cart state; Telegram sends the same text (chunked at 4096
+   characters). The runner presents the backend order summary when an order
+   enters pending confirmation.
 10. The runner logs `turn.end` with duration and outcome.
 
 The runner never streams in the MVP. It returns a complete string.

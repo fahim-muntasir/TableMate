@@ -1,10 +1,10 @@
 # TableMate — Product Requirements Document (PRD)
 
-**Status:** Approved scope; Milestones 01–12 implemented, with deterministic
-menu, cart, order, approval, CLI, and full MVP integration coverage complete.
-Payment processing remains out of scope.
-**Version:** 1.3
-**Date:** 2026-11-23
+**Status:** Approved scope; Milestones 01–13 implemented, with deterministic
+menu, cart, order, approval, CLI, Telegram adapter, and full MVP integration
+coverage complete. Payment processing remains out of scope.
+**Version:** 1.4
+**Date:** 2026-11-29
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -14,8 +14,8 @@ Payment processing remains out of scope.
 
 ## 1. Product overview
 
-TableMate is a terminal-based AI waiter for a single restaurant. A customer
-interacts with it through natural language to:
+TableMate is an AI waiter for a single restaurant, available in the terminal and
+on Telegram. A customer interacts with it through natural language to:
 
 - ask questions about the menu,
 - discover dishes,
@@ -117,12 +117,15 @@ administrators are not users of the MVP.
 - One fictional restaurant, `TableMate Bistro`, with a mock menu of at least 10
   items.
 - One interactive terminal session per process.
+- A Telegram bot interface (long polling locally, webhook-compatible) with one
+  independent session per Telegram user.
 - One agent, `TableMate Restaurant Waiter`, built with the Vercel AI SDK and
   Google Gemini provider for TypeScript.
 - Typed function tools for menu, recommendations, availability, cart, draft, and
   order placement.
 - In-memory session, cart, draft, confirmation, and order state.
-- Explicit human confirmation through a terminal prompt.
+- Explicit human confirmation through an application-owned terminal or Telegram
+  prompt.
 - Structured logging to stderr and chat output to stdout.
 - Vitest unit, integration, tool, agent, security, and CLI tests.
 - Documentation for setup, architecture, decisions, and testing.
@@ -142,10 +145,11 @@ Everything in section 4.2, plus:
 
 ### 5.3 MVP success definition
 
-The MVP is complete when a customer can run the terminal app, hold a natural
-conversation, build a cart, request an order, see an authoritative draft, decline
-or confirm it, and receive exactly one order confirmation — with all business
-rules enforced by code and all critical paths covered by tests.
+The MVP is complete when a customer can run the terminal app or chat with the
+Telegram bot, hold a natural conversation, build a cart, request an order, see an
+authoritative draft, decline or confirm it, and receive exactly one order
+confirmation — with all business rules enforced by code and all critical paths
+covered by tests.
 
 ---
 
@@ -356,7 +360,8 @@ them.
 
 ### FR-11 — Session and lifecycle
 
-- FR-11.1: The application must create one business session at startup.
+- FR-11.1: The terminal interface must create one business session at startup.
+  The Telegram interface must map each Telegram user to an independent session.
 - FR-11.2: Conversation memory must use process-local AI SDK model messages (or
   an equivalent in-memory message history).
 - FR-11.3: Business state (cart, drafts, confirmations, orders) must be stored
@@ -379,6 +384,28 @@ them.
   appear.
 - FR-12.5: User input longer than 2,000 characters must be rejected with a short
   message (A-18).
+
+### FR-13 — Telegram experience
+
+- FR-13.1: The Telegram bot must support private text conversations. Non-private
+  chats and non-text messages must receive a short safe notice and must not reach
+  the model.
+- FR-13.2: Each Telegram user must map to an independent conversation session, and
+  conversation history must persist across that user's messages for the life of
+  the process.
+- FR-13.3: Turns from the same Telegram user must be serialized so they cannot
+  interleave.
+- FR-13.4: `/start` must welcome the user and create or resume their session;
+  `/help` must list commands; `/reset` must clear the user's conversation and cart
+  and allocate a fresh session.
+- FR-13.5: The bot must send authoritative cart/order text produced by the
+  application, split at Telegram's 4096-character message limit.
+- FR-13.6: Telegram API failures and agent failures must not crash the process and
+  must not expose raw provider or Telegram errors to the customer.
+- FR-13.7: `TELEGRAM_BOT_TOKEN` must be read from the environment, required only
+  by the Telegram entry point, and never logged or hardcoded.
+- FR-13.8: The adapter must use long polling locally and remain usable from a
+  webhook host without changing business logic.
 
 ---
 
@@ -552,10 +579,13 @@ Detailed coverage is in `docs/TESTING_STRATEGY.md`. The PRD requires:
   reuse, and repeat-confirmation rejection.
 - TR-07: CLI tests for prompt parsing, rendering, `/help`, `/exit`, empty input,
   and EOF.
-- TR-08: No test may require `GOOGLE_GENERATIVE_AI_API_KEY` unless it is explicitly marked as a
+- TR-08: Telegram tests for command handling, private/text checks, per-user
+  isolation, continuity, serialization, chunking, and safe errors, with the
+  Telegram API and model mocked.
+- TR-09: No test may require `GOOGLE_GENERATIVE_AI_API_KEY` unless it is explicitly marked as a
   live evaluation and skipped by default.
-- TR-09: Type checking must pass before any task is considered complete.
-- TR-10: A failing test must be fixed or reported; it must not be skipped
+- TR-10: Type checking must pass before any task is considered complete.
+- TR-11: A failing test must be fixed or reported; it must not be skipped
   silently.
 
 ---
@@ -638,8 +668,9 @@ requirement.
 
 - A-01: The restaurant is a fictional single restaurant, `TableMate Bistro`, with
   a mixed menu of at least 10 items. Menu content and prices are mock data.
-- A-02: The MVP runs one customer session per process. The store is session-scoped
-  for testability, but the CLI creates only one session.
+- A-02: The terminal MVP runs one customer session per process. The Telegram
+  interface maps each Telegram user to an independent session in the same
+  process. The store remains session-scoped for testability.
 - A-03: Currency is BDT. Money is stored as integer minor units (poisha). There
   is no tax, tip, or service charge; total equals subtotal.
 - A-04: "Budget" means a maximum price per item. Total-budget optimization is out
@@ -665,15 +696,18 @@ requirement.
   is detected at validation or confirmation via the cart fingerprint.
 - A-15: A successful order clears the cart. Multiple sequential orders in one
   session are allowed.
-- A-16: The CLI supports `/help` and `/exit`; Ctrl+C exits. Other slash commands
-  are out of scope.
-- A-17: Chat output goes to stdout. Structured logs go to stderr. Provider
-  tracing is not configured by the application.
-- A-18: User input is limited to 2,000 characters per turn.
+- A-16: The CLI supports `/help` and `/exit`; Ctrl+C exits. The Telegram bot
+  supports `/start`, `/help`, and `/reset`. Other slash commands are out of scope.
+- A-17: Chat output goes to stdout or Telegram. Structured logs go to stderr.
+  Provider tracing is not configured by the application.
+- A-18: User input is limited to 2,000 characters per turn in both interfaces.
 - A-19: IDs use `crypto.randomUUID()` with `sess_`, `draft_`, `ord_`, and
   `conf_` prefixes. The `sess_` prefix is generated by the composition root.
 - A-20: The test suite uses `MockLanguageModelV4` from `ai/test` for agent tests.
   Tests do not make live provider requests.
+- A-21: Telegram is a private-text interface for the MVP. The bot token comes from
+  `TELEGRAM_BOT_TOKEN`, which is optional for terminal startup. Session mapping is
+  process-local and is lost on restart.
 
 ---
 

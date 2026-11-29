@@ -58,6 +58,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-025 | Menu tools are thin SDK adapters | Accepted (Phase 5, menu slice) |
 | ADR-026 | Gemini through Vercel AI SDK | Accepted (owner approved) |
 | ADR-027 | Confirmation is handled outside model tool calls | Accepted (Milestone 10) |
+| ADR-028 | grammY Telegram adapter with per-user sessions | Accepted (Milestone 13) |
 
 ---
 
@@ -921,3 +922,39 @@ customer authorization a deterministic application invariant.
 **Consequences.** The runner and services have additional in-memory state; the
 flow is deterministic and does not rely on provider-specific approval APIs. A
 process restart loses orders and pending approvals.
+
+## 34. ADR-028 — grammY Telegram adapter with per-user sessions
+
+**Status.** Accepted by the human owner as Milestone 13 and implemented.
+
+**Context.** The owner asked for a Telegram interface that reuses the existing
+agent, tools, cart/order services, and session model without duplicating business
+logic or disturbing the terminal interface. Telegram requires a Bot API client,
+and the MVP still forbids databases, web frameworks, and long-term memory.
+
+**Decision.** Add `grammy@1.48.0` as the Bot API client and run Telegram as a
+separate long-polling entry point (`src/telegram/main.ts`). Extract the shared
+service/tool/runner graph into `src/composition.ts` so both entry points build
+the same application. `TELEGRAM_BOT_TOKEN` is optional in the shared config and
+required only by the Telegram entry point. A process-local registry maps each
+Telegram user ID to an independent conversation session. `/start`, `/help`, and
+`/reset` are handled in `message-handler.ts`; `/reset` clears the old cart and
+history and allocates a fresh session. Turns from one user are serialized. The
+bot adapter translates updates, splits replies at Telegram's 4096-character
+limit, and logs only error names, methods, and Telegram error codes. Only private
+text conversations are supported.
+
+**Alternatives considered.** Polling and the REPL in one process was rejected
+because it mixes two input sources and complicates shutdown. A raw Bot API client
+was rejected because grammY already provides update parsing, long polling,
+middleware, and webhook-compatible `handleUpdate`. Database-backed sessions were
+rejected by the MVP scope.
+
+**Consequences.** grammY is now part of the approved stack. The terminal entry
+point behavior is unchanged. Both interfaces share one agent and one set of
+services. The bot can later be driven by a webhook without changing business
+code, but conversation/session state and orders are still lost on restart.
+`/reset` leaves historical order objects in process memory, unreachable from the
+new session. Residual risks: a compromised model still cannot bypass the
+application confirmation gate, but Telegram itself is an external trust boundary
+and its API errors are surfaced only as safe messages.

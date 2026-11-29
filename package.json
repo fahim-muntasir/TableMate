@@ -2,7 +2,7 @@
   "name": "tablemate-agent",
   "version": "1.0.0",
   "private": true,
-  "description": "Terminal-based AI restaurant waiter for a single restaurant.",
+  "description": "AI restaurant waiter for a single restaurant, available in the terminal and on Telegram.",
   "type": "module",
   "main": "dist/index.js",
   "engines": {
@@ -10,8 +10,10 @@
   },
   "scripts": {
     "dev": "tsx src/index.ts",
+    "dev:telegram": "tsx src/telegram/main.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/index.js",
+    "telegram": "node dist/telegram/main.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
@@ -24,6 +26,7 @@
     "@ai-sdk/google": "^4.0.124",
     "ai": "^7.0.179",
     "dotenv": "^18.0.10",
+    "grammy": "^1.48.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

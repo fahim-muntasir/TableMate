@@ -999,3 +999,43 @@ requires a live provider or API key.
 A dedicated composition-root startup test remains deferred as documented in
 `docs/TESTING_STRATEGY.md`; configuration validation is covered by unit tests
 and the application is exercised manually with `npm run dev`.
+
+---
+
+## 19. Milestone 13 — Telegram bot adapter
+
+**Status:** Implemented and approved by the human owner.
+
+Goal: let customers chat with the same TableMate waiter on Telegram without
+duplicating the agent, tools, services, or business rules.
+
+Scope:
+
+- `TELEGRAM_BOT_TOKEN` is optional in shared config and required only by the
+  Telegram entry point.
+- `src/composition.ts` builds the shared service/tool/runner graph for both
+  interfaces; the terminal entry point keeps its existing behavior.
+- `src/telegram/session-registry.ts` maps each Telegram user ID to an independent
+  conversation session and implements `/reset`.
+- `src/telegram/message-handler.ts` handles `/start`, `/help`, `/reset`, private
+  and text checks, input length, safe runner errors, and per-user serialization.
+- `src/telegram/bot.ts` is a thin grammY adapter that routes updates, splits
+  replies at 4096 characters, and logs safe Telegram error fields.
+- `src/telegram/main.ts` starts long polling and shuts down on SIGINT/SIGTERM.
+  The returned `Bot` remains usable from a future webhook host through
+  `bot.handleUpdate(update)`.
+- `dev:telegram` and `telegram` scripts run the source and built bot.
+
+Acceptance criteria:
+
+- Private text messages reach the runner and replies are sent back.
+- Two Telegram users have isolated sessions and carts; each user's history
+  persists across messages.
+- `/start`, `/help`, and `/reset` behave as documented.
+- Non-private, non-text, empty, and over-long inputs are rejected safely.
+- Telegram API and model failures do not crash the process or leak internals.
+- `npm run typecheck`, `npm test`, and `npm run build` pass without a live
+  Telegram token or Gemini key.
+
+Deliberately out of scope: webhooks and a web framework, database persistence,
+group chats, media handling, streaming, payments, and long-term memory.

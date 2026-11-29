@@ -9,6 +9,8 @@ export interface AppConfig {
   readonly googleApiKey: string;
   readonly geminiModel: string;
   readonly logLevel: LogLevel;
+  /** Optional so the terminal interface can run without a Telegram bot. */
+  readonly telegramBotToken: string | undefined;
 }
 
 export class ConfigError extends Error {
@@ -38,6 +40,11 @@ const envSchema = z.object({
     .min(1, { error: 'must not be empty' })
     .max(4096, { error: 'must be at most 4096 characters' }),
   GEMINI_MODEL: modelName,
+  TELEGRAM_BOT_TOKEN: z
+    .string()
+    .trim()
+    .max(4096, { error: 'must be at most 4096 characters' })
+    .optional(),
   LOG_LEVEL: z
     .enum(LOG_LEVELS, {
       error: `must be one of: ${LOG_LEVELS.join(', ')}`,
@@ -66,11 +73,28 @@ export function parseEnv(
   }
 
   const env = result.data;
+  const telegramBotToken =
+    env.TELEGRAM_BOT_TOKEN === undefined || env.TELEGRAM_BOT_TOKEN.length === 0
+      ? undefined
+      : env.TELEGRAM_BOT_TOKEN;
+
   return {
     googleApiKey: env.GOOGLE_GENERATIVE_AI_API_KEY,
     geminiModel: env.GEMINI_MODEL,
     logLevel: env.LOG_LEVEL,
+    telegramBotToken,
   };
+}
+
+/** Fails fast for the Telegram entry point without requiring the token elsewhere. */
+export function requireTelegramBotToken(config: AppConfig): string {
+  if (config.telegramBotToken === undefined) {
+    throw new ConfigError([
+      'TELEGRAM_BOT_TOKEN is required to run the Telegram bot',
+    ]);
+  }
+
+  return config.telegramBotToken;
 }
 
 /**

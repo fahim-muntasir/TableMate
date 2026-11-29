@@ -1,12 +1,12 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 05–12 complete through the interactive CLI, deterministic order approval, and full MVP integration testing; payments remain unimplemented.**
+> **Status: Milestones 01–13 complete through the interactive CLI, deterministic order approval, full MVP integration testing, and the Telegram bot adapter; payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
-> approval state machine, interactive terminal UI, and their tests are implemented.
-> Payment processing remains unimplemented. Do not start later tasks without
-> explicit approval.
+> approval state machine, interactive terminal UI, Telegram long-polling adapter,
+> and their tests are implemented. Payment processing remains unimplemented. Do
+> not start later tasks without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -16,9 +16,9 @@ and ask the human owner which instruction should win.
 
 ## 1. Mission
 
-TableMate is a terminal-based, AI-powered restaurant waiter. A customer talks to
-it in natural language to explore a menu, get recommendations, manage a cart,
-and place an order after explicit confirmation.
+TableMate is an AI-powered restaurant waiter available in the terminal and on
+Telegram. A customer talks to it in natural language to explore a menu, get
+recommendations, manage a cart, and place an order after explicit confirmation.
 
 The product is a learning project. Optimize for clarity, deterministic business
 behavior, and a small, testable codebase. Do not optimize for production scale.
@@ -49,23 +49,24 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after the Gemini provider migration (2026-11-23):
+Verified after the Telegram integration (2026-11-29):
 
-- `package.json` is ESM (`"type": "module"`) with scripts for `dev`, `build`,
-  `start`, `typecheck`, `test`, `test:watch`, and `check`.
-- Installed: `ai@7.0.179`, `@ai-sdk/google@4.0.124`, `zod@4.6.7`,
-  `dotenv@18.0.10`, `typescript@7.0.2`, `tsx`, `@types/node@^22.12.0`, and
-  `vitest@5.1.1`.
+- `package.json` is ESM (`"type": "module"`) with scripts for `dev`,
+  `dev:telegram`, `build`, `start`, `telegram`, `typecheck`, `test`,
+  `test:watch`, and `check`.
+- Installed: `ai@7.0.179`, `@ai-sdk/google@4.0.124`, `grammy@1.48.0`,
+  `zod@4.6.7`, `dotenv@18.0.10`, `typescript@7.0.2`, `tsx`,
+  `@types/node@^22.12.0`, and `vitest@5.1.1`.
 - `src/` contains foundation modules (`config/log-level.ts`, `config/env.ts`,
-  `logging/logger.ts`, `index.ts`), the domain model (`domain/types.ts`), the
-  error taxonomy (`domain/errors.ts`), the validated mock menu (`data/menu.ts`),
-  the deterministic menu service (`services/menu.service.ts`), and the tool
-  layer (`agent/tools/result.ts`, `agent/tools/menu.tools.ts`,
-  `agent/tools/index.ts`), session-scoped conversation history
-  (`session/conversation-session-store.ts`), deterministic cart and order
-  services, an order approval service/workflow, and registered menu, cart, and
-  order preparation tools, and the interactive REPL and cart renderer. Payment
-  processing is not implemented.
+  `logging/logger.ts`, `index.ts`), the shared composition factory
+  (`composition.ts`), the domain model (`domain/types.ts`), the error taxonomy
+  (`domain/errors.ts`), the validated mock menu (`data/menu.ts`), the
+  deterministic menu service (`services/menu.service.ts`), cart and order
+  services, an order approval service/workflow, the tool layer, session-scoped
+  conversation history (`session/conversation-session-store.ts`), the
+  interactive REPL and cart renderer, and the Telegram adapter
+  (`telegram/session-registry.ts`, `telegram/message-handler.ts`,
+  `telegram/bot.ts`, `telegram/main.ts`). Payment processing is not implemented.
 - `tests/` contains foundation unit tests for configuration and logging, plus
   domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
   conversation-session, cart, order, and approval tests. CLI tests inject
@@ -73,11 +74,12 @@ Verified after the Gemini provider migration (2026-11-23):
   runner/CLI workflows without a live provider. Milestone 12 adds deterministic
   full-MVP scenario tests, independent order-workflow and cart-draft
   invalidation integration tests, session-isolation coverage, and safe
-  error-handling assertions.
+  error-handling assertions. Milestone 13 adds Telegram session-registry,
+  message-handler, bot-adapter, and mock-model continuity/isolation tests.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`.
   `tsconfig.build.json` emits `dist/` from `src/`.
-- `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`, and
-  `LOG_LEVEL`.
+- `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`,
+  `TELEGRAM_BOT_TOKEN` (Telegram only), and `LOG_LEVEL`.
 - The repository is a git repository. A local `.env` exists and is ignored;
   never read, print, or commit it.
 
@@ -92,8 +94,9 @@ the repository or in the installed package's type definitions.
 
 - One agent: `TableMate Waiter`.
 - One fictional restaurant with mock menu data.
-- One customer session per process. The store API must still be session-scoped
-  so isolation can be tested.
+- The terminal interface uses one customer session per process. The Telegram
+  interface maps each Telegram user to an independent session in the same
+  process. The store API must stay session-scoped so isolation can be tested.
 - In-memory storage only.
 - No multi-agent orchestration, MCP servers, databases, queues, containers, web
   frameworks, or payment processing in the MVP.
@@ -168,7 +171,8 @@ These invariants are mandatory and must be covered by tests:
 
 ```text
 src/
-  index.ts                     Application entry point and wiring
+  index.ts                     Terminal entry point and wiring
+  composition.ts               Shared service/tool/runner construction
   config/
     env.ts                     Environment loading and Zod validation
   domain/
@@ -199,6 +203,11 @@ src/
       cart.tools.ts
       order.tools.ts
       index.ts                 Tool registry/factory
+  telegram/
+    session-registry.ts        Telegram user to session mapping
+    message-handler.ts         Commands, per-user serialization, safe errors
+    bot.ts                     grammY adapter and chunked replies
+    main.ts                    Telegram long-polling entry point
   cli/
     repl.ts                    Readline loop and slash commands
     render.ts                  Authoritative cart/draft/order rendering
@@ -212,6 +221,7 @@ tests/
   agent/
   security/
   cli/
+  telegram/
 ```
 
 Dependency direction:
@@ -219,23 +229,30 @@ Dependency direction:
 ```text
 cli -> agent -> services -> domain
 cli -> services
+telegram -> agent -> services -> domain
+telegram -> services, session
+composition -> agent, services, session, config
 services -> domain, data, session, Zod
 agent -> domain, services, session, Vercel AI SDK, Google provider, Zod
 domain -> Zod (validation only; no Node I/O, no SDK)
 data -> domain
 config -> Zod, dotenv
-index.ts -> everything (composition root)
+index.ts, telegram/main.ts -> everything (composition roots)
 ```
 
 Rules:
 
-- `domain/` must not import `ai`, `@ai-sdk/google`, `src/agent`, `src/cli`, or Node
-  filesystem/process APIs. It may import Zod for schema validation.
-- `services/` must not import `ai`, `@ai-sdk/google`, or `src/cli`. It may import Zod to
-  validate its own parameters.
+- `domain/` must not import `ai`, `@ai-sdk/google`, `grammy`, `src/agent`,
+  `src/cli`, `src/telegram`, or Node filesystem/process APIs. It may import Zod
+  for schema validation.
+- `services/` must not import `ai`, `@ai-sdk/google`, `grammy`, `src/cli`, or
+  `src/telegram`. It may import Zod to validate its own parameters.
 - `agent/tools/` may import services and domain, but must not contain business
   rules.
-- Only `src/index.ts` constructs concrete dependencies and starts the CLI.
+- `src/composition.ts` builds the shared graph; `src/index.ts` and
+  `src/telegram/main.ts` are the only entry points that start an interface.
+- `src/telegram/` must not import `src/cli`; both interfaces call the same runner
+  and services.
 - No circular imports. If a cycle appears, move shared types to `domain/`.
 - Do not create a generic "utils" dumping ground. Add a focused module only when
   at least two real call sites justify it.
@@ -278,8 +295,8 @@ Do not install a dependency without:
 3. Human approval if the dependency is not already named in the project brief.
 
 The approved stack is TypeScript, Node.js, Vercel AI SDK, Google Gemini provider,
-Zod, Vitest, npm, and in-memory storage. `dotenv` and `tsx` are already present
-and may be used for local configuration and development execution.
+grammY, Zod, Vitest, npm, and in-memory storage. `dotenv` and `tsx` are already
+present and may be used for local configuration and development execution.
 
 Do not add Next.js, Express, PostgreSQL, Redis, LangGraph, MCP servers, Docker,
 or multi-agent frameworks to the MVP.
@@ -483,6 +500,10 @@ These rules are mandatory:
   environment flag, and do not include sensitive tool inputs/outputs in traces.
 - Limit user input length and tool argument ranges to reduce abuse and runaway
   cost.
+- Treat Telegram updates as untrusted external input. The adapter may forward only
+  text and Telegram user/chat identifiers; the handler must enforce private-chat
+  and length checks, and business state must still come from application-owned
+  services.
 - Review new dependencies for necessity and maintenance risk.
 - For severe allergies, the agent must not guarantee safety. The product uses
   mock allergen data and must say so when relevant.
@@ -518,6 +539,7 @@ Current verified local environment:
 - Node.js `v22.23.1`
 - npm `10.9.8`
 - `ai` `7.0.179` and `@ai-sdk/google` `4.0.124` installed
+- `grammy` `1.48.0` installed
 - Zod `4.6.7` installed
 - TypeScript `7.0.2` installed
 - Vitest `5.1.1` installed
@@ -525,13 +547,15 @@ Current verified local environment:
 Implemented scripts:
 
 ```bash
-npm run dev        # tsx src/index.ts
-npm run build      # tsc -p tsconfig.build.json
-npm run start      # node dist/index.js
-npm run typecheck  # tsc --noEmit
-npm test           # vitest run
-npm run test:watch # vitest
-npm run check      # typecheck + test
+npm run dev          # tsx src/index.ts (terminal)
+npm run dev:telegram # tsx src/telegram/main.ts (Telegram long polling)
+npm run build        # tsc -p tsconfig.build.json
+npm run start        # node dist/index.js (terminal)
+npm run telegram     # node dist/telegram/main.js (Telegram)
+npm run typecheck    # tsc --noEmit
+npm test             # vitest run
+npm run test:watch   # vitest
+npm run check        # typecheck + test
 ```
 
 Environment variables (documented in `.env.example`):
@@ -539,6 +563,7 @@ Environment variables (documented in `.env.example`):
 ```bash
 GOOGLE_GENERATIVE_AI_API_KEY=... # required; never commit
 GEMINI_MODEL=gemini-3.5-flash-lite # required; model identifier is configurable
+TELEGRAM_BOT_TOKEN=...       # optional; required only by the Telegram interface
 LOG_LEVEL=info               # debug | info | warn | error
 ```
 

@@ -117,6 +117,10 @@ approved and installed.
 | `tests/cli/render.test.ts` | backend cart lines, BDT formatting, item count, totals, empty state |
 | `tests/cli/repl.test.ts` | help/exit, empty and long inputs, recoverable errors, cart rendering, injected interrupt |
 | `tests/integration/cli/repl.integration.test.ts` | scripted model through cart addition, order summary, direct confirmation/cancellation, and session history |
+| `tests/unit/telegram/session-registry.test.ts` | per-user mapping, reuse, isolation, invalid IDs, reset clears cart/history and allocates a fresh session |
+| `tests/unit/telegram/message-handler.test.ts` | `/start`, `/help`, `/reset`, unknown commands, private/text/empty/length checks, runner errors, per-user serialization |
+| `tests/unit/telegram/bot.test.ts` | update routing, non-text notices, bot-message ignoring, 4096-character chunking, safe Telegram error summaries |
+| `tests/integration/telegram/telegram-flow.integration.test.ts` | mock-model continuity, per-user isolation, cart isolation, and `/reset` through the Telegram handler |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -393,7 +397,27 @@ Deferred for Milestone 12. Startup configuration is already covered by
 `tests/unit/config/env.test.ts`, and the composition root is exercised manually
 with `npm run dev`. A dedicated composition-root integration test would require
 exporting a new application factory; that refactor is not justified by this
-testing milestone.
+testing milestone. The shared factory now exists as `src/composition.ts`, but a
+dedicated startup test is still deferred.
+
+### 7.5 Telegram integration
+
+`tests/integration/telegram/telegram-flow.integration.test.ts` composes the real
+menu, cart, order, approval, session, tool, runner, Telegram registry, and
+message handler. `MockLanguageModelV4` drives deterministic replies; no
+Telegram API call or live model is made. It verifies:
+
+| Scenario | Deterministic assertions |
+| --- | --- |
+| Per-user continuity | Two Telegram users keep separate histories; each user's second message sees that user's prior turns |
+| Cart isolation | A cart change for one Telegram user does not affect another user |
+| `/reset` | A fresh session is allocated, old history is unreachable, and the new session starts clean |
+
+The unit suites cover command handling, private/text checks, input bounds,
+per-user serialization, chunk splitting, safe runner/Telegram errors, and
+`TELEGRAM_BOT_TOKEN` parsing/requirement. `tests/unit/telegram/bot.test.ts`
+uses a grammY API transformer to capture outgoing messages, so no network access
+is required.
 
 
 ---

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, parseEnv } from '../../../src/config/env.js';
+import {
+  ConfigError,
+  parseEnv,
+  requireTelegramBotToken,
+} from '../../../src/config/env.js';
 
 const validEnv = {
   GOOGLE_GENERATIVE_AI_API_KEY: 'google-test-placeholder',
@@ -13,6 +17,7 @@ describe('parseEnv', () => {
       googleApiKey: 'google-test-placeholder',
       geminiModel: 'test-gemini-model',
       logLevel: 'debug',
+      telegramBotToken: undefined,
     });
   });
 
@@ -24,7 +29,34 @@ describe('parseEnv', () => {
       googleApiKey: 'google-test-placeholder',
       geminiModel: 'model-from-env',
       logLevel: 'info',
+      telegramBotToken: undefined,
     });
+  });
+
+  it('parses and trims an optional Telegram bot token', () => {
+    const config = parseEnv({
+      ...validEnv,
+      TELEGRAM_BOT_TOKEN: '  telegram-test-placeholder  ',
+    });
+
+    expect(config.telegramBotToken).toBe('telegram-test-placeholder');
+  });
+
+  it('treats a blank Telegram token as absent for terminal-only startup', () => {
+    expect(parseEnv({ ...validEnv, TELEGRAM_BOT_TOKEN: '   ' }).telegramBotToken).toBeUndefined();
+  });
+
+  it('requires a Telegram token only when the Telegram interface is selected', () => {
+    const terminalConfig = parseEnv(validEnv);
+    expect(() => requireTelegramBotToken(terminalConfig)).toThrow(
+      'TELEGRAM_BOT_TOKEN is required',
+    );
+
+    const telegramConfig = parseEnv({
+      ...validEnv,
+      TELEGRAM_BOT_TOKEN: 'telegram-test-placeholder',
+    });
+    expect(requireTelegramBotToken(telegramConfig)).toBe('telegram-test-placeholder');
   });
 
   it('trims the key and model', () => {

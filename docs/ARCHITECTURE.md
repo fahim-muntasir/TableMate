@@ -103,6 +103,8 @@ flowchart LR
 ### 2.1 External dependencies
 
 - Google Gemini through the `@ai-sdk/google` provider and Vercel AI SDK.
+- grammY (`grammy@1.48.0`) for Telegram Bot API long polling. The bot is a
+  second interface over the same runner and services.
 - Node.js terminal (`node:readline`) with injectable streams and an abort signal
   for graceful Ctrl+C handling.
 - No database, cache, queue, web server, or external restaurant system.
@@ -114,13 +116,18 @@ flowchart LR
 ```mermaid
 flowchart TB
     subgraph Entry
-        Index[src/index.ts<br/>composition root]
+        Index[src/index.ts<br/>terminal entry]
+        TelegramMain[src/telegram/main.ts<br/>Telegram entry]
+        Composition[src/composition.ts<br/>shared wiring]
         Config[src/config/env.ts]
     end
 
     subgraph Interface
         REPL[src/cli/repl.ts]
         Render[src/cli/render.ts]
+        TelegramBot[src/telegram/bot.ts]
+        TelegramHandler[src/telegram/message-handler.ts]
+        TelegramRegistry[src/telegram/session-registry.ts]
         Logger[src/logging/logger.ts]
     end
 
@@ -147,8 +154,19 @@ flowchart TB
     end
 
     Index --> Config
+    Index --> Composition
     Index --> REPL
-    Index --> AgentRunner
+    TelegramMain --> Config
+    TelegramMain --> Composition
+    TelegramMain --> TelegramBot
+    TelegramBot --> TelegramHandler
+    TelegramHandler --> TelegramRegistry
+    TelegramHandler --> AgentRunner
+    TelegramRegistry --> ConversationStore
+    TelegramRegistry --> CartSvc
+    Composition --> AgentRunner
+    Composition --> CartSvc
+    Composition --> ConversationStore
     Index --> Logger
     REPL --> Render
     AgentRunner --> AgentDef
@@ -179,7 +197,8 @@ flowchart TB
 
 | Module | Responsibility | Must not do |
 | --- | --- | --- |
-| `src/index.ts` | Load config, construct services and the conversation store, wire the agent and CLI, start the REPL | Contain business rules or prompt logic |
+| `src/index.ts` | Load config, construct the shared application, wire the terminal REPL, start the terminal interface | Contain business rules or prompt logic |
+| `src/composition.ts` | Construct services, tools, the conversation store, and the Gemini-backed runner once for all interfaces | Start an interface or read terminal/Telegram input |
 | `src/config/env.ts` | Load `.env`, validate variables with Zod, return typed config | Log secrets or read business state |
 | `src/domain/types.ts` | Zod schemas and inferred types for menu, preferences, cart, orders, and enums; also owns total arithmetic | Import SDK, CLI, or Node I/O |
 | `src/domain/errors.ts` | Error taxonomy and domain error class/factory | Depend on SDK or HTTP concepts |
@@ -196,6 +215,10 @@ flowchart TB
 | `src/agent/tools/*` | Validate tool input, call one service, map result to the envelope | Calculate totals or mutate state directly |
 | `src/cli/repl.ts` | Read input, handle `/help`, `/exit`, EOF, and interrupts; call the runner and render cart changes | Trust agent prose for prices or authorize orders independently |
 | `src/cli/render.ts` | Format authoritative cart lines and BDT totals | Ask the model for numbers |
+| `src/telegram/session-registry.ts` | Map a Telegram user ID to an independent application session; reset by clearing the old cart/history and allocating a new session | Contain conversation or business rules |
+| `src/telegram/message-handler.ts` | Handle `/start`, `/help`, `/reset`, private/text checks, per-user turn serialization, and safe runner errors; call the runner | Trust Telegram input or bypass the runner/approval gate |
+| `src/telegram/bot.ts` | Translate grammY updates to handler calls, send chunked replies, and log safe Telegram error fields | Contain business rules or expose raw Telegram errors |
+| `src/telegram/main.ts` | Load config, require the Telegram token, build the shared application, start long polling, and shut down cleanly | Duplicate service/tool wiring |
 | `src/logging/logger.ts` | Structured logs, levels, correlation IDs, redaction | Log secrets or full prompts by default |
 
 The module layout in `AGENTS.md` also names `domain/money.ts`,
@@ -211,21 +234,27 @@ agent tool context and the conversation store. Do not describe them as existing.
 ```text
 cli -> agent -> services -> domain
 cli -> services
+telegram -> agent -> services -> domain
+telegram -> services, session
+composition -> agent, services, session, config
 services -> domain, data, session, zod (validation only)
 agent -> domain, services, session, ai, @ai-sdk/google, zod
 conversation-session-store -> ai (ModelMessage type and schema only)
 domain -> zod (validation only; no app layers)
 data -> domain
 config -> zod, dotenv
-index.ts -> all layers
+index.ts, telegram/main.ts -> all layers
 ```
 
 - `services/` must not import `ai` or `@ai-sdk/google`. It may import Zod to validate
   its own parameters.
 - `domain/` must not import Node `fs`, `process`, or the SDK. It may import Zod
   because the domain schemas are the source of truth for the inferred types.
-- `agent/tools/` must not import `src/cli`.
-- Only the composition root constructs concrete services.
+- `agent/tools/` must not import `src/cli` or `src/telegram`.
+- `telegram/` must not import `src/cli`, and neither interface may own business
+  rules or a second agent.
+- Only the composition roots (`src/index.ts`, `src/telegram/main.ts`) construct
+  concrete services; `src/composition.ts` holds the shared construction.
 - Tests may import any layer, but should prefer the narrowest layer.
 
 ### 4.2 Why this shape
@@ -633,6 +662,12 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
   `ORDER_NOT_FOUND`, not as an authorization detail leak.
 - Tests create multiple conversation sessions and verify prompt-history
   isolation. Order and approval services also have multi-session isolation tests.
+- The terminal interface creates one session per process. The Telegram interface
+  keeps a process-local `Map<telegramUserId, sessionId>`: each Telegram user gets
+  an independent session, and turns from the same user are serialized so one
+  conversation cannot interleave. `/reset` clears the old cart and conversation,
+  allocates a fresh session, and rebinds the user. Historical order objects stay
+  in process memory but become unreachable from the new session.
 
 ### 8.3 Conversation-history lifecycle
 
@@ -975,6 +1010,7 @@ Configuration is loaded once at startup and validated with Zod.
 | --- | --- | --- | --- |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Yes | none | Gemini provider authentication |
 | `GEMINI_MODEL` | Yes | `.env.example` default | Configurable Gemini model identifier |
+| `TELEGRAM_BOT_TOKEN` | Telegram only | none | Bot token; validated as optional and required by the Telegram entry point |
 | `LOG_LEVEL` | No | `info` | Log verbosity |
 
 Rules:
@@ -1027,6 +1063,7 @@ TableMate-agent/
     TESTING_STRATEGY.md
   src/
     index.ts
+    composition.ts
     config/env.ts
     config/log-level.ts
     domain/{types,errors}.ts
@@ -1036,11 +1073,12 @@ TableMate-agent/
     session/conversation-session-store.ts
     agent/{waiter-agent,instructions,runner}.ts
     agent/tools/{menu,cart,order,result,index}.ts
+    telegram/{session-registry,message-handler,bot,main}.ts
     cli/{repl,render}.ts
     logging/logger.ts
   tests/
-    unit/{agent,config,data,domain,logging,services,session}/
-    integration/{agent,cli,mvp}/
+    unit/{agent,config,data,domain,logging,services,session,telegram}/
+    integration/{agent,cli,mvp,telegram}/
     cli/
 ```
 
@@ -1048,7 +1086,16 @@ Implemented terminal modules are `src/cli/repl.ts` and `src/cli/render.ts`.
 The REPL receives its runner, cart service, session ID, input/output streams, and
 optional interrupt signal as dependencies. It handles commands and presentation;
 the runner owns model interaction and the approval state machine. `src/index.ts`
-creates a single session and wires these modules to the Gemini-backed agent.
+creates a single session and wires these modules to the Gemini-backed agent
+through `src/composition.ts`.
+
+Implemented Telegram modules are `src/telegram/session-registry.ts`,
+`src/telegram/message-handler.ts`, `src/telegram/bot.ts`, and
+`src/telegram/main.ts`. The handler owns commands and per-user serialization; the
+bot adapter only translates grammY updates and chunked replies. `main.ts`
+requires `TELEGRAM_BOT_TOKEN`, builds the same shared application, and starts
+long polling. The returned grammY `Bot` can later be driven by a webhook through
+`bot.handleUpdate(update)` without changing business code.
 
 ---
 
@@ -1067,6 +1114,10 @@ The following capabilities were verified in installed `ai@7.0.179` and
   agent behavior tests.
 - The Google provider accepts a model identifier and explicit API key through
   `createGoogleGenerativeAI`.
+- grammY `Bot` accepts a token and optional `botInfo`; `handleUpdate(update)`
+  processes one update without polling, `Api.config.use` installs a transformer
+  for test doubles, and `GrammyError` exposes `method` and `error_code` without
+  requiring message text in logs.
 - Vitest `5.1.1` runs on Node `v22.23.1` with TypeScript `7.0.2`.
 
 The application-owned order approval workflow is verified by deterministic

@@ -1,21 +1,23 @@
 # TableMate
 
 An AI-powered restaurant waiter built with TypeScript, Node.js, the Vercel AI
-SDK, and Google Gemini. A customer talks to it in natural language to explore a menu, get
-recommendations, manage a cart, and place an order after explicit confirmation.
+SDK, Google Gemini, and grammY. A customer talks to it in natural language to
+explore a menu, get recommendations, manage a cart, and place an order after
+explicit confirmation through either the terminal or a Telegram bot.
 
 ## Development status
 
-**Milestones 01–12 are implemented:** the Gemini-backed TableMate waiter has
+**Milestones 01–13 are implemented:** the Gemini-backed TableMate waiter has
 session-scoped conversation history, deterministic cart and order services,
 session-bound tools, an application-owned order approval flow, an interactive
-terminal experience, and end-to-end MVP integration coverage. Payment
-processing is not implemented.
+terminal experience, a Telegram long-polling adapter with per-user sessions, and
+end-to-end MVP integration coverage. Payment processing is not implemented.
 
 Implemented; automated test coverage is in place:
 
 - strict TypeScript with ESM and separate typecheck/build configurations,
-- npm scripts for development, build, start, typecheck, and tests,
+- npm scripts for development, Telegram development, build, start, typecheck,
+  and tests,
 - Vitest with a Node environment and deterministic AI SDK mock models,
 - environment loading and validation with Zod,
 - a structured JSON-lines logger with redaction,
@@ -49,11 +51,15 @@ Implemented; automated test coverage is in place:
   changes, order lifecycle transitions, rejection, confirmation, duplicate
   confirmation, concurrent customer sessions, availability changes, and safe
   error handling with mocked models only.
+- a grammY Telegram adapter with private-text handling, `/start`, `/help`, and
+  `/reset`, per-Telegram-user session mapping, serialized turns, chunked
+  replies, and safe Telegram API error handling.
 
 The application maintains order and approval state in process memory; process
-restart discards it. Each process starts one new conversation session. Confirm
-orders with `yes` or `y`; cancel with `no` or `n`. Other input leaves a pending
-confirmation open.
+restart discards it. The terminal interface uses one conversation session per
+process. The Telegram interface maps each Telegram user to an independent
+session. Confirm orders with `yes` or `y`; cancel with `no` or `n`. Other input
+leaves a pending confirmation open.
 
 ## Requirements
 
@@ -78,7 +84,8 @@ cp .env.example .env
 
 Then set `GOOGLE_GENERATIVE_AI_API_KEY` in `.env`. Never commit `.env`; it is
 ignored by Git. The key and `GEMINI_MODEL` are validated at startup and used
-when the agent makes model requests.
+when the agent makes model requests. Set `TELEGRAM_BOT_TOKEN` only when running
+the Telegram interface; the terminal interface does not require it.
 
 ## Environment variables
 
@@ -86,6 +93,7 @@ when the agent makes model requests.
 | --- | --- | --- | --- |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Yes | none | Google Gemini API key. Never commit or log it. |
 | `GEMINI_MODEL` | Yes | `gemini-3.5-flash-lite` in `.env.example` | Gemini model identifier. |
+| `TELEGRAM_BOT_TOKEN` | Telegram only | none | Bot token from BotFather. Never commit or log it. |
 | `LOG_LEVEL` | No | `info` | One of `debug`, `info`, `warn`, `error`. |
 
 Missing or invalid configuration fails fast with a message that names the
@@ -95,9 +103,11 @@ variable and allowed values, but never prints the supplied values.
 
 | Command | Purpose |
 | --- | --- |
-| `npm run dev` | Run `src/index.ts` directly with `tsx`. |
+| `npm run dev` | Run the terminal app (`src/index.ts`) directly with `tsx`. |
+| `npm run dev:telegram` | Run the Telegram bot (`src/telegram/main.ts`) with `tsx`. |
 | `npm run build` | Compile `src/` to `dist/` with `tsconfig.build.json`. |
-| `npm start` | Run the built app from `dist/`. Requires a build first. |
+| `npm start` | Run the built terminal app from `dist/`. Requires a build first. |
+| `npm run telegram` | Run the built Telegram bot from `dist/`. Requires a build first. |
 | `npm run typecheck` | Type-check `src/`, `tests/`, and `vitest.config.ts`. |
 | `npm test` | Run the Vitest suite once. |
 | `npm run test:watch` | Run Vitest in watch mode. |
@@ -135,13 +145,33 @@ order summary before asking for confirmation. Type `/help` to see commands,
 `/exit` to end the conversation, or press Ctrl+C to leave. A model or tool error
 is shown safely and does not end the conversation.
 
-With missing configuration it exits with code `1` and prints a safe message:
+With missing configuration the app exits with code `1` and prints a safe message:
 
 ```text
 Invalid environment configuration:
   - GOOGLE_GENERATIVE_AI_API_KEY is required
 Copy .env.example to .env and fill in the required values.
 ```
+
+### Telegram bot
+
+1. Create a bot with [BotFather](https://t.me/BotFather) and copy its token.
+2. Put the token in `.env` as `TELEGRAM_BOT_TOKEN=...`. Never commit it.
+3. Run long polling locally:
+
+```bash
+npm run dev:telegram
+```
+
+Open a private chat with the bot and send `/start`. Supported commands are
+`/start`, `/help`, and `/reset`; `/reset` clears that user's conversation and
+cart and starts a fresh session. Only private text conversations are supported.
+Each Telegram user gets an independent session, and history is kept in process
+memory.
+
+The adapter is webhook-compatible: `createTelegramBot` returns a grammY `Bot`,
+and a future webhook host can call `bot.handleUpdate(update)` instead of
+`bot.start()`. No web framework is included in the MVP.
 
 ## Project structure
 
@@ -154,17 +184,27 @@ src/
   domain/errors.ts    Domain error taxonomy and safe messages
   services/menu.service.ts Deterministic menu reads and filtering
   services/cart.service.ts Deterministic session-scoped cart operations
+  services/order.service.ts Order snapshots, validation, confirmation, cancellation
+  services/order-approval.service.ts One-use application grants
+  services/order-approval-workflow.ts yes/no/expiry bridging
   session/conversation-session-store.ts In-memory conversation histories
   agent/tools/result.ts    Tool result envelope and error mapping
   agent/tools/menu.tools.ts Menu and availability tools
+  agent/tools/cart.tools.ts Cart tools
+  agent/tools/order.tools.ts Order preparation tools
   agent/tools/index.ts     Tool-layer exports
   agent/instructions.ts    Waiter, cart, and order instructions
   agent/waiter-agent.ts    Single agent definition
   agent/runner.ts          Vercel AI SDK tool-loop runner and safe error mapping
+  telegram/session-registry.ts Telegram user to session mapping
+  telegram/message-handler.ts Commands, per-user serialization, safe errors
+  telegram/bot.ts          grammY adapter, chunking, Telegram error handling
+  telegram/main.ts         Telegram long-polling entry point
   cli/repl.ts              Interactive terminal conversation loop
   cli/render.ts            Backend cart panel formatting
   logging/logger.ts   JSON-lines logger with levels, context, and redaction
-  index.ts            Composition root and startup entry point
+  composition.ts      Shared service, tool, and runner wiring
+  index.ts            Terminal composition root and startup entry point
 tests/
   setup.ts            Documents deterministic mock-model test policy
   unit/config/        Configuration tests
@@ -174,9 +214,11 @@ tests/
   unit/services/      Service tests
   unit/session/       Conversation-session isolation tests
   unit/agent/tools/   Tool contract and envelope tests
+  unit/telegram/      Telegram registry, handler, and bot adapter tests
   cli/                CLI rendering and REPL tests
   integration/agent/  Mock-model tool execution tests
   integration/cli/    Mock-model customer workflows through the REPL
+  integration/telegram/ Mock-model Telegram continuity and isolation tests
 ```
 
 ## Documentation

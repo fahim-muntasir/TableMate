@@ -1,18 +1,10 @@
-import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import {
   ConfigError,
   loadConfig,
   type AppConfig,
 } from './config/env.js';
 import { createLogger } from './logging/logger.js';
-import { createMenuService } from './services/menu.service.js';
-import { createCartService } from './services/cart.service.js';
-import { createOrderApprovalService } from './services/order-approval.service.js';
-import { createOrderApprovalWorkflow } from './services/order-approval-workflow.js';
-import { createOrderService } from './services/order.service.js';
-import { createConversationSessionStore } from './session/conversation-session-store.js';
-import { createCartTools, createMenuTools, createOrderTools } from './agent/tools/index.js';
-import { createWaiterRunner } from './agent/runner.js';
+import { createAppServices } from './composition.js';
 import { runRepl } from './cli/repl.js';
 
 const APP_NAME = 'tablemate';
@@ -49,29 +41,11 @@ async function main(): Promise<number> {
     model: config.geminiModel,
   });
 
-  const menuService = createMenuService();
-  const cartService = createCartService(menuService);
-  const approvalService = createOrderApprovalService();
-  const orderService = createOrderService({ cartService, menuService, approvalService });
-  const approvalWorkflow = createOrderApprovalWorkflow({ orderService, approvalService });
-  const sessionStore = createConversationSessionStore();
-  const tools = {
-    ...createMenuTools({ menuService, logger }),
-    ...createCartTools({ cartService, logger }),
-    ...createOrderTools({ orderService, logger }),
-  };
-  const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
-  const waiter = createWaiterRunner({
-    tools,
-    model: google(config.geminiModel),
-    sessionStore,
-    approvalWorkflow,
-    logger,
-  });
+  const { runner, cartService, sessionStore } = createAppServices({ config, logger });
 
   logger.info('agent.ready', {
-    agent: waiter.agent.id,
-    toolCount: Object.keys(waiter.agent.tools).length,
+    agent: runner.agent.id,
+    toolCount: Object.keys(runner.agent.tools).length,
   });
 
   const sessionId = sessionStore.createSession().sessionId;
@@ -80,7 +54,7 @@ async function main(): Promise<number> {
   process.once('SIGINT', handleInterrupt);
   try {
     await runRepl({
-      runner: waiter,
+      runner,
       cartService,
       sessionId,
       input: process.stdin,
