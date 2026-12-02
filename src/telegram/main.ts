@@ -51,10 +51,26 @@ async function main(): Promise<number> {
   }
 
   const logger = createLogger({ level: config.logLevel });
-  const { runner, cartService, sessionStore } = createAppServices({ config, logger });
-  const sessionRegistry = createTelegramSessionRegistry({ sessionStore, cartService });
+  const { runner, customerSessionService, database } = createAppServices({
+    config,
+    logger,
+  });
+  const sessionRegistry = createTelegramSessionRegistry({ customerSessionService });
   const handler = createTelegramMessageHandler({ runner, sessionRegistry, logger });
   const bot = createTelegramBot({ token, handler, logger });
+
+  try {
+    await database.connect();
+  } catch (error) {
+    logger.error('telegram.database_error', {
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+    process.stderr.write(
+      'TableMate Telegram bot could not connect to its database. Check DATABASE_URL and try again.\n',
+    );
+    await database.disconnect().catch(() => undefined);
+    return 1;
+  }
 
   let stopping = false;
   const shutdown = async (signal: string): Promise<void> => {
@@ -65,6 +81,13 @@ async function main(): Promise<number> {
       await bot.stop();
     } catch (error) {
       logger.error('telegram.stop_error', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
+    try {
+      await database.disconnect();
+    } catch (error) {
+      logger.error('telegram.database_disconnect_error', {
         errorName: error instanceof Error ? error.name : typeof error,
       });
     }
@@ -98,6 +121,13 @@ async function main(): Promise<number> {
   } finally {
     process.off('SIGINT', handleSigint);
     process.off('SIGTERM', handleSigterm);
+    try {
+      await database.disconnect();
+    } catch (error) {
+      logger.error('telegram.database_disconnect_error', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    }
   }
 
   return 0;

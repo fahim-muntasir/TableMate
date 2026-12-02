@@ -10,6 +10,7 @@ import { createOrderApprovalWorkflow } from '../../../src/services/order-approva
 import { createOrderService } from '../../../src/services/order.service.js';
 import { createConversationSessionStore } from '../../../src/session/conversation-session-store.js';
 import { filterMenuParameters } from '../../../src/agent/tools/menu.tools.js';
+import { createInMemorySessionRepository } from '../../helpers/in-memory-repositories.js';
 
 type MockResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
 let nextSessionNumber = 100;
@@ -34,11 +35,14 @@ function createRunner(model: MockLanguageModelV4) {
     ...createCartTools({ cartService }),
     ...createOrderTools({ orderService }),
   };
+  const sessionRepository = createInMemorySessionRepository();
+  const sessionId = `session_00000000-0000-4000-8000-${String(nextSessionNumber++).padStart(12, '0')}`;
+  sessionRepository.seedSession(sessionId);
   const sessionStore = createConversationSessionStore({
+    repository: sessionRepository,
     createId: () =>
       `00000000-0000-4000-8000-${String(nextSessionNumber++).padStart(12, '0')}`,
   });
-  const sessionId = sessionStore.createSession().sessionId;
   return {
     runner: createWaiterRunner({ tools, model, sessionStore, approvalWorkflow }),
     sessionId,

@@ -1,12 +1,13 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 01–13 complete through the interactive CLI, deterministic order approval, full MVP integration testing, and the Telegram bot adapter; payments remain unimplemented.**
+> **Status: Milestones 01–13 complete through the interactive CLI, deterministic order approval, full MVP integration testing, and the Telegram bot adapter; PostgreSQL conversation persistence is implemented; payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
 > approval state machine, interactive terminal UI, Telegram long-polling adapter,
-> and their tests are implemented. Payment processing remains unimplemented. Do
-> not start later tasks without explicit approval.
+> Prisma/PostgreSQL customer conversation persistence, and their tests are
+> implemented. Payment processing remains unimplemented. Do not start later tasks
+> without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -49,24 +50,34 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after the Telegram integration (2026-11-29):
+Verified after the PostgreSQL persistence integration (2026-12-02):
 
 - `package.json` is ESM (`"type": "module"`) with scripts for `dev`,
   `dev:telegram`, `build`, `start`, `telegram`, `typecheck`, `test`,
-  `test:watch`, and `check`.
+  `test:watch`, `test:db`, `check`, `db:generate`, `db:migrate`,
+  `db:migrate:deploy`, and `postinstall`.
 - Installed: `ai@7.0.179`, `@ai-sdk/google@4.0.124`, `grammy@1.48.0`,
+  `@prisma/client@7.10.1`, `@prisma/adapter-pg@7.10.1`, `pg@8.23.1`,
   `zod@4.6.7`, `dotenv@18.0.10`, `typescript@7.0.2`, `tsx`,
-  `@types/node@^22.12.0`, and `vitest@5.1.1`.
+  `@types/node@^22.12.0`, `@types/pg@8.23.1`, `prisma@7.10.1`, and
+  `vitest@5.1.1`. An npm override pins `effect@3.22.6` for a clean audit.
+- `prisma/schema.prisma` defines `Customer`, `ConversationSession`,
+  `ConversationMessage`, `SessionStatus`, and `MessageRole`.
+  `prisma/migrations/20261202000000_init/migration.sql` includes a hand-written
+  partial unique index enforcing one `ACTIVE` session per customer.
+  `prisma7.config.ts` supplies the datasource URL to the Prisma CLI.
 - `src/` contains foundation modules (`config/log-level.ts`, `config/env.ts`,
   `logging/logger.ts`, `index.ts`), the shared composition factory
-  (`composition.ts`), the domain model (`domain/types.ts`), the error taxonomy
-  (`domain/errors.ts`), the validated mock menu (`data/menu.ts`), the
-  deterministic menu service (`services/menu.service.ts`), cart and order
-  services, an order approval service/workflow, the tool layer, session-scoped
-  conversation history (`session/conversation-session-store.ts`), the
-  interactive REPL and cart renderer, and the Telegram adapter
-  (`telegram/session-registry.ts`, `telegram/message-handler.ts`,
-  `telegram/bot.ts`, `telegram/main.ts`). Payment processing is not implemented.
+  (`composition.ts`), the database client and safe error mapping (`db/`),
+  repositories (`repositories/`), the domain model (`domain/types.ts`), the
+  error taxonomy (`domain/errors.ts`), the validated mock menu (`data/menu.ts`),
+  the deterministic menu service (`services/menu.service.ts`), cart and order
+  services, a customer-session service, an order approval service/workflow, the
+  tool layer, PostgreSQL-backed conversation history
+  (`session/conversation-session-store.ts`), the interactive REPL and cart
+  renderer, and the Telegram adapter (`telegram/session-registry.ts`,
+  `telegram/message-handler.ts`, `telegram/bot.ts`, `telegram/main.ts`).
+  Payment processing is not implemented.
 - `tests/` contains foundation unit tests for configuration and logging, plus
   domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
   conversation-session, cart, order, and approval tests. CLI tests inject
@@ -75,11 +86,17 @@ Verified after the Telegram integration (2026-11-29):
   full-MVP scenario tests, independent order-workflow and cart-draft
   invalidation integration tests, session-isolation coverage, and safe
   error-handling assertions. Milestone 13 adds Telegram session-registry,
-  message-handler, bot-adapter, and mock-model continuity/isolation tests.
+  message-handler, bot-adapter, and mock-model continuity/isolation tests. The
+  PostgreSQL suite adds connection, create/retrieve, restart persistence,
+  ordering, multi-customer isolation, duplicate-session, clear, invalid/expired
+  session, concurrency, and connection-failure coverage.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`.
   `tsconfig.build.json` emits `dist/` from `src/`.
 - `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`,
-  `TELEGRAM_BOT_TOKEN` (Telegram only), and `LOG_LEVEL`.
+  `DATABASE_URL`, `TEST_DATABASE_URL` (tests only), `TELEGRAM_BOT_TOKEN`
+  (Telegram only), and `LOG_LEVEL`.
+- Generated Prisma Client lives in `src/generated/prisma` and is gitignored.
+  `typecheck`, `build`, and `postinstall` run `prisma generate`.
 - The repository is a git repository. A local `.env` exists and is ignored;
   never read, print, or commit it.
 
@@ -97,9 +114,12 @@ the repository or in the installed package's type definitions.
 - The terminal interface uses one customer session per process. The Telegram
   interface maps each Telegram user to an independent session in the same
   process. The store API must stay session-scoped so isolation can be tested.
-- In-memory storage only.
-- No multi-agent orchestration, MCP servers, databases, queues, containers, web
-  frameworks, or payment processing in the MVP.
+- Conversation sessions and messages are persisted in PostgreSQL through Prisma.
+  Customer identity, session metadata, and AI SDK message history may be stored
+  there. Cart, draft, approval, and order state remain in memory.
+- No multi-agent orchestration, MCP servers, queues, containers, web frameworks,
+  or payment processing in the MVP. Do not add another persistence technology
+  without approval.
 
 ### 4.2 LLM responsibilities vs backend responsibilities
 
@@ -152,7 +172,8 @@ These invariants are mandatory and must be covered by tests:
 8. A cart change after draft creation makes that order stale; validation or
    confirmation must reject it without clearing the changed cart.
 9. Repeated confirmation must be rejected and must not mutate the order or cart.
-10. No payment, address, or personal data is collected.
+10. No payment, address, or customer profile data is collected. Only the
+    Telegram user identifier needed to map a customer to a session is persisted.
 
 ### 4.5 Money and identifiers
 
@@ -167,14 +188,24 @@ These invariants are mandatory and must be covered by tests:
 
 ---
 
-## 5. Proposed module layout and dependency rules
+## 5. Module layout and dependency rules
 
 ```text
+prisma/
+  schema.prisma                Customer, ConversationSession, ConversationMessage
+  migrations/                  Checked-in SQL, including the partial unique index
+
 src/
   index.ts                     Terminal entry point and wiring
   composition.ts               Shared service/tool/runner construction
   config/
     env.ts                     Environment loading and Zod validation
+  db/
+    client.ts                  Single Prisma client and connection lifecycle
+    errors.ts                  Safe database error mapping
+  repositories/
+    customer.repository.ts
+    conversation-session.repository.ts
   domain/
     types.ts                   Shared domain types
     money.ts                   Integer minor-unit helpers and formatting
@@ -186,10 +217,12 @@ src/
     availability.service.ts
     recommendation.service.ts
     cart.service.ts
+    customer-session.service.ts Customer-to-active-session policy
     order-draft.service.ts
     confirmation.service.ts
     order.service.ts
   session/
+    conversation-session-store.ts PostgreSQL-backed AI SDK message history
     session-store.ts           In-memory per-session business state
     session-context.ts         App context passed to the agent run
   agent/
@@ -204,7 +237,7 @@ src/
       order.tools.ts
       index.ts                 Tool registry/factory
   telegram/
-    session-registry.ts        Telegram user to session mapping
+    session-registry.ts        Thin adapter over CustomerSessionService
     message-handler.ts         Commands, per-user serialization, safe errors
     bot.ts                     grammY adapter and chunked replies
     main.ts                    Telegram long-polling entry point
@@ -218,6 +251,7 @@ src/
 tests/
   unit/
   integration/
+  integration/db/              Isolated PostgreSQL persistence tests
   agent/
   security/
   cli/
@@ -231,9 +265,12 @@ cli -> agent -> services -> domain
 cli -> services
 telegram -> agent -> services -> domain
 telegram -> services, session
-composition -> agent, services, session, config
-services -> domain, data, session, Zod
-agent -> domain, services, session, Vercel AI SDK, Google provider, Zod
+composition -> agent, services, session, repositories, db, config
+services -> domain, data, session, repositories (types), db (safe errors), Zod
+session -> repositories (types), Vercel AI SDK (ModelMessage only)
+repositories -> db, generated Prisma client, domain types
+db -> generated Prisma client, @prisma/adapter-pg
+agent -> domain, services, session, db (safe error types), Vercel AI SDK, Google provider, Zod
 domain -> Zod (validation only; no Node I/O, no SDK)
 data -> domain
 config -> Zod, dotenv
@@ -246,9 +283,15 @@ Rules:
   `src/cli`, `src/telegram`, or Node filesystem/process APIs. It may import Zod
   for schema validation.
 - `services/` must not import `ai`, `@ai-sdk/google`, `grammy`, `src/cli`, or
-  `src/telegram`. It may import Zod to validate its own parameters.
+  `src/telegram`. It may import Zod to validate its own parameters and safe
+  error types from `src/db/errors.ts`. It must not import the Prisma client.
+- `repositories/` must not import `src/agent`, `src/cli`, or `src/telegram`.
+  Prisma queries belong here, not in services or tools.
 - `agent/tools/` may import services and domain, but must not contain business
   rules.
+- Database access is application infrastructure. Do not read `process.env` or
+  create Prisma clients outside `src/config/env.ts`, `src/db/client.ts`, and
+  `prisma7.config.ts`.
 - `src/composition.ts` builds the shared graph; `src/index.ts` and
   `src/telegram/main.ts` are the only entry points that start an interface.
 - `src/telegram/` must not import `src/cli`; both interfaces call the same runner
@@ -295,21 +338,26 @@ Do not install a dependency without:
 3. Human approval if the dependency is not already named in the project brief.
 
 The approved stack is TypeScript, Node.js, Vercel AI SDK, Google Gemini provider,
-grammY, Zod, Vitest, npm, and in-memory storage. `dotenv` and `tsx` are already
-present and may be used for local configuration and development execution.
+grammY, Zod, Vitest, npm, PostgreSQL, Prisma ORM 7 with the `pg` driver adapter,
+and in-memory business state. `dotenv` and `tsx` are already present and may be
+used for local configuration and development execution.
 
-Do not add Next.js, Express, PostgreSQL, Redis, LangGraph, MCP servers, Docker,
-or multi-agent frameworks to the MVP.
+Do not add Next.js, Express, Redis, a second ORM or database, LangGraph, MCP
+servers, Docker, or multi-agent frameworks to the MVP.
 
 ---
 
 ## 7. Testing requirements
 
 - Vitest 5.1.1 is the test runner. It is installed and configured in
-  `vitest.config.ts` with `tests/setup.ts`.
+  `vitest.config.ts` with `tests/setup.ts` and `tests/global-setup.ts`.
 - Every business rule needs a unit test.
 - Every cross-service workflow needs an integration test.
 - Every tool contract needs a validation test and a happy-path execution test.
+- Database integration tests use `TEST_DATABASE_URL`, never `DATABASE_URL`, and
+  must refuse to run unless the database name ends in `_test`. They may truncate
+  only the conversation tables. `npm test` fails fast when `TEST_DATABASE_URL` is
+  missing; do not silently skip database tests.
 - Agent orchestration tests use `MockLanguageModelV4` from `ai/test`. They must
   not call a live model.
 - Tests must be deterministic. Use an injectable clock, fixed IDs, and explicit
@@ -504,6 +552,15 @@ These rules are mandatory:
   text and Telegram user/chat identifiers; the handler must enforce private-chat
   and length checks, and business state must still come from application-owned
   services.
+- Load `DATABASE_URL` from the environment and validate it at startup. Never
+  print, log, or commit connection strings. Use parameterized Prisma queries;
+  raw SQL is allowed only for the session-row lock and must use tagged template
+  parameters.
+- Keep Prisma access inside `src/repositories/` and `src/db/`. Never expose a
+  Prisma error message, SQL fragment, or connection detail to a model or
+  customer; map failures to safe `DatabaseError` values.
+- Database tests must use `TEST_DATABASE_URL` and a database whose name ends in
+  `_test`. Never run destructive tests against `DATABASE_URL` or production data.
 - Review new dependencies for necessity and maintenance risk.
 - For severe allergies, the agent must not guarantee safety. The product uses
   mock allergen data and must say so when relevant.
@@ -540,22 +597,29 @@ Current verified local environment:
 - npm `10.9.8`
 - `ai` `7.0.179` and `@ai-sdk/google` `4.0.124` installed
 - `grammy` `1.48.0` installed
+- Prisma `7.10.1` with `@prisma/client` `7.10.1`, `@prisma/adapter-pg` `7.10.1`,
+  `pg` `8.23.1`, and `@types/pg` `8.23.1` installed
 - Zod `4.6.7` installed
 - TypeScript `7.0.2` installed
 - Vitest `5.1.1` installed
+- PostgreSQL 16 available locally; application and `_test` databases required
 
 Implemented scripts:
 
 ```bash
 npm run dev          # tsx src/index.ts (terminal)
 npm run dev:telegram # tsx src/telegram/main.ts (Telegram long polling)
-npm run build        # tsc -p tsconfig.build.json
+npm run build        # prisma generate + tsc -p tsconfig.build.json
 npm run start        # node dist/index.js (terminal)
 npm run telegram     # node dist/telegram/main.js (Telegram)
-npm run typecheck    # tsc --noEmit
-npm test             # vitest run
+npm run typecheck    # prisma generate + tsc --noEmit
+npm test             # vitest run (requires TEST_DATABASE_URL)
 npm run test:watch   # vitest
+npm run test:db      # vitest run tests/integration/db
 npm run check        # typecheck + test
+npm run db:generate  # prisma generate
+npm run db:migrate   # prisma migrate dev
+npm run db:migrate:deploy # prisma migrate deploy
 ```
 
 Environment variables (documented in `.env.example`):
@@ -563,12 +627,14 @@ Environment variables (documented in `.env.example`):
 ```bash
 GOOGLE_GENERATIVE_AI_API_KEY=... # required; never commit
 GEMINI_MODEL=gemini-3.5-flash-lite # required; model identifier is configurable
+DATABASE_URL=postgresql://... # required; never commit or print
+TEST_DATABASE_URL=postgresql://... # tests only; database name must end in _test
 TELEGRAM_BOT_TOKEN=...       # optional; required only by the Telegram interface
 LOG_LEVEL=info               # debug | info | warn | error
 ```
 
-These scripts and variables are implemented and verified as of Phase 0 and the
-Phase 1 domain-model task. Do not add scripts, dependencies, or coverage tooling
+These scripts and variables are implemented and verified as of the PostgreSQL
+persistence integration. Do not add scripts, dependencies, or coverage tooling
 without approval.
 
 ---

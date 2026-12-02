@@ -1,11 +1,12 @@
 # TableMate — Agent Design
 
-**Status:** Milestones 05–13 implemented: menu/cart tools, order preparation,
-session-scoped history, application-owned confirmation, an interactive CLI, a
-Telegram adapter over the same runner, and deterministic full MVP integration
-coverage. Payment remains future work.
-**Version:** 1.7
-**Date:** 2026-11-29
+**Status:** Milestones 05–13 implemented plus PostgreSQL conversation
+persistence: menu/cart tools, order preparation, session-scoped history,
+application-owned confirmation, an interactive CLI, a Telegram adapter over the
+same runner, and deterministic full MVP integration coverage. Payment remains
+future work.
+**Version:** 1.8
+**Date:** 2026-12-02
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/IMPLEMENTATION_PLAN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -681,34 +682,38 @@ makes the atomicity argument in `docs/ARCHITECTURE.md` easy to hold.
 
 `ConversationSessionStore` manages conversation history independently of
 Gemini and terminal input/output. Each new conversation gets a unique ID in the
-form `session_<UUID>`. The store is process-local and exposes these operations:
+form `session_<UUID>`. The store is backed by PostgreSQL through a Prisma
+repository and exposes these asynchronous operations:
 
 | Operation | Behavior |
 | --- | --- |
-| `createSession()` | Generate and return a new session with empty message history |
-| `getSession(sessionId)` | Return a validated copy; reject malformed or unknown IDs |
+| `createSession(customerId?)` | Persist and return a new session with empty message history |
+| `getSession(sessionId)` | Return a validated copy; reject malformed, unknown, ended, or expired IDs |
+| `appendMessages(sessionId, messages)` | Append new turns without rewriting existing history |
 | `updateSession(sessionId, messages)` | Replace history after validating it with the installed AI SDK `modelMessageSchema` |
-| `clearSession(sessionId)` | Delete the session and its history; return `false` if the valid ID is unknown |
+| `clearSession(sessionId)` | Delete the session and cascade its history; return `false` if the valid ID is unknown |
 
-The stored history uses the Vercel AI SDK `ModelMessage[]` contract. For each
+The stored history uses the Vercel AI SDK `ModelMessage[]` contract. Each message
+is stored as a JSONB payload with a role and a per-session sequence. For each
 turn, the application passes the selected session ID to
 `WaiterRunner.runTurn(input, sessionId)`. The runner loads only that session's
 history and supplies it with the new user message to
-`ToolLoopAgent.generate({ messages })`. On successful completion it stores the
+`ToolLoopAgent.generate({ messages })`. On successful completion it appends the
 new user message together with the agent's `responseMessages`, including tool
 calls and results. A failed or empty response is not added to history.
 
-Missing or malformed IDs return `INVALID_SESSION`; a well-formed unknown or
-cleared ID returns `SESSION_NOT_FOUND`. Neither case calls Gemini. Session IDs
-are application-controlled and never appear in instructions or tool schemas.
-The store validates and copies messages at its boundary, preventing one
+Missing or malformed IDs return `INVALID_SESSION`; a well-formed unknown, cleared,
+ended, or expired ID returns `SESSION_NOT_FOUND`. Neither case calls Gemini.
+Session IDs are application-controlled and never appear in instructions or tool
+schemas. The store validates and copies messages at its boundary, preventing one
 session's array or message objects from being shared with another session.
 
-Conversation history is separate from business state. The session store is an
-in-memory implementation with an API that can be backed by another repository
-later. No session survives process restart, and the MVP adds no long-term
-customer memory or database persistence. A new `turnId` is still generated per
-user input for log correlation.
+Conversation history is separate from business state. Sessions and messages
+survive process restarts; carts, drafts, approvals, and orders remain in memory
+and are cleared when the process exits. `CustomerSessionService` maps a Telegram
+user to one active persisted session, and a partial unique index enforces one
+`ACTIVE` session per customer. A new `turnId` is still generated per user input
+for log correlation.
 
 ---
 
@@ -726,8 +731,8 @@ user input for log correlation.
 6. Tool calls execute sequentially (`toolCallConcurrency: 1`).
 7. If the application has a pending order for this session, the runner handles
    the direct customer response through section 9 without calling Gemini.
-8. After successful generation, the runner stores the user message and SDK
-   `responseMessages` in that session, then returns final text. Otherwise it
+8. After successful generation, the runner appends the user message and SDK
+   `responseMessages` to that session, then returns final text. Otherwise it
    returns a safe error message without changing history.
 9. The terminal prints the text and renders the authoritative cart if the turn
    changed cart state; Telegram sends the same text (chunked at 4096
@@ -811,6 +816,7 @@ failure.
 | `ToolTimeoutError` | "That check took too long. Please try again." |
 | `ToolCallError` | "I couldn't complete that step. Please try again." |
 | `UserError` | Log detail; show a generic safe message |
+| `DatabaseError` | Log the phase only; show a generic `INTERNAL_ERROR` message without SQL or connection details |
 | Unknown error | Log with correlation ID; show `INTERNAL_ERROR` |
 
 The CLI remains usable after any of these.

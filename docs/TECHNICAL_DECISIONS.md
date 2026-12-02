@@ -1,9 +1,9 @@
 # TableMate — Technical Decisions
 
-**Status:** Milestones 05–12 implemented. Individual ADR statuses
-are listed in the decision index.
-**Version:** 1.5
-**Date:** 2026-11-24
+**Status:** Milestones 05–13 implemented plus PostgreSQL conversation
+persistence. Individual ADR statuses are listed in the decision index.
+**Version:** 1.6
+**Date:** 2026-12-02
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -38,9 +38,9 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-005 | Drafts are immutable priced snapshots | Accepted (Milestone 10) |
 | ADR-006 | Application-owned direct customer confirmation | Accepted (Milestone 10) |
 | ADR-007 | Order identity and repeat-confirmation rejection | Accepted (Milestone 10) |
-| ADR-008 | In-memory state with synchronous service mutations | Proposed |
+| ADR-008 | In-memory business state with synchronous service mutations | Accepted; superseded for conversation history by ADR-029 |
 | ADR-009 | Integer minor units and BDT only | Accepted (Phase 1) |
-| ADR-010 | Conversation memory is separate from business state | Proposed |
+| ADR-010 | Conversation memory is separate from business state | Accepted; persistence defined by ADR-029 |
 | ADR-011 | SDK default model, no hardcoded model name | Superseded by ADR-026 |
 | ADR-012 | Serial tool execution within a turn | Proposed |
 | ADR-013 | No streaming in the MVP | Proposed |
@@ -59,6 +59,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-026 | Gemini through Vercel AI SDK | Accepted (owner approved) |
 | ADR-027 | Confirmation is handled outside model tool calls | Accepted (Milestone 10) |
 | ADR-028 | grammY Telegram adapter with per-user sessions | Accepted (Milestone 13) |
+| ADR-029 | PostgreSQL conversation persistence through Prisma | Accepted (owner approved) |
 
 ---
 
@@ -279,28 +280,34 @@ successful transition.
 
 ## 10. ADR-008 — In-memory state with synchronous service mutations
 
+**Status.** Accepted; superseded for conversation history by ADR-029. Cart,
+draft, approval, and order state remain in memory.
+
 **Context.** The MVP must be simple and deterministic. A database adds setup,
 transactions, and failure modes.
 
-**Decision.** Store sessions, carts, drafts, grants, and orders in an in-memory
-`Map`. Service methods are synchronous and complete their check-and-commit
-without `await`. Order confirmation validates and commits in one synchronous
-sequence. SDK tool execution is serialized with `toolCallConcurrency: 1`.
+**Decision.** Store carts, drafts, grants, and orders in an in-memory `Map`.
+Service methods are synchronous and complete their check-and-commit without
+`await`. Order confirmation validates and commits in one synchronous sequence.
+SDK tool execution is serialized with `toolCallConcurrency: 1`. Conversation
+sessions and messages are the exception: they are persisted in PostgreSQL as
+described in ADR-029.
 
 **Alternatives considered.**
 
-- SQLite: rejected for the MVP; persistence is out of scope and adds schema and
-  migration work.
-- Async store with locks: rejected; unnecessary for a single-threaded in-memory
-  store.
+- SQLite: rejected for business state; persistence is unnecessary for carts,
+  drafts, approvals, and orders, and adds schema and migration work.
+- Async business store with locks: rejected; unnecessary for a single-threaded
+  in-memory store.
 - File-based JSON: rejected; concurrency and corruption risks without learning
   value.
 
 **Consequences.**
 
-- Restarting loses all state. This is documented and expected.
-- A future async store must add a transaction or per-session mutex and update
-  the atomicity tests.
+- Restarting loses cart, draft, approval, and order state. Conversation history
+  survives. This is documented and expected.
+- Business-state atomicity remains synchronous; conversation appends use a
+  database transaction and row lock.
 - Tests are fast and deterministic.
 
 ---
@@ -337,12 +344,14 @@ is no tax, tip, or service charge; `totalCents === subtotalCents`.
 
 ## 12. ADR-010 — Conversation memory is separate from business state
 
+**Status.** Accepted; storage implementation updated by ADR-029.
+
 **Context.** The SDK can store conversation history. Business state must be
 authoritative and inspectable.
 
-**Decision.** Use the SDK `MemorySession` for conversation items. Use
-`SessionStore` for cart, drafts, grants, and orders. Never derive a business fact
-from conversation history.
+**Decision.** Use `ConversationSessionStore` for conversation messages. Use
+`CartService`, `OrderService`, and `OrderApprovalService` for cart, drafts,
+grants, and orders. Never derive a business fact from conversation history.
 
 **Alternatives considered.**
 
@@ -350,7 +359,8 @@ from conversation history.
   not a reliable store.
 - Disable conversation memory: rejected; multi-turn references ("the second
   one") need history.
-- Persist conversation memory: rejected; no persistence in the MVP.
+- Persist business state with conversation history: rejected; it couples
+  authorization state to chat storage and expands the persistence boundary.
 
 **Consequences.**
 
@@ -840,7 +850,8 @@ against the installed SDK before implementing the order milestone.
 | Alternative | Why rejected |
 | --- | --- |
 | Next.js or Express UI | Out of scope; the product is a terminal app |
-| PostgreSQL or Redis | Persistence is out of scope; in-memory is sufficient |
+| PostgreSQL for conversation persistence | Accepted by ADR-029; other state remains in memory |
+| Redis or a cache | No requirement; PostgreSQL is sufficient |
 | LangGraph or another orchestration framework | Adds a second abstraction over the SDK with no MVP need |
 | MCP servers | Explicitly excluded; introduces external tools and trust boundaries |
 | Docker | Local Node app; no deployment target in the MVP |
@@ -854,7 +865,8 @@ against the installed SDK before implementing the order milestone.
 
 If the product grows, these will need new ADRs:
 
-- persistence adapter and transaction strategy,
+- business-state persistence adapter and transaction strategy (conversation
+  persistence is covered by ADR-029),
 - multi-tenant restaurant scoping,
 - real inventory reservation semantics,
 - streaming and incremental rendering,
@@ -890,7 +902,8 @@ supports the menu-tool loop and model abstraction already needed by the app.
 Streaming is not added because the terminal UI is still out of scope.
 
 **Consequences.** The application now uses Gemini provider configuration and
-process-local `ModelMessage[]` conversation history. The model ID is required
+`ModelMessage[]` conversation history, persisted through ADR-029. The model ID is
+required
 in configuration so switching models is explicit. The suggested Gemini model
 has a published free tier, but quotas and model access are controlled by Google
 and may change. Tool execution, menu facts, and prices remain backend-owned.
@@ -930,7 +943,7 @@ process restart loses orders and pending approvals.
 **Context.** The owner asked for a Telegram interface that reuses the existing
 agent, tools, cart/order services, and session model without duplicating business
 logic or disturbing the terminal interface. Telegram requires a Bot API client,
-and the MVP still forbids databases, web frameworks, and long-term memory.
+and the MVP still forbids web frameworks and long-term customer memory.
 
 **Decision.** Add `grammy@1.48.0` as the Bot API client and run Telegram as a
 separate long-polling entry point (`src/telegram/main.ts`). Extract the shared
@@ -948,13 +961,60 @@ text conversations are supported.
 because it mixes two input sources and complicates shutdown. A raw Bot API client
 was rejected because grammY already provides update parsing, long polling,
 middleware, and webhook-compatible `handleUpdate`. Database-backed sessions were
-rejected by the MVP scope.
+out of scope for Milestone 13 and are now covered by ADR-029.
 
 **Consequences.** grammY is now part of the approved stack. The terminal entry
 point behavior is unchanged. Both interfaces share one agent and one set of
 services. The bot can later be driven by a webhook without changing business
-code, but conversation/session state and orders are still lost on restart.
+code. Conversation sessions and history now survive restarts (ADR-029), while
+orders and pending approvals are still lost on restart.
 `/reset` leaves historical order objects in process memory, unreachable from the
 new session. Residual risks: a compromised model still cannot bypass the
 application confirmation gate, but Telegram itself is an external trust boundary
 and its API errors are surfaced only as safe messages.
+
+## 35. ADR-029 — PostgreSQL conversation persistence through Prisma
+
+**Status.** Accepted by the human owner and implemented.
+
+**Context.** The owner asked to persist customer conversation sessions and
+message history so conversations survive restarts and can later support richer
+customer context. The agent, Gemini/Vercel AI SDK integration, confirmation gate,
+and Telegram behavior must not change. Business state (cart, drafts, approvals,
+orders) remains intentionally in memory.
+
+**Decision.** Use PostgreSQL with Prisma ORM 7.10.1 and the `@prisma/adapter-pg`
+driver adapter. `DATABASE_URL` is required and validated at startup;
+`TEST_DATABASE_URL` is used only by database integration tests and must name a
+database ending in `_test`. The schema defines `Customer`,
+`ConversationSession`, and `ConversationMessage`; messages store the complete AI
+SDK `ModelMessage` in JSONB with a role and per-session sequence. Repository
+modules isolate Prisma from services and interfaces. `ConversationSessionStore`
+becomes asynchronous and gains `appendMessages`. A hand-written partial unique
+index enforces at most one `ACTIVE` session per customer. `CustomerSessionService`
+owns the customer-to-session policy, and the Telegram registry is a thin adapter.
+A single `DatabaseClient` is created by the composition root, verified with
+`SELECT 1`, and disconnected during shutdown. Prisma failures map to safe
+`DatabaseError`/`UniqueConstraintError` values that never include SQL, URLs, or
+credentials.
+
+**Alternatives considered.** SQLite was rejected because the owner requested
+PostgreSQL and the learning goal includes a real server database. Prisma 8 RC
+was rejected because the npm `latest` tag pointed at a pre-release; 7.10.1 is
+pinned. Persisting cart/order/approval state was rejected because those rules are
+synchronous and process-local by design. Storing messages as normalized content
+parts was rejected because JSONB preserves the SDK contract, including tool calls
+and provider options, with less mapping code. Silent test skipping was rejected;
+the suite fails fast when `TEST_DATABASE_URL` is missing.
+
+**Consequences.** `npm test` now requires a reachable PostgreSQL test database;
+`npm run typecheck` and `npm run build` run `prisma generate` first. Generated
+Prisma code lives in `src/generated/prisma` and is gitignored, so a fresh
+checkout must install dependencies (or run `npm run db:generate`) before
+typechecking. The partial unique index is not expressible in `schema.prisma`;
+future migrations must preserve it. Database tests truncate only the conversation
+tables and refuse to run unless the test database name ends in `_test`.
+Conversation history survives restarts, but carts, drafts, approvals, and orders
+still do not. Residual risks: long histories grow without compaction, and a
+database outage fails turns with a safe `INTERNAL_ERROR` rather than degrading to
+memory.

@@ -966,8 +966,10 @@ descriptions above.
   never logged. The example model is configurable, not hardcoded in source.
 - Menu tools remain strict Zod adapters over deterministic services and are
   registered under stable snake-case names.
-- Conversation memory is process-local `ModelMessage[]` maintained by the
-  runner. No streaming, HTTP routes, cart, or order behavior is introduced.
+- Conversation memory was process-local `ModelMessage[]` maintained by the
+  runner at the time of this amendment. Superseded by Milestone 14 (section 20):
+  conversation sessions and messages are now persisted in PostgreSQL. No
+  streaming, HTTP routes, cart, or order behavior is introduced.
 - Agent tests use `MockLanguageModelV4` from `ai/test`; they must not require a
   real key or contact Gemini.
 - Installed runtime versions: `ai@7.0.179` and `@ai-sdk/google@4.0.124`.
@@ -1037,5 +1039,50 @@ Acceptance criteria:
 - `npm run typecheck`, `npm test`, and `npm run build` pass without a live
   Telegram token or Gemini key.
 
-Deliberately out of scope: webhooks and a web framework, database persistence,
-group chats, media handling, streaming, payments, and long-term memory.
+Deliberately out of scope: webhooks and a web framework, database persistence
+(added later in Milestone 14), group chats, media handling, streaming, payments,
+and long-term memory.
+
+---
+
+## 20. Milestone 14 — PostgreSQL conversation persistence
+
+**Goal:** Persist customer conversation sessions and AI SDK message history in
+PostgreSQL through Prisma without changing the agent, provider, confirmation gate,
+or Telegram behavior.
+
+**Changes:**
+
+- Add pinned Prisma 7.10.1, `@prisma/client`, `@prisma/adapter-pg`, and `pg`
+  dependencies plus the `effect` override.
+- Add `prisma/schema.prisma` with `Customer`, `ConversationSession`,
+  `ConversationMessage`, `SessionStatus`, and `MessageRole`.
+- Add the initial migration, including a hand-written partial unique index for
+  one `ACTIVE` session per customer.
+- Add `prisma7.config.ts` and database scripts.
+- Add `src/db/client.ts`, `src/db/errors.ts`, and repositories for customers and
+  conversation sessions.
+- Convert `ConversationSessionStore` to an asynchronous repository-backed store
+  with `appendMessages`.
+- Add `CustomerSessionService`; make the Telegram registry a thin async adapter.
+- Update the runner, composition root, config, entry points, tests, and docs.
+- Require `DATABASE_URL`; add `TEST_DATABASE_URL` and the `_test` database guard.
+
+**Acceptance criteria:**
+
+- Sessions and messages survive process restarts and are retrieved on new
+  messages.
+- Create, retrieve, update, append, and clear operations work and are
+  session-scoped.
+- Messages preserve order, roles, AI SDK content, tool calls, and tool results.
+- One active session per customer is enforced under concurrency.
+- Invalid, missing, ended, and expired sessions fail consistently without
+  calling the model.
+- Database failures map to safe errors and do not leak SQL, URLs, or credentials.
+- Database tests use an isolated `_test` database and fail fast when it is
+  unconfigured.
+- `npm run typecheck`, `npm test`, and `npm run build` pass.
+
+Deliberately out of scope: persisting cart, draft, approval, or order state;
+history compaction; multi-device resume; RAG/vector search; and replacing the
+agent or provider.

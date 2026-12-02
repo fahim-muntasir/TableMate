@@ -4,6 +4,7 @@ import type {
   ToolLoopAgent,
   ToolSet,
 } from 'ai';
+import { DatabaseError } from '../db/errors.js';
 import type { Logger } from '../logging/logger.js';
 import type { Order } from '../domain/types.js';
 import type { OrderApprovalWorkflow } from '../services/order-approval-workflow.js';
@@ -73,7 +74,10 @@ function formatOrderSummary(order: Order): string {
   ].join('\n');
 }
 
-export function mapRunnerError(_error: unknown): RunnerErrorMapping {
+export function mapRunnerError(error: unknown): RunnerErrorMapping {
+  if (error instanceof DatabaseError) {
+    return { code: 'INTERNAL_ERROR', message: SAFE_RUNNER_MESSAGES.INTERNAL_ERROR };
+  }
   return { code: 'MODEL_ERROR', message: SAFE_RUNNER_MESSAGES.MODEL_ERROR };
 }
 
@@ -152,8 +156,17 @@ export class WaiterRunner {
 
     let session: ConversationSession;
     try {
-      session = this.#sessionStore.getSession(sessionId);
+      session = await this.#sessionStore.getSession(sessionId);
     } catch (error) {
+      if (error instanceof DatabaseError) {
+        logger?.error('turn.database_error', { phase: 'load' });
+        return {
+          ok: false,
+          code: 'INTERNAL_ERROR',
+          text: SAFE_RUNNER_MESSAGES.INTERNAL_ERROR,
+          turnId,
+        };
+      }
       if (error instanceof InvalidSessionIdError) {
         logger?.warn('turn.rejected', { reason: 'invalid_session_id' });
         return {
@@ -195,8 +208,7 @@ export class WaiterRunner {
         approvalText = 'There is no pending order confirmation for this conversation.';
       }
       try {
-        this.#sessionStore.updateSession(sessionId, [
-          ...session.messages,
+        await this.#sessionStore.appendMessages(sessionId, [
           { role: 'user', content: input },
           { role: 'assistant', content: approvalText },
         ]);
@@ -246,8 +258,7 @@ export class WaiterRunner {
       const responseText = pendingOrder === undefined
         ? result.text
         : `${formatOrderSummary(pendingOrder)}\nPlease reply yes/y to confirm or no/n to cancel.`;
-      this.#sessionStore.updateSession(sessionId, [
-        ...session.messages,
+      await this.#sessionStore.appendMessages(sessionId, [
         { role: 'user', content: input },
         ...result.responseMessages,
         ...(pendingOrder === undefined

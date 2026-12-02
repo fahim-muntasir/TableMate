@@ -1,11 +1,13 @@
 import type { ModelMessage } from 'ai';
 import { describe, expect, it } from 'vitest';
 import {
-  ConversationSessionStore,
   InvalidSessionIdError,
   SessionIdCollisionError,
   SessionNotFoundError,
+  createConversationSessionStore,
+  type ConversationSessionStore,
 } from '../../../src/session/conversation-session-store.js';
+import { createInMemorySessionRepository } from '../../helpers/in-memory-repositories.js';
 
 const SESSION_UUID_A = '00000000-0000-4000-8000-000000000001';
 const SESSION_UUID_B = '00000000-0000-4000-8000-000000000002';
@@ -17,13 +19,20 @@ const firstMessages: readonly ModelMessage[] = [
   },
 ];
 
-describe('ConversationSessionStore', () => {
-  it('creates distinct sessions with empty conversation histories', () => {
-    const ids = [SESSION_UUID_A, SESSION_UUID_B];
-    const store = new ConversationSessionStore({ createId: () => ids.shift() ?? '' });
+function createStore(createId: () => string): ConversationSessionStore {
+  return createConversationSessionStore({
+    repository: createInMemorySessionRepository(),
+    createId,
+  });
+}
 
-    const first = store.createSession();
-    const second = store.createSession();
+describe('ConversationSessionStore', () => {
+  it('creates distinct sessions with empty conversation histories', async () => {
+    const ids = [SESSION_UUID_A, SESSION_UUID_B];
+    const store = createStore(() => ids.shift() ?? '');
+
+    const first = await store.createSession();
+    const second = await store.createSession();
 
     expect(first.sessionId).toBe(`session_${SESSION_UUID_A}`);
     expect(second.sessionId).toBe(`session_${SESSION_UUID_B}`);
@@ -31,67 +40,89 @@ describe('ConversationSessionStore', () => {
     expect(second.messages).toEqual([]);
   });
 
-  it('updates and retrieves SDK-validated conversation messages', () => {
-    const store = new ConversationSessionStore({ createId: () => SESSION_UUID_A });
-    const sessionId = store.createSession().sessionId;
+  it('updates and retrieves SDK-validated conversation messages', async () => {
+    const store = createStore(() => SESSION_UUID_A);
+    const sessionId = (await store.createSession()).sessionId;
 
-    const updated = store.updateSession(sessionId, firstMessages);
+    const updated = await store.updateSession(sessionId, firstMessages);
 
     expect(updated.messages).toEqual(firstMessages);
-    expect(store.getSession(sessionId).messages).toEqual(firstMessages);
+    expect((await store.getSession(sessionId)).messages).toEqual(firstMessages);
   });
 
-  it('keeps updates isolated to the addressed session', () => {
+  it('appends messages without replacing existing history', async () => {
+    const store = createStore(() => SESSION_UUID_A);
+    const sessionId = (await store.createSession()).sessionId;
+    await store.updateSession(sessionId, firstMessages);
+
+    await store.appendMessages(sessionId, [
+      { role: 'user', content: 'One more thing.' },
+    ]);
+
+    expect((await store.getSession(sessionId)).messages).toEqual([
+      ...firstMessages,
+      { role: 'user', content: 'One more thing.' },
+    ]);
+  });
+
+  it('keeps updates isolated to the addressed session', async () => {
     const ids = [SESSION_UUID_A, SESSION_UUID_B];
-    const store = new ConversationSessionStore({ createId: () => ids.shift() ?? '' });
-    const sessionA = store.createSession().sessionId;
-    const sessionB = store.createSession().sessionId;
+    const store = createStore(() => ids.shift() ?? '');
+    const sessionA = (await store.createSession()).sessionId;
+    const sessionB = (await store.createSession()).sessionId;
 
-    store.updateSession(sessionA, firstMessages);
+    await store.updateSession(sessionA, firstMessages);
 
-    expect(store.getSession(sessionA).messages).toEqual(firstMessages);
-    expect(store.getSession(sessionB).messages).toEqual([]);
+    expect((await store.getSession(sessionA)).messages).toEqual(firstMessages);
+    expect((await store.getSession(sessionB)).messages).toEqual([]);
   });
 
-  it('clears a session and its history', () => {
-    const store = new ConversationSessionStore({ createId: () => SESSION_UUID_A });
-    const sessionId = store.createSession().sessionId;
-    store.updateSession(sessionId, firstMessages);
+  it('clears a session and its history', async () => {
+    const store = createStore(() => SESSION_UUID_A);
+    const sessionId = (await store.createSession()).sessionId;
+    await store.updateSession(sessionId, firstMessages);
 
-    expect(store.clearSession(sessionId)).toBe(true);
-    expect(() => store.getSession(sessionId)).toThrow(SessionNotFoundError);
-    expect(store.clearSession(sessionId)).toBe(false);
+    await expect(store.clearSession(sessionId)).resolves.toBe(true);
+    await expect(store.getSession(sessionId)).rejects.toThrow(SessionNotFoundError);
+    await expect(store.clearSession(sessionId)).resolves.toBe(false);
   });
 
-  it('rejects malformed, missing, and unknown session IDs safely', () => {
-    const store = new ConversationSessionStore({ createId: () => SESSION_UUID_A });
+  it('rejects malformed, missing, and unknown session IDs safely', async () => {
+    const store = createStore(() => SESSION_UUID_A);
 
-    expect(() => store.getSession('bad-id')).toThrow(InvalidSessionIdError);
-    expect(() => store.getSession(undefined as unknown as string)).toThrow(
-      InvalidSessionIdError,
-    );
-    expect(() => store.getSession(`session_${SESSION_UUID_B}`)).toThrow(
+    await expect(store.getSession('bad-id')).rejects.toThrow(InvalidSessionIdError);
+    await expect(
+      store.getSession(undefined as unknown as string),
+    ).rejects.toThrow(InvalidSessionIdError);
+    await expect(store.getSession(`session_${SESSION_UUID_B}`)).rejects.toThrow(
       SessionNotFoundError,
     );
-    expect(() => store.updateSession(`session_${SESSION_UUID_B}`, [])).toThrow(
-      SessionNotFoundError,
-    );
+    await expect(
+      store.updateSession(`session_${SESSION_UUID_B}`, []),
+    ).rejects.toThrow(SessionNotFoundError);
+    await expect(
+      store.appendMessages(`session_${SESSION_UUID_B}`, [
+        { role: 'user', content: 'Hello' },
+      ]),
+    ).rejects.toThrow(SessionNotFoundError);
   });
 
-  it('rejects a colliding generated session ID', () => {
-    const store = new ConversationSessionStore({ createId: () => SESSION_UUID_A });
-    store.createSession();
+  it('rejects a colliding generated session ID', async () => {
+    const store = createStore(() => SESSION_UUID_A);
+    await store.createSession();
 
-    expect(() => store.createSession()).toThrow(SessionIdCollisionError);
+    await expect(store.createSession()).rejects.toThrow(SessionIdCollisionError);
   });
 
-  it('rejects messages that do not match the installed AI SDK schema', () => {
-    const store = new ConversationSessionStore({ createId: () => SESSION_UUID_A });
-    const sessionId = store.createSession().sessionId;
+  it('rejects messages that do not match the installed AI SDK schema', async () => {
+    const store = createStore(() => SESSION_UUID_A);
+    const sessionId = (await store.createSession()).sessionId;
 
-    expect(() =>
-      store.updateSession(sessionId, [{ role: 'customer' } as unknown as ModelMessage]),
-    ).toThrow();
-    expect(store.getSession(sessionId).messages).toEqual([]);
+    await expect(
+      store.updateSession(sessionId, [
+        { role: 'customer' } as unknown as ModelMessage,
+      ]),
+    ).rejects.toThrow();
+    expect((await store.getSession(sessionId)).messages).toEqual([]);
   });
 });

@@ -7,11 +7,14 @@ explicit confirmation through either the terminal or a Telegram bot.
 
 ## Development status
 
-**Milestones 01–13 are implemented:** the Gemini-backed TableMate waiter has
-session-scoped conversation history, deterministic cart and order services,
-session-bound tools, an application-owned order approval flow, an interactive
-terminal experience, a Telegram long-polling adapter with per-user sessions, and
-end-to-end MVP integration coverage. Payment processing is not implemented.
+**Milestones 01–13 are implemented, and customer conversation sessions and
+message history are now persisted in PostgreSQL through Prisma:** the
+Gemini-backed TableMate waiter has session-scoped conversation history,
+deterministic cart and order services, session-bound tools, an application-owned
+order approval flow, an interactive terminal experience, a Telegram long-polling
+adapter with per-user sessions, and end-to-end MVP integration coverage. Cart,
+draft, approval, and order state remain in memory. Payment processing is not
+implemented.
 
 Implemented; automated test coverage is in place:
 
@@ -19,7 +22,9 @@ Implemented; automated test coverage is in place:
 - npm scripts for development, Telegram development, build, start, typecheck,
   and tests,
 - Vitest with a Node environment and deterministic AI SDK mock models,
-- environment loading and validation with Zod,
+- environment loading and validation with Zod, including `DATABASE_URL`,
+- PostgreSQL persistence through Prisma 7 for customers, conversation sessions,
+  and ordered AI SDK messages (including tool calls and tool results),
 - a structured JSON-lines logger with redaction,
 - a terminal REPL with a generated customer session, `/help` and `/exit`,
   Ctrl+C/EOF handling, and safe model-error messages,
@@ -31,10 +36,10 @@ Implemented; automated test coverage is in place:
 - a deterministic menu service for listing, filtering, and retrieving items by
   category, budget, spicy/vegetarian preference, excluded ingredients, text
   query, and availability,
-- an in-memory `ConversationSessionStore` that isolates Vercel AI SDK message
-  history by customer session, and a deterministic `CartService` that stores
-  session-keyed item quantities, checks availability and stock, and derives
-  prices and totals from `MenuService`,
+- a PostgreSQL-backed `ConversationSessionStore` that isolates Vercel AI SDK
+  message history by customer session, and a deterministic `CartService` that
+  stores session-keyed item quantities, checks availability and stock, and
+  derives prices and totals from `MenuService`,
 - menu and cart agent tools built with the Vercel AI SDK `tool()` API, each
   validating input with Zod and returning the shared `{ ok, data }` or
   `{ ok, error }` envelope. Cart ownership comes from trusted application
@@ -55,22 +60,28 @@ Implemented; automated test coverage is in place:
   `/reset`, per-Telegram-user session mapping, serialized turns, chunked
   replies, and safe Telegram API error handling.
 
-The application maintains order and approval state in process memory; process
-restart discards it. The terminal interface uses one conversation session per
-process. The Telegram interface maps each Telegram user to an independent
-session. Confirm orders with `yes` or `y`; cancel with `no` or `n`. Other input
-leaves a pending confirmation open.
+The application persists conversation sessions and messages in PostgreSQL, so
+chat history survives restarts. Cart, draft, approval, and order state remain in
+process memory; process restart discards it. The terminal interface uses one
+conversation session per process. The Telegram interface maps each Telegram user
+to an independent persisted session. Confirm orders with `yes` or `y`; cancel
+with `no` or `n`. Other input leaves a pending confirmation open.
 
 ## Requirements
 
 - Node.js `>=22.12.0` (verified with `v22.23.1`)
 - npm (verified with `10.9.8`)
+- PostgreSQL 16 (verified locally) with a database for the application and a
+  separate database for tests
 
 ## Setup
 
 ```bash
 npm install
 ```
+
+`npm install` runs `prisma generate` through the `postinstall` script. If the
+generated client is missing, run `npm run db:generate`.
 
 Create a local environment file from the template:
 
@@ -82,10 +93,23 @@ Copy-Item .env.example .env
 cp .env.example .env
 ```
 
-Then set `GOOGLE_GENERATIVE_AI_API_KEY` in `.env`. Never commit `.env`; it is
-ignored by Git. The key and `GEMINI_MODEL` are validated at startup and used
-when the agent makes model requests. Set `TELEGRAM_BOT_TOKEN` only when running
-the Telegram interface; the terminal interface does not require it.
+Then set `GOOGLE_GENERATIVE_AI_API_KEY` and `DATABASE_URL` in `.env`. Never
+commit `.env`; it is ignored by Git. The key and `GEMINI_MODEL` are validated at
+startup and used when the agent makes model requests. `DATABASE_URL` must point
+at a PostgreSQL database the app may migrate. Set `TELEGRAM_BOT_TOKEN` only when
+running the Telegram interface; the terminal interface does not require it.
+
+Create the schema:
+
+```bash
+npm run db:migrate
+```
+
+For the test suite, create a dedicated database whose name ends in `_test` and
+set `TEST_DATABASE_URL` in `.env`. The suite applies migrations to it
+automatically and refuses to truncate any database whose name does not end in
+`_test`. `npm test` fails fast when `TEST_DATABASE_URL` is missing rather than
+silently skipping database tests.
 
 ## Environment variables
 
@@ -93,6 +117,8 @@ the Telegram interface; the terminal interface does not require it.
 | --- | --- | --- | --- |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Yes | none | Google Gemini API key. Never commit or log it. |
 | `GEMINI_MODEL` | Yes | `gemini-3.5-flash-lite` in `.env.example` | Gemini model identifier. |
+| `DATABASE_URL` | Yes | none | PostgreSQL connection URL used by the app and Prisma CLI. Never commit or log it. |
+| `TEST_DATABASE_URL` | Tests only | none | Dedicated test database; its name must end in `_test`. |
 | `TELEGRAM_BOT_TOKEN` | Telegram only | none | Bot token from BotFather. Never commit or log it. |
 | `LOG_LEVEL` | No | `info` | One of `debug`, `info`, `warn`, `error`. |
 
@@ -105,13 +131,17 @@ variable and allowed values, but never prints the supplied values.
 | --- | --- |
 | `npm run dev` | Run the terminal app (`src/index.ts`) directly with `tsx`. |
 | `npm run dev:telegram` | Run the Telegram bot (`src/telegram/main.ts`) with `tsx`. |
-| `npm run build` | Compile `src/` to `dist/` with `tsconfig.build.json`. |
+| `npm run build` | Generate Prisma Client and compile `src/` to `dist/`. |
 | `npm start` | Run the built terminal app from `dist/`. Requires a build first. |
 | `npm run telegram` | Run the built Telegram bot from `dist/`. Requires a build first. |
-| `npm run typecheck` | Type-check `src/`, `tests/`, and `vitest.config.ts`. |
-| `npm test` | Run the Vitest suite once. |
+| `npm run typecheck` | Generate Prisma Client and type-check `src/`, `tests/`, and `vitest.config.ts`. |
+| `npm test` | Run the Vitest suite once against `TEST_DATABASE_URL`. |
 | `npm run test:watch` | Run Vitest in watch mode. |
+| `npm run test:db` | Run only the PostgreSQL integration tests. |
 | `npm run check` | Typecheck, then run the test suite. |
+| `npm run db:generate` | Generate Prisma Client into `src/generated/prisma`. |
+| `npm run db:migrate` | Create/apply development migrations. |
+| `npm run db:migrate:deploy` | Apply checked-in migrations without prompts. |
 
 ## Running
 
@@ -153,6 +183,9 @@ Invalid environment configuration:
 Copy .env.example to .env and fill in the required values.
 ```
 
+If PostgreSQL is unreachable, startup fails with a safe database message and a
+non-zero exit code; connection strings and credentials are never printed.
+
 ### Telegram bot
 
 1. Create a bot with [BotFather](https://t.me/BotFather) and copy its token.
@@ -166,8 +199,8 @@ npm run dev:telegram
 Open a private chat with the bot and send `/start`. Supported commands are
 `/start`, `/help`, and `/reset`; `/reset` clears that user's conversation and
 cart and starts a fresh session. Only private text conversations are supported.
-Each Telegram user gets an independent session, and history is kept in process
-memory.
+Each Telegram user gets an independent session, and conversation history is
+persisted in PostgreSQL. Cart and order state remain in process memory.
 
 The adapter is webhook-compatible: `createTelegramBot` returns a grammY `Bot`,
 and a future webhook host can call `bot.handleUpdate(update)` instead of
@@ -179,15 +212,20 @@ and a future webhook host can call `bot.handleUpdate(update)` instead of
 src/
   config/log-level.ts Shared log level names and type
   config/env.ts       Environment loading, Zod validation, typed AppConfig
+  db/client.ts        Single Prisma client with the PostgreSQL driver adapter
+  db/errors.ts        Safe Prisma error mapping
+  repositories/customer.repository.ts Customer lookup/creation
+  repositories/conversation-session.repository.ts Session and message persistence
   data/menu.ts        Validated, frozen BDT mock menu
   domain/types.ts     Zod schemas and inferred domain types
   domain/errors.ts    Domain error taxonomy and safe messages
   services/menu.service.ts Deterministic menu reads and filtering
   services/cart.service.ts Deterministic session-scoped cart operations
+  services/customer-session.service.ts Customer-to-active-session policy
   services/order.service.ts Order snapshots, validation, confirmation, cancellation
   services/order-approval.service.ts One-use application grants
   services/order-approval-workflow.ts yes/no/expiry bridging
-  session/conversation-session-store.ts In-memory conversation histories
+  session/conversation-session-store.ts PostgreSQL-backed conversation histories
   agent/tools/result.ts    Tool result envelope and error mapping
   agent/tools/menu.tools.ts Menu and availability tools
   agent/tools/cart.tools.ts Cart tools
@@ -196,17 +234,22 @@ src/
   agent/instructions.ts    Waiter, cart, and order instructions
   agent/waiter-agent.ts    Single agent definition
   agent/runner.ts          Vercel AI SDK tool-loop runner and safe error mapping
-  telegram/session-registry.ts Telegram user to session mapping
+  telegram/session-registry.ts Telegram adapter over CustomerSessionService
   telegram/message-handler.ts Commands, per-user serialization, safe errors
   telegram/bot.ts          grammY adapter, chunking, Telegram error handling
   telegram/main.ts         Telegram long-polling entry point
   cli/repl.ts              Interactive terminal conversation loop
   cli/render.ts            Backend cart panel formatting
   logging/logger.ts   JSON-lines logger with levels, context, and redaction
-  composition.ts      Shared service, tool, and runner wiring
+  composition.ts      Shared database, service, tool, and runner wiring
   index.ts            Terminal composition root and startup entry point
+prisma/
+  schema.prisma       Customer, ConversationSession, ConversationMessage
+  migrations/         Checked-in SQL migrations, including the partial unique index
 tests/
-  setup.ts            Documents deterministic mock-model test policy
+  setup.ts            Loads local env and documents deterministic mock-model policy
+  global-setup.ts     Applies migrations to the dedicated test database
+  helpers/            In-memory repository doubles and test database guard
   unit/config/        Configuration tests
   unit/data/          Mock menu tests
   unit/domain/        Domain validation and error tests
@@ -218,8 +261,12 @@ tests/
   cli/                CLI rendering and REPL tests
   integration/agent/  Mock-model tool execution tests
   integration/cli/    Mock-model customer workflows through the REPL
+  integration/db/     PostgreSQL persistence, restart, concurrency, and failure tests
   integration/telegram/ Mock-model Telegram continuity and isolation tests
 ```
+
+`src/generated/prisma` is generated by `prisma generate` and is gitignored. Do
+not edit it by hand.
 
 ## Documentation
 

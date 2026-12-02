@@ -85,28 +85,28 @@ export function createTelegramMessageHandler({
       return TELEGRAM_TOO_LONG;
     }
 
-    const command = commandName(text);
-    if (command === 'start') {
-      sessionRegistry.getSessionId(message.telegramUserId);
-      logger?.info('telegram.command', { command });
-      return TELEGRAM_WELCOME;
-    }
-    if (command === 'help') {
-      logger?.info('telegram.command', { command });
-      return TELEGRAM_HELP;
-    }
-    if (command === 'reset') {
-      sessionRegistry.reset(message.telegramUserId);
-      logger?.info('telegram.command', { command });
-      return TELEGRAM_RESET;
-    }
-    if (command !== undefined) {
-      logger?.info('telegram.command', { command: 'unknown' });
-      return TELEGRAM_UNKNOWN_COMMAND;
-    }
-
-    const sessionId = sessionRegistry.getSessionId(message.telegramUserId);
     try {
+      const command = commandName(text);
+      if (command === 'start') {
+        await sessionRegistry.getSessionId(message.telegramUserId);
+        logger?.info('telegram.command', { command });
+        return TELEGRAM_WELCOME;
+      }
+      if (command === 'help') {
+        logger?.info('telegram.command', { command });
+        return TELEGRAM_HELP;
+      }
+      if (command === 'reset') {
+        await sessionRegistry.reset(message.telegramUserId);
+        logger?.info('telegram.command', { command });
+        return TELEGRAM_RESET;
+      }
+      if (command !== undefined) {
+        logger?.info('telegram.command', { command: 'unknown' });
+        return TELEGRAM_UNKNOWN_COMMAND;
+      }
+
+      const sessionId = await sessionRegistry.getSessionId(message.telegramUserId);
       const result = await runner.runTurn(text, sessionId);
       logger?.info('telegram.turn', {
         ok: result.ok,

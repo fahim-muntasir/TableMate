@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WaiterRunner, WaiterTurnResult } from '../../../src/agent/runner.js';
 import { createCartService } from '../../../src/services/cart.service.js';
+import { createCustomerSessionService } from '../../../src/services/customer-session.service.js';
 import { createMenuService } from '../../../src/services/menu.service.js';
 import { createConversationSessionStore } from '../../../src/session/conversation-session-store.js';
 import {
@@ -16,6 +17,10 @@ import {
   TELEGRAM_WELCOME,
 } from '../../../src/telegram/message-handler.js';
 import { createTelegramSessionRegistry } from '../../../src/telegram/session-registry.js';
+import {
+  createInMemoryCustomerRepository,
+  createInMemorySessionRepository,
+} from '../../helpers/in-memory-repositories.js';
 
 type RunTurn = Pick<WaiterRunner, 'runTurn'>['runTurn'];
 
@@ -25,11 +30,20 @@ function ok(text: string): WaiterTurnResult {
 
 function createHarness(runTurn: RunTurn) {
   let nextId = 1;
+  const sessionRepository = createInMemorySessionRepository();
+  const customerRepository = createInMemoryCustomerRepository();
   const sessionStore = createConversationSessionStore({
+    repository: sessionRepository,
     createId: () => `00000000-0000-4000-8000-${String(nextId++).padStart(12, '0')}`,
   });
   const cartService = createCartService(createMenuService());
-  const sessionRegistry = createTelegramSessionRegistry({ sessionStore, cartService });
+  const customerSessionService = createCustomerSessionService({
+    customerRepository,
+    sessionRepository,
+    sessionStore,
+    cartService,
+  });
+  const sessionRegistry = createTelegramSessionRegistry({ customerSessionService });
   const handler = createTelegramMessageHandler({
     runner: { runTurn },
     sessionRegistry,
@@ -46,7 +60,7 @@ describe('telegram message handler', () => {
     const { handler, sessionRegistry } = createHarness(async (text) => ok(text));
 
     await expect(handler.handle(message('/start'))).resolves.toBe(TELEGRAM_WELCOME);
-    expect(sessionRegistry.getSessionId(1001)).toMatch(/^session_/);
+    expect(await sessionRegistry.getSessionId(1001)).toMatch(/^session_/);
   });
 
   it('returns help without calling the model', async () => {
@@ -62,12 +76,12 @@ describe('telegram message handler', () => {
 
   it('resets the conversation and clears the cart', async () => {
     const { handler, sessionRegistry, cartService } = createHarness(async (text) => ok(text));
-    const oldSessionId = sessionRegistry.getSessionId(1001);
+    const oldSessionId = await sessionRegistry.getSessionId(1001);
     cartService.addItem(oldSessionId, 'vegetable_samosa', 1);
 
     await expect(handler.handle(message('/reset'))).resolves.toBe(TELEGRAM_RESET);
 
-    const newSessionId = sessionRegistry.getSessionId(1001);
+    const newSessionId = await sessionRegistry.getSessionId(1001);
     expect(newSessionId).not.toBe(oldSessionId);
     expect(cartService.getCart(newSessionId).itemCount).toBe(0);
   });
@@ -112,7 +126,7 @@ describe('telegram message handler', () => {
     await expect(handler.handle(message('  hello  '))).resolves.toBe('reply to hello');
 
     expect(seen).toEqual([
-      { text: 'hello', sessionId: sessionRegistry.getSessionId(1001) },
+      { text: 'hello', sessionId: await sessionRegistry.getSessionId(1001) },
     ]);
   });
 

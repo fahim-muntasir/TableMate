@@ -10,6 +10,7 @@ import { createOrderApprovalService } from '../../../src/services/order-approval
 import { createOrderApprovalWorkflow } from '../../../src/services/order-approval-workflow.js';
 import { createOrderService } from '../../../src/services/order.service.js';
 import { createConversationSessionStore } from '../../../src/session/conversation-session-store.js';
+import { createInMemorySessionRepository } from '../../helpers/in-memory-repositories.js';
 
 type MockResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
 
@@ -52,10 +53,13 @@ function createWorld() {
     now: () => new Date('2026-11-23T00:00:00.000Z'),
   });
   const approvalWorkflow = createOrderApprovalWorkflow({ orderService, approvalService });
+  const sessionRepository = createInMemorySessionRepository();
+  const sessionId = 'session_00000000-0000-4000-8000-000000000010';
+  sessionRepository.seedSession(sessionId);
   const sessionStore = createConversationSessionStore({
+    repository: sessionRepository,
     createId: () => '00000000-0000-4000-8000-000000000010',
   });
-  const sessionId = sessionStore.createSession().sessionId;
   const model = new MockLanguageModelV4({
     doGenerate: [
       toolCall('add_to_cart', JSON.stringify({ menuItemId: 'vegetable_samosa', quantity: 2 })),
@@ -118,7 +122,7 @@ describe('interactive TableMate workflow', () => {
     expect(world.orderService.getOrder(world.sessionId, 'ord_00000000-0000-4000-8000-000000000001').status).toBe('CONFIRMED');
     expect(world.cartService.getCart(world.sessionId).lines).toEqual([]);
     expect(world.model.doGenerateCalls).toHaveLength(6);
-    expect(world.sessionStore.getSession(world.sessionId).messages.length).toBeGreaterThan(0);
+    expect((await world.sessionStore.getSession(world.sessionId)).messages.length).toBeGreaterThan(0);
   });
 
   it('routes a direct customer decline through the app and keeps the cart', async () => {

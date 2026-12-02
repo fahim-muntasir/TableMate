@@ -1,9 +1,9 @@
 # TableMate — Testing Strategy
 
-**Status:** Approved; Milestones 05–11 agent, session, cart, order approval,
-and interactive CLI tests are implemented.
-**Version:** 1.6
-**Date:** 2026-11-24
+**Status:** Approved; Milestones 05–13 agent, session, cart, order approval,
+interactive CLI, Telegram, and PostgreSQL persistence tests are implemented.
+**Version:** 1.7
+**Date:** 2026-12-02
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TECHNICAL_DECISIONS.md`
@@ -33,6 +33,7 @@ Tests assert state transitions, exact error codes, and tool call sequences.
 | --- | --- | --- | --- |
 | Unit | `tests/unit/` | One module's rules and edge cases | No |
 | Integration | `tests/integration/` | Cross-service workflows | No |
+| Database integration | `tests/integration/db/` | PostgreSQL persistence, restart, ordering, concurrency, failure | No |
 | Tool contract | `tests/unit/agent/tools/` | Schemas, envelopes, session source | No |
 | Agent behavior | `tests/integration/agent/` | Menu-agent tool selection and response behavior | Scripted |
 | Security | `tests/security/` | Injection, isolation, bypass, leakage | Scripted |
@@ -53,8 +54,11 @@ agent in security tests. That redundancy is intentional for the critical path.
 - **Type checking:** `tsc --noEmit`, run separately from tests.
 - **Agent tests:** `MockLanguageModelV4` from `ai/test`.
 - **Provider calls:** mocked in every test; no live Gemini requests.
-- **Network:** no test may make a network call. Live evaluations, if added
-  later, are opt-in and skipped by default.
+- **Database:** PostgreSQL through `TEST_DATABASE_URL`. `tests/global-setup.ts`
+  applies migrations before the suite; `tests/helpers/database.ts` truncates only
+  the conversation tables between tests. The database name must end in `_test`.
+- **Network:** no test may make a network call except to the local PostgreSQL test
+  database. Live evaluations, if added later, are opt-in and skipped by default.
 
 ### 3.1 `vitest.config.ts` (implemented)
 
@@ -63,6 +67,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
+    globalSetup: ['tests/global-setup.ts'],
     setupFiles: ['tests/setup.ts'],
     testTimeout: 10_000,
     hookTimeout: 10_000,
@@ -80,13 +85,18 @@ the pure `parseEnv` function, so its schema is tested directly.
 
 ### 3.2 `tests/setup.ts` requirements
 
-Do not load `.env`. Do not require `GOOGLE_GENERATIVE_AI_API_KEY`. Agent tests
-inject `MockLanguageModelV4` directly, so the provider is never contacted.
+Do not require `GOOGLE_GENERATIVE_AI_API_KEY`. Agent tests inject
+`MockLanguageModelV4` directly, so the provider is never contacted. The setup
+loads `.env` with `dotenv` only so database tests can read
+`TEST_DATABASE_URL` locally; it must not make provider credentials mandatory.
+`tests/global-setup.ts` fails fast with setup instructions when
+`TEST_DATABASE_URL` is missing or unsafe.
 
 ### 3.3 Commands
 
 ```bash
-npm test                       # full suite
+npm test                       # full suite (requires TEST_DATABASE_URL)
+npm run test:db                # PostgreSQL integration tests only
 npm run test:watch             # watch mode
 npx vitest run tests/unit      # one layer
 npx vitest run tests/unit/services/order.service.test.ts
@@ -107,7 +117,7 @@ approved and installed.
 | `tests/unit/data/menu.test.ts` | item count, unique slug IDs, non-negative integer BDT prices, category/dietary coverage, flag consistency, frozen data |
 | `tests/unit/services/menu.service.test.ts` | default listing, availability, category, budget, spicy, vegetarian, excluded ingredients, query, limit/truncation, combined filters, empty results, validation, unknown IDs, immutability, injected menus |
 | `tests/unit/services/cart.service.test.ts` | add, repeated-add merge, actual menu prices, unavailable/unknown items, quantity and stock validation, update/remove/clear, cart limits, totals, invalid session IDs, session isolation, and no mutation on failure |
-| `tests/unit/session/conversation-session-store.test.ts` | unique sessions, validated message updates, retrieval, clearing, invalid/unknown IDs, and isolation |
+| `tests/unit/session/conversation-session-store.test.ts` | unique sessions, validated message updates, append, retrieval, clearing, invalid/unknown IDs, and isolation |
 | `tests/unit/agent/tools/result.test.ts` | success envelope, domain-error mapping, unexpected-error mapping, log redaction, safe internal error, invalid-input fallback |
 | `tests/unit/agent/tools/menu.tools.test.ts` | tool names and strict schemas, authoritative-fact descriptions, unknown fields/session IDs/price overrides rejected by schemas, budget bounds |
 | `tests/integration/agent/waiter-agent.integration.test.ts` | Gemini agent with mock model, actual menu retrieval through registered tools, budget filter arguments, availability error propagation, no unregistered tools; no live model or API key |
@@ -121,6 +131,7 @@ approved and installed.
 | `tests/unit/telegram/message-handler.test.ts` | `/start`, `/help`, `/reset`, unknown commands, private/text/empty/length checks, runner errors, per-user serialization |
 | `tests/unit/telegram/bot.test.ts` | update routing, non-text notices, bot-message ignoring, 4096-character chunking, safe Telegram error summaries |
 | `tests/integration/telegram/telegram-flow.integration.test.ts` | mock-model continuity, per-user isolation, cart isolation, and `/reset` through the Telegram handler |
+| `tests/integration/db/session-persistence.integration.test.ts` | connection verification, create/retrieve, restart persistence, message ordering and tool payloads, multi-customer isolation, one active session per customer under concurrency, clearing and cascade, invalid/ended/expired sessions, concurrent append sequencing, `lastActivityAt`, and safe connection failure |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -419,6 +430,30 @@ per-user serialization, chunk splitting, safe runner/Telegram errors, and
 uses a grammY API transformer to capture outgoing messages, so no network access
 is required.
 
+### 7.6 PostgreSQL persistence integration
+
+`tests/integration/db/session-persistence.integration.test.ts` runs against
+`TEST_DATABASE_URL` only. `tests/global-setup.ts` applies checked-in migrations
+before the suite, and `tests/helpers/database.ts` truncates
+`ConversationMessage`, `ConversationSession`, and `Customer` between tests. Both
+refuse to proceed unless the database name ends in `_test`. The suite verifies:
+
+| Scenario | Deterministic assertions |
+| --- | --- |
+| Connection | `connect()` fails fast with a safe `DatabaseError` when PostgreSQL is unreachable |
+| Create/retrieve | A session round-trips through Prisma with an empty history |
+| Restart persistence | A second database client reads a session and messages written by the first |
+| Message ordering | Sequences are contiguous and roles map to `SYSTEM`/`USER`/`ASSISTANT`/`TOOL`; tool calls and results round-trip in JSONB |
+| Multiple customers | Two Telegram customers receive independent sessions and histories; customer rows are unique |
+| Duplicate sessions | Concurrent first messages create one `ACTIVE` session; a direct duplicate insert violates the unique constraint |
+| Clearing | Deleting a session cascades its messages and a second delete returns `false` |
+| Invalid/missing/ended/expired | Malformed IDs, unknown IDs, `ENDED`, and `EXPIRED` sessions are rejected consistently |
+| Concurrency | Concurrent appends do not lose messages or reuse sequences |
+| Activity | `lastActivityAt` advances when messages are appended |
+
+The unit session suite uses in-memory repository doubles so it remains fast and
+does not require PostgreSQL.
+
 
 ---
 
@@ -597,9 +632,9 @@ it or document why.
 | FR-08 confirmation | confirmation tests, approval tests, CLI approval tests |
 | FR-09 order | order tests, integration workflow, security duplicate tests |
 | FR-10 errors | error tests, tool contract tests, runner tests |
-| FR-11 session | session store tests, isolation tests |
+| FR-11 session | session store tests, isolation tests, PostgreSQL persistence tests |
 | FR-12 terminal | render tests, REPL tests |
-| SEC-01..15 | security suite, logger tests, config tests |
+| SEC-01..18 | security suite, logger tests, config tests, PostgreSQL persistence tests |
 | ABR-01..15 | agent scenarios A1–A14 |
 | BLR-01..15 | domain, service, and integration tests |
 
@@ -609,6 +644,10 @@ it or document why.
 
 - Do not call a live model in the default suite.
 - Do not require `GOOGLE_GENERATIVE_AI_API_KEY`.
+- Do not run database tests against `DATABASE_URL` or any database whose name
+  does not end in `_test`.
+- Do not silently skip database tests when `TEST_DATABASE_URL` is missing; the
+  suite must fail fast with setup instructions.
 - Do not mock the SDK's runner or tool execution internals.
 - Do not assert on random UUID values.
 - Do not use real time or `setTimeout` for expiry tests.

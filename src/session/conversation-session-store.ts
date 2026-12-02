@@ -1,8 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { modelMessageSchema, type ModelMessage } from 'ai';
+import { UniqueConstraintError } from '../db/errors.js';
+import type { MessageRole } from '../generated/prisma/enums.js';
+import type {
+  ConversationSessionRepository,
+  StoredMessage,
+  StoredSession,
+} from '../repositories/conversation-session.repository.js';
 
 const SESSION_ID_PATTERN =
   /^session_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const MESSAGE_ROLES: Record<ModelMessage['role'], MessageRole> = {
+  system: 'SYSTEM',
+  user: 'USER',
+  assistant: 'ASSISTANT',
+  tool: 'TOOL',
+};
 
 export interface ConversationSession {
   readonly sessionId: string;
@@ -10,8 +24,20 @@ export interface ConversationSession {
 }
 
 export interface ConversationSessionStoreOptions {
+  readonly repository: ConversationSessionRepository;
   /** Returns the UUID portion of an ID. Injectable to keep tests deterministic. */
   readonly createId?: (() => string) | undefined;
+}
+
+export interface ConversationSessionStore {
+  createSession(customerId?: string | null): Promise<ConversationSession>;
+  getSession(sessionId: string): Promise<ConversationSession>;
+  appendMessages(sessionId: string, messages: readonly ModelMessage[]): Promise<void>;
+  updateSession(
+    sessionId: string,
+    messages: readonly ModelMessage[],
+  ): Promise<ConversationSession>;
+  clearSession(sessionId: string): Promise<boolean>;
 }
 
 export class InvalidSessionIdError extends Error {
@@ -35,63 +61,91 @@ export class SessionIdCollisionError extends Error {
   }
 }
 
-/**
- * Process-local conversation history. The API is storage-provider independent;
- * returned records are parsed copies so callers cannot mutate stored history.
- */
-export class ConversationSessionStore {
-  readonly #sessions = new Map<string, ConversationSession>();
+function toStoredMessage(message: ModelMessage): StoredMessage {
+  return { role: MESSAGE_ROLES[message.role], payload: message };
+}
+
+class PersistentConversationSessionStore implements ConversationSessionStore {
+  readonly #repository: ConversationSessionRepository;
   readonly #createId: () => string;
 
-  constructor({ createId }: ConversationSessionStoreOptions = {}) {
+  constructor({ repository, createId }: ConversationSessionStoreOptions) {
+    this.#repository = repository;
     this.#createId = createId ?? randomUUID;
   }
 
-  createSession(): ConversationSession {
+  async createSession(customerId: string | null = null): Promise<ConversationSession> {
     const sessionId = `session_${this.#createId()}`;
     this.#assertSessionId(sessionId);
 
-    if (this.#sessions.has(sessionId)) {
-      throw new SessionIdCollisionError();
+    try {
+      const record = await this.#repository.createSession({ sessionId, customerId });
+      return this.#toSession(record);
+    } catch (error) {
+      if (error instanceof UniqueConstraintError) {
+        if (error.fields.includes('customerId')) {
+          throw error;
+        }
+        throw new SessionIdCollisionError();
+      }
+      throw error;
     }
-
-    const session = { sessionId, messages: [] } satisfies ConversationSession;
-    this.#sessions.set(sessionId, session);
-    return this.#copySession(session);
   }
 
-  getSession(sessionId: string): ConversationSession {
+  async getSession(sessionId: string): Promise<ConversationSession> {
     this.#assertSessionId(sessionId);
-    const session = this.#sessions.get(sessionId);
+    const record = await this.#repository.findSession(sessionId);
 
-    if (session === undefined) {
+    if (record === null || record.status !== 'ACTIVE') {
       throw new SessionNotFoundError();
     }
 
-    return this.#copySession(session);
+    return this.#toSession(record);
   }
 
-  updateSession(
+  async appendMessages(
     sessionId: string,
     messages: readonly ModelMessage[],
-  ): ConversationSession {
+  ): Promise<void> {
     this.#assertSessionId(sessionId);
-    const existing = this.#sessions.get(sessionId);
+    const validatedMessages = modelMessageSchema.array().parse(messages);
 
-    if (existing === undefined) {
+    if (validatedMessages.length === 0) {
+      return;
+    }
+
+    const appended = await this.#repository.appendMessages(
+      sessionId,
+      validatedMessages.map(toStoredMessage),
+    );
+
+    if (!appended) {
+      throw new SessionNotFoundError();
+    }
+  }
+
+  async updateSession(
+    sessionId: string,
+    messages: readonly ModelMessage[],
+  ): Promise<ConversationSession> {
+    this.#assertSessionId(sessionId);
+    const validatedMessages = modelMessageSchema.array().parse(messages);
+    const replaced = await this.#repository.replaceMessages(
+      sessionId,
+      validatedMessages.map(toStoredMessage),
+    );
+
+    if (!replaced) {
       throw new SessionNotFoundError();
     }
 
-    const validatedMessages = modelMessageSchema.array().parse(messages);
-    const updated = { sessionId, messages: validatedMessages } satisfies ConversationSession;
-    this.#sessions.set(sessionId, updated);
-    return this.#copySession(updated);
+    return { sessionId, messages: validatedMessages };
   }
 
   /** Removes a session and its conversation history. Returns false if unknown. */
-  clearSession(sessionId: string): boolean {
+  async clearSession(sessionId: string): Promise<boolean> {
     this.#assertSessionId(sessionId);
-    return this.#sessions.delete(sessionId);
+    return this.#repository.deleteSession(sessionId);
   }
 
   #assertSessionId(sessionId: string): void {
@@ -100,16 +154,18 @@ export class ConversationSessionStore {
     }
   }
 
-  #copySession(session: ConversationSession): ConversationSession {
+  #toSession(record: StoredSession): ConversationSession {
     return {
-      sessionId: session.sessionId,
-      messages: modelMessageSchema.array().parse(session.messages),
+      sessionId: record.sessionId,
+      messages: modelMessageSchema.array().parse(
+        record.messages.map((message) => message.payload),
+      ),
     };
   }
 }
 
 export function createConversationSessionStore(
-  options?: ConversationSessionStoreOptions,
+  options: ConversationSessionStoreOptions,
 ): ConversationSessionStore {
-  return new ConversationSessionStore(options);
+  return new PersistentConversationSessionStore(options);
 }

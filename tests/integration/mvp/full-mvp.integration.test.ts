@@ -10,6 +10,7 @@ import { createOrderApprovalService } from '../../../src/services/order-approval
 import { createOrderApprovalWorkflow } from '../../../src/services/order-approval-workflow.js';
 import { createOrderService } from '../../../src/services/order.service.js';
 import { createConversationSessionStore } from '../../../src/session/conversation-session-store.js';
+import { createInMemorySessionRepository } from '../../helpers/in-memory-repositories.js';
 
 type MockResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
 const FIXED_NOW = new Date('2026-11-24T00:00:00.000Z');
@@ -69,7 +70,9 @@ function createWorld(menu: MenuItem[] = MENU_ITEMS.map((item) => ({ ...item })))
     ...createCartTools({ cartService }),
     ...createOrderTools({ orderService }),
   };
+  const sessionRepository = createInMemorySessionRepository();
   const sessions = createConversationSessionStore({
+    repository: sessionRepository,
     createId: () => `00000000-0000-4000-8000-${String(sessionNumber++).padStart(12, '0')}`,
   });
 
@@ -80,7 +83,11 @@ function createWorld(menu: MenuItem[] = MENU_ITEMS.map((item) => ({ ...item })))
       sessionStore: sessions,
       approvalWorkflow,
     }),
-    createSession: () => sessions.createSession().sessionId,
+    createSession: () => {
+      const sessionId = `session_00000000-0000-4000-8000-${String(sessionNumber++).padStart(12, '0')}`;
+      sessionRepository.seedSession(sessionId);
+      return sessionId;
+    },
     menu,
     menuService,
     cartService,

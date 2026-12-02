@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createWaiterRunner } from '../../../src/agent/runner.js';
 import { createCartTools, createMenuTools, createOrderTools } from '../../../src/agent/tools/index.js';
 import { createCartService } from '../../../src/services/cart.service.js';
+import { createCustomerSessionService } from '../../../src/services/customer-session.service.js';
 import { createMenuService } from '../../../src/services/menu.service.js';
 import { createOrderApprovalService } from '../../../src/services/order-approval.service.js';
 import { createOrderApprovalWorkflow } from '../../../src/services/order-approval-workflow.js';
@@ -10,6 +11,10 @@ import { createOrderService } from '../../../src/services/order.service.js';
 import { createConversationSessionStore } from '../../../src/session/conversation-session-store.js';
 import { createTelegramMessageHandler } from '../../../src/telegram/message-handler.js';
 import { createTelegramSessionRegistry } from '../../../src/telegram/session-registry.js';
+import {
+  createInMemoryCustomerRepository,
+  createInMemorySessionRepository,
+} from '../../helpers/in-memory-repositories.js';
 
 type MockResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
 
@@ -46,7 +51,10 @@ function createHarness(model: MockLanguageModelV4) {
     ...createCartTools({ cartService }),
     ...createOrderTools({ orderService }),
   };
+  const sessionRepository = createInMemorySessionRepository();
+  const customerRepository = createInMemoryCustomerRepository();
   const sessionStore = createConversationSessionStore({
+    repository: sessionRepository,
     createId: () => `00000000-0000-4000-8000-${String(nextId++).padStart(12, '0')}`,
   });
   const runner = createWaiterRunner({
@@ -55,7 +63,13 @@ function createHarness(model: MockLanguageModelV4) {
     sessionStore,
     approvalWorkflow,
   });
-  const sessionRegistry = createTelegramSessionRegistry({ sessionStore, cartService });
+  const customerSessionService = createCustomerSessionService({
+    customerRepository,
+    sessionRepository,
+    sessionStore,
+    cartService,
+  });
+  const sessionRegistry = createTelegramSessionRegistry({ customerSessionService });
   const handler = createTelegramMessageHandler({ runner, sessionRegistry });
   return { handler, sessionStore, sessionRegistry, cartService };
 }
@@ -85,8 +99,12 @@ describe('Telegram flow integration', () => {
       'Welcome back.',
     );
 
-    const firstSession = sessionStore.getSession(sessionRegistry.getSessionId(1001));
-    const secondSession = sessionStore.getSession(sessionRegistry.getSessionId(1002));
+    const firstSession = await sessionStore.getSession(
+      await sessionRegistry.getSessionId(1001),
+    );
+    const secondSession = await sessionStore.getSession(
+      await sessionRegistry.getSessionId(1002),
+    );
 
     expect(firstSession.messages.map((entry) => entry.role)).toEqual([
       'user',
@@ -103,11 +121,11 @@ describe('Telegram flow integration', () => {
     expect(JSON.stringify(secondSession.messages)).not.toContain('Hello');
   });
 
-  it('isolates carts between Telegram users', () => {
+  it('isolates carts between Telegram users', async () => {
     const model = new MockLanguageModelV4({ doGenerate: [] });
     const { cartService, sessionRegistry } = createHarness(model);
-    const firstSession = sessionRegistry.getSessionId(1001);
-    const secondSession = sessionRegistry.getSessionId(1002);
+    const firstSession = await sessionRegistry.getSessionId(1001);
+    const secondSession = await sessionRegistry.getSessionId(1002);
 
     cartService.addItem(firstSession, 'vegetable_samosa', 2);
 
@@ -120,18 +138,19 @@ describe('Telegram flow integration', () => {
       doGenerate: [response('First reply.'), response('Fresh reply.')],
     });
     const { handler, sessionStore, sessionRegistry } = createHarness(model);
-    const oldSessionId = sessionRegistry.getSessionId(1001);
+    const oldSessionId = await sessionRegistry.getSessionId(1001);
 
     await handler.handle(message('Hello', 1001));
     await handler.handle(message('/reset', 1001));
     await handler.handle(message('Start again', 1001));
 
-    const newSessionId = sessionRegistry.getSessionId(1001);
+    const newSessionId = await sessionRegistry.getSessionId(1001);
     expect(newSessionId).not.toBe(oldSessionId);
-    expect(sessionStore.getSession(newSessionId).messages.map((entry) => entry.role)).toEqual([
-      'user',
-      'assistant',
-    ]);
-    expect(() => sessionStore.getSession(oldSessionId)).toThrow();
+    expect(
+      (await sessionStore.getSession(newSessionId)).messages.map(
+        (entry) => entry.role,
+      ),
+    ).toEqual(['user', 'assistant']);
+    await expect(sessionStore.getSession(oldSessionId)).rejects.toThrow();
   });
 });

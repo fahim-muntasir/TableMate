@@ -8,6 +8,7 @@ import {
 const validEnv = {
   GOOGLE_GENERATIVE_AI_API_KEY: 'google-test-placeholder',
   GEMINI_MODEL: 'test-gemini-model',
+  DATABASE_URL: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
   LOG_LEVEL: 'debug',
 };
 
@@ -16,6 +17,7 @@ describe('parseEnv', () => {
     expect(parseEnv(validEnv)).toEqual({
       googleApiKey: 'google-test-placeholder',
       geminiModel: 'test-gemini-model',
+      databaseUrl: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
       logLevel: 'debug',
       telegramBotToken: undefined,
     });
@@ -25,9 +27,11 @@ describe('parseEnv', () => {
     expect(parseEnv({
       GOOGLE_GENERATIVE_AI_API_KEY: 'google-test-placeholder',
       GEMINI_MODEL: 'model-from-env',
+      DATABASE_URL: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
     })).toEqual({
       googleApiKey: 'google-test-placeholder',
       geminiModel: 'model-from-env',
+      databaseUrl: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
       logLevel: 'info',
       telegramBotToken: undefined,
     });
@@ -63,16 +67,52 @@ describe('parseEnv', () => {
     const config = parseEnv({
       GOOGLE_GENERATIVE_AI_API_KEY: '  google-test-placeholder  ',
       GEMINI_MODEL: '  model-from-env  ',
+      DATABASE_URL: '  postgresql://tablemate:tablemate@localhost:5432/tablemate  ',
     });
     expect(config.googleApiKey).toBe('google-test-placeholder');
     expect(config.geminiModel).toBe('model-from-env');
+    expect(config.databaseUrl).toBe(
+      'postgresql://tablemate:tablemate@localhost:5432/tablemate',
+    );
   });
 
   it.each([
-    [{ GEMINI_MODEL: 'model' }, 'GOOGLE_GENERATIVE_AI_API_KEY is required'],
-    [{ GOOGLE_GENERATIVE_AI_API_KEY: 'key' }, 'GEMINI_MODEL is required'],
+    [
+      {
+        GEMINI_MODEL: 'model',
+        DATABASE_URL: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
+      },
+      'GOOGLE_GENERATIVE_AI_API_KEY is required',
+    ],
+    [
+      {
+        GOOGLE_GENERATIVE_AI_API_KEY: 'key',
+        DATABASE_URL: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
+      },
+      'GEMINI_MODEL is required',
+    ],
   ])('requires provider credentials and model configuration', (input, message) => {
     expect(() => parseEnv(input)).toThrow(message);
+  });
+
+  it('requires a PostgreSQL database URL', () => {
+    expect(() => parseEnv({ ...validEnv, DATABASE_URL: undefined })).toThrow(
+      'DATABASE_URL is required',
+    );
+    expect(() =>
+      parseEnv({ ...validEnv, DATABASE_URL: 'mysql://localhost/tablemate' }),
+    ).toThrow('must be a PostgreSQL connection URL');
+  });
+
+  it('does not expose the database URL value in config errors', () => {
+    const secretUrl = 'postgresql://tablemate:super-secret@localhost:5432/tablemate';
+    try {
+      parseEnv({ ...validEnv, DATABASE_URL: secretUrl, LOG_LEVEL: 'verbose' });
+      expect.unreachable('parseEnv should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      expect((error as ConfigError).message).not.toContain('super-secret');
+    }
   });
 
   it('rejects empty credentials and model identifiers', () => {

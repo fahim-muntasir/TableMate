@@ -8,6 +8,7 @@ export type { LogLevel };
 export interface AppConfig {
   readonly googleApiKey: string;
   readonly geminiModel: string;
+  readonly databaseUrl: string;
   readonly logLevel: LogLevel;
   /** Optional so the terminal interface can run without a Telegram bot. */
   readonly telegramBotToken: string | undefined;
@@ -33,6 +34,16 @@ const modelName = z
   .min(1, { error: 'must not be empty' })
   .max(200, { error: 'must be at most 200 characters' });
 
+const databaseUrl = z
+  .string({ error: 'is required' })
+  .trim()
+  .min(1, { error: 'must not be empty' })
+  .max(4096, { error: 'must be at most 4096 characters' })
+  .refine(
+    (value) => value.startsWith('postgresql://') || value.startsWith('postgres://'),
+    { error: 'must be a PostgreSQL connection URL' },
+  );
+
 const envSchema = z.object({
   GOOGLE_GENERATIVE_AI_API_KEY: z
     .string({ error: 'is required' })
@@ -40,6 +51,7 @@ const envSchema = z.object({
     .min(1, { error: 'must not be empty' })
     .max(4096, { error: 'must be at most 4096 characters' }),
   GEMINI_MODEL: modelName,
+  DATABASE_URL: databaseUrl,
   TELEGRAM_BOT_TOKEN: z
     .string()
     .trim()
@@ -81,6 +93,7 @@ export function parseEnv(
   return {
     googleApiKey: env.GOOGLE_GENERATIVE_AI_API_KEY,
     geminiModel: env.GEMINI_MODEL,
+    databaseUrl: env.DATABASE_URL,
     logLevel: env.LOG_LEVEL,
     telegramBotToken,
   };

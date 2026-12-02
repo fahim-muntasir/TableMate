@@ -1,11 +1,14 @@
 # TableMate — System Architecture
 
-**Status:** Milestones 05–12 implemented: Gemini-backed waiter agent, menu/cart
-tools, session history, order management, application-owned approval,
-interactive terminal REPL, and deterministic full MVP integration coverage.
-Payment processing remains future work.
-**Version:** 2.0
-**Date:** 2026-11-24
+**Status:** Milestones 05–13 implemented plus PostgreSQL conversation
+persistence: Gemini-backed waiter agent, menu/cart tools, session history,
+order management, application-owned approval, interactive terminal REPL,
+Telegram adapter, and deterministic full MVP integration coverage. Customer
+conversation sessions and messages are stored in PostgreSQL through Prisma;
+cart, draft, approval, and order state remain in memory. Payment processing
+remains future work.
+**Version:** 3.0
+**Date:** 2026-12-02
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -23,7 +26,9 @@ menu reads and filtering. The read-only tool layer is implemented in
 `check_availability`), and `src/agent/tools/index.ts` (exports). The Gemini
 agent runtime is implemented in `src/agent/waiter-agent.ts` and
 `src/agent/runner.ts`. `src/session/conversation-session-store.ts` manages
-in-memory, session-scoped `ModelMessage[]` history. The deterministic
+session-scoped `ModelMessage[]` history through a Prisma repository backed by
+PostgreSQL (`prisma/schema.prisma`, `src/db/`, `src/repositories/`). The
+deterministic
 `src/services/cart.service.ts` keeps cart lines isolated by customer session and
 resolves menu prices through `MenuService`. `src/agent/tools/cart.tools.ts`
 exposes cart operations with strict model input schemas and session context
@@ -53,8 +58,8 @@ The design therefore separates:
 - **Business services** — menu (including availability and recommendation
   filtering), cart, order lifecycle, and application-owned approval.
 - **Domain model** — types, money rules, state transitions, and errors.
-- **Infrastructure** — mock menu data, in-memory session store, terminal I/O,
-  and logging.
+- **Infrastructure** — mock menu data, PostgreSQL conversation persistence
+  through Prisma, terminal I/O, and logging.
 - **Composition root** — a single entry point that wires everything together.
 
 No service imports the agent SDK. No tool contains business rules. No model
@@ -85,14 +90,15 @@ output is trusted for prices, inventory, totals, or authorization.
 flowchart LR
     Customer[Customer] -->|natural language| CLI[Terminal CLI]
     CLI -->|user turn| Runner[Agent Runner]
-    Runner <-->|session-scoped ModelMessage[]| ConversationStore[(In-Memory Conversation Session Store)]
+    Runner <-->|session-scoped ModelMessage[]| ConversationStore[(Conversation Session Store)]
+    ConversationStore <-->|Prisma| Database[(PostgreSQL)]
     Runner -->|prompt + tools| SDK[Vercel AI SDK]
     SDK <-->|Gemini API| Model[Google Gemini]
     SDK -->|tool call| Tools[Typed Function Tools]
     Tools -->|validated request| Services[Business Services]
     Services --> Domain[Domain Model]
     Services --> MenuData[(Mock Menu Data)]
-    Services --> SessionStore[(In-Memory Session Store)]
+    Services --> BusinessState[(In-Process Cart/Order/Approval State)]
     CLI -->|direct customer response| Runner
     Runner -->|yes / no decision| Approval[Order Approval Workflow]
     Approval -->|grant / cancel| OrderSvc[Order Service]
@@ -107,7 +113,10 @@ flowchart LR
   second interface over the same runner and services.
 - Node.js terminal (`node:readline`) with injectable streams and an abort signal
   for graceful Ctrl+C handling.
-- No database, cache, queue, web server, or external restaurant system.
+- PostgreSQL through Prisma ORM 7 (`prisma@7.10.1`, `@prisma/client@7.10.1`,
+  `@prisma/adapter-pg@7.10.1`, and `pg@8.23.1`). Only customer conversation
+  sessions and messages are persisted.
+- No cache, queue, web server, or external restaurant system.
 
 ---
 
@@ -142,6 +151,7 @@ flowchart TB
     subgraph Services
         MenuSvc[menu.service]
         CartSvc[cart.service]
+        CustomerSessionSvc[customer-session.service]
         OrderSvc[order.service]
         ApprovalSvc[order-approval.service]
         ApprovalWorkflow[order-approval-workflow]
@@ -150,6 +160,9 @@ flowchart TB
     subgraph Core
         Domain[src/domain]
         ConversationStore[src/session/conversation-session-store.ts]
+        Repositories[src/repositories]
+        DbClient[src/db/client.ts]
+        Prisma[(PostgreSQL via Prisma)]
         MenuData[src/data/menu.ts]
     end
 
@@ -163,10 +176,16 @@ flowchart TB
     TelegramHandler --> TelegramRegistry
     TelegramHandler --> AgentRunner
     TelegramRegistry --> ConversationStore
-    TelegramRegistry --> CartSvc
+    TelegramRegistry --> CustomerSessionSvc
     Composition --> AgentRunner
     Composition --> CartSvc
     Composition --> ConversationStore
+    Composition --> CustomerSessionSvc
+    Composition --> DbClient
+    CustomerSessionSvc --> Repositories
+    ConversationStore --> Repositories
+    Repositories --> DbClient
+    DbClient --> Prisma
     Index --> Logger
     REPL --> Render
     AgentRunner --> AgentDef
@@ -199,7 +218,11 @@ flowchart TB
 | --- | --- | --- |
 | `src/index.ts` | Load config, construct the shared application, wire the terminal REPL, start the terminal interface | Contain business rules or prompt logic |
 | `src/composition.ts` | Construct services, tools, the conversation store, and the Gemini-backed runner once for all interfaces | Start an interface or read terminal/Telegram input |
-| `src/config/env.ts` | Load `.env`, validate variables with Zod, return typed config | Log secrets or read business state |
+| `src/config/env.ts` | Load `.env`, validate variables with Zod (including `DATABASE_URL`), return typed config | Log secrets or read business state |
+| `src/db/client.ts` | Create one Prisma client with the PostgreSQL driver adapter, verify connectivity, and disconnect on shutdown | Contain business rules or accept a model-supplied URL |
+| `src/db/errors.ts` | Map Prisma failures to safe `DatabaseError`/`UniqueConstraintError` values | Leak SQL, connection strings, or credentials |
+| `src/repositories/customer.repository.ts` | Find or create a customer by Telegram user ID | Contain session or conversation rules |
+| `src/repositories/conversation-session.repository.ts` | Persist sessions and ordered messages with transactions and row locking | Contain agent or interface logic |
 | `src/domain/types.ts` | Zod schemas and inferred types for menu, preferences, cart, orders, and enums; also owns total arithmetic | Import SDK, CLI, or Node I/O |
 | `src/domain/errors.ts` | Error taxonomy and domain error class/factory | Depend on SDK or HTTP concepts |
 | `src/data/menu.ts` | Validated, frozen mock menu for the single restaurant | Mutate at runtime |
@@ -208,14 +231,15 @@ flowchart TB
 | `src/services/order.service.ts` | Create immutable snapshots, validate availability, and manage order lifecycle | Prompt the customer or accept model-controlled prices |
 | `src/services/order-approval.service.ts` | Store pending session/order approval, validate direct customer responses, and issue/consume one-use grants | Read terminal input or accept model-generated approval |
 | `src/services/order-approval-workflow.ts` | Coordinate explicit approval response with confirmation, cancellation, or expiry; cancellation is idempotent | Call the model or read terminal input |
-| `src/session/conversation-session-store.ts` | Create, retrieve, update, and clear SDK message history per conversation | Depend on Gemini, terminal I/O, or business state |
+| `src/services/customer-session.service.ts` | Map a customer identity to one active session; reset by clearing the old cart/session and creating a fresh one; enforce one active session per customer | Touch Telegram APIs or agent state |
+| `src/session/conversation-session-store.ts` | Create, retrieve, append, update, and clear SDK message history through the repository boundary | Depend on Gemini, terminal I/O, or business state |
 | `src/agent/instructions.ts` | Build the system instruction text | Contain dynamic business facts |
 | `src/agent/waiter-agent.ts` | Construct the single `Agent` with tools and model config | Contain business rules |
 | `src/agent/runner.ts` | Run AI SDK turns, render backend order summaries, and route direct yes/no input to the approval workflow while pending | Decide order validity or choose a session ID |
 | `src/agent/tools/*` | Validate tool input, call one service, map result to the envelope | Calculate totals or mutate state directly |
 | `src/cli/repl.ts` | Read input, handle `/help`, `/exit`, EOF, and interrupts; call the runner and render cart changes | Trust agent prose for prices or authorize orders independently |
 | `src/cli/render.ts` | Format authoritative cart lines and BDT totals | Ask the model for numbers |
-| `src/telegram/session-registry.ts` | Map a Telegram user ID to an independent application session; reset by clearing the old cart/history and allocating a new session | Contain conversation or business rules |
+| `src/telegram/session-registry.ts` | Thin Telegram adapter over `CustomerSessionService`; it owns no database access | Contain conversation or business rules |
 | `src/telegram/message-handler.ts` | Handle `/start`, `/help`, `/reset`, private/text checks, per-user turn serialization, and safe runner errors; call the runner | Trust Telegram input or bypass the runner/approval gate |
 | `src/telegram/bot.ts` | Translate grammY updates to handler calls, send chunked replies, and log safe Telegram error fields | Contain business rules or expose raw Telegram errors |
 | `src/telegram/main.ts` | Load config, require the Telegram token, build the shared application, start long polling, and shut down cleanly | Duplicate service/tool wiring |
@@ -236,9 +260,12 @@ cli -> agent -> services -> domain
 cli -> services
 telegram -> agent -> services -> domain
 telegram -> services, session
-composition -> agent, services, session, config
-services -> domain, data, session, zod (validation only)
-agent -> domain, services, session, ai, @ai-sdk/google, zod
+composition -> agent, services, session, repositories, db, config
+services -> domain, data, session, repositories (types), db (safe error types), zod (validation only)
+session -> repositories (types), ai (ModelMessage type and schema only)
+repositories -> db (Prisma client/errors), domain types
+db -> prisma client, @prisma/adapter-pg
+agent -> domain, services, session, db (safe error types), ai, @ai-sdk/google, zod
 conversation-session-store -> ai (ModelMessage type and schema only)
 domain -> zod (validation only; no app layers)
 data -> domain
@@ -250,6 +277,9 @@ index.ts, telegram/main.ts -> all layers
   its own parameters.
 - `domain/` must not import Node `fs`, `process`, or the SDK. It may import Zod
   because the domain schemas are the source of truth for the inferred types.
+- `services/` and `telegram/` must not import the generated Prisma client or the
+  database client. Persistence is reached only through repository interfaces.
+- `repositories/` must not import `src/agent`, `src/cli`, or `src/telegram`.
 - `agent/tools/` must not import `src/cli` or `src/telegram`.
 - `telegram/` must not import `src/cli`, and neither interface may own business
   rules or a second agent.
@@ -263,8 +293,7 @@ index.ts, telegram/main.ts -> all layers
   without a model or API key.
 - It makes the confirmation gate a service concern, not a prompt concern.
 - It allows the CLI to render authoritative state independently of model prose.
-- It leaves room for a future database or web adapter without rewriting the
-  domain.
+- It leaves room for a future web adapter without rewriting the domain.
 
 ---
 
@@ -452,17 +481,18 @@ item objects by reference. `getMenuItem` and `getMenuItems` throw
 
 ### 6.1 Startup
 
-1. Load and validate environment variables.
+1. Load and validate environment variables, including `DATABASE_URL`.
 2. Create the logger.
 3. Create the menu data source.
-4. Create the session store and one business session.
-5. Create services with the store, menu data, and an injectable clock.
+4. Create the Prisma database client, repositories, and conversation session
+   store, then verify the database connection.
+5. Create the cart, order, approval, and customer-session services.
 6. Create the tool registry bound to the services.
 7. Create the single `ToolLoopAgent` with instructions, tools, and configured
    Gemini model.
-8. Create the `ConversationSessionStore` and `WaiterRunner`, which use
-   session-scoped model-message history.
-9. Start the terminal REPL.
+8. Create the `WaiterRunner`, which uses session-scoped model-message history.
+9. Start the terminal REPL (or Telegram long polling).
+10. Disconnect the database client during shutdown.
 
 ### 6.2 One user turn
 
@@ -522,15 +552,20 @@ independent backend checks.
 
 ### 6.5 Conversation memory
 
-`ConversationSessionStore` stores each conversation's messages in process
-memory. Business state is stored separately in `SessionStore`. They are
-intentionally separate:
+`ConversationSessionStore` persists each conversation's messages to PostgreSQL
+through a repository backed by Prisma. Business state (cart, drafts, approvals,
+orders) remains in process memory and is intentionally separate:
 
-- Conversation memory answers "what was said?"
+- Conversation memory answers "what was said?" and survives restarts.
 - Business state answers "what is in the cart, which draft is open, what was
-  ordered?"
+  ordered?" and is cleared when the process exits.
 
-Neither is persisted to disk in the MVP. Restarting the process clears both.
+The session store API is asynchronous. It stores the Vercel AI SDK
+`ModelMessage` payload in JSONB alongside a role and per-session sequence so
+tool calls and tool results round-trip exactly. `appendMessages` adds new turns
+without rewriting prior history; `updateSession` replaces a history when needed;
+`clearSession` deletes the session and cascades its messages. A partial unique
+index enforces at most one `ACTIVE` session per customer.
 
 ### 6.6 Error handling in the runner
 
@@ -634,7 +669,8 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 
 | State | Owner | Lifetime | Persistence |
 | --- | --- | --- | --- |
-| Conversation history | `ConversationSessionStore` (`ModelMessage[]`) | Conversation session | In-memory only |
+| Conversation history | `ConversationSessionStore` (`ModelMessage[]`) | Conversation session | PostgreSQL via Prisma |
+| Customer identity | `Customer` table / `CustomerRepository` | Customer | PostgreSQL via Prisma |
 | Business session | Application-owned services | Process | None |
 | Cart | `CartService` session-keyed in-memory map | Customer session | None |
 | Orders | `OrderService` map keyed by order ID | Session-scoped access | In-memory only |
@@ -663,32 +699,39 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 - Tests create multiple conversation sessions and verify prompt-history
   isolation. Order and approval services also have multi-session isolation tests.
 - The terminal interface creates one session per process. The Telegram interface
-  keeps a process-local `Map<telegramUserId, sessionId>`: each Telegram user gets
-  an independent session, and turns from the same user are serialized so one
-  conversation cannot interleave. `/reset` clears the old cart and conversation,
-  allocates a fresh session, and rebinds the user. Historical order objects stay
-  in process memory but become unreachable from the new session.
+  resolves a customer and its active session through `CustomerSessionService`:
+  each Telegram user gets an independent persisted session, and turns from the
+  same user are serialized so one conversation cannot interleave. `/reset` clears
+  the old cart, deletes the old session and history, allocates a fresh session,
+  and rebinds the user. Historical order objects stay in process memory but become
+  unreachable from the new session.
+- The database enforces at most one `ACTIVE` session per customer with a partial
+  unique index. Concurrent first messages from the same customer race to create
+  a session; the loser re-reads the winner instead of creating a duplicate.
 
 ### 8.3 Conversation-history lifecycle
 
-The `ConversationSessionStore` is an in-memory repository independent of Gemini
-and terminal I/O. It stores the Vercel AI SDK's `ModelMessage[]` format and uses
-the installed SDK's `modelMessageSchema` to validate updates and return copied
-records. Its operations are `createSession`, `getSession`, `updateSession`, and
-`clearSession`.
+The `ConversationSessionStore` is a persistence-backed repository independent of
+Gemini and terminal I/O. It stores the Vercel AI SDK's `ModelMessage[]` format and
+uses the installed SDK's `modelMessageSchema` to validate updates and return
+copied records. Its operations are `createSession`, `getSession`,
+`appendMessages`, `updateSession`, and `clearSession`. The store delegates to
+`ConversationSessionRepository`; it never imports the Prisma client directly.
 
-For each turn, the runner reads the requested session, passes its stored
-messages plus the new user message to `ToolLoopAgent.generate({ messages })`,
-then saves the user message and generated `responseMessages` after a successful
-completion. A failed or empty model response is not committed. Tool calls and
-their results are retained as part of the SDK response messages, so later turns
-can continue the conversation correctly. Histories from separate session IDs
-are never combined.
+For each turn, the runner loads the requested session, passes its stored messages
+plus the new user message to `ToolLoopAgent.generate({ messages })`, then appends
+the user message and generated `responseMessages` after a successful completion.
+A failed or empty model response is not committed. Tool calls and their results
+are retained as part of the SDK response messages, so later turns can continue
+the conversation correctly. Histories from separate session IDs are never
+combined.
 
-The store interface is the persistence boundary for a future database or Redis
-adapter. The MVP does not persist sessions: clearing a session deletes it, and
-restarting the process loses every session and its history. Conversation history
-is separate from business state such as a cart or order.
+Messages are written inside a transaction that locks the session row, so
+concurrent appends cannot reuse a sequence or lose a message. The partial unique
+index keeps one active session per customer. Clearing a session deletes it and
+cascades its messages; missing, ended, and expired sessions are reported as
+`SESSION_NOT_FOUND`. Conversation history remains separate from business state
+such as a cart or order.
 
 ### 8.5 Cart state
 
@@ -989,15 +1032,16 @@ Boundaries:
 
 ## 13. Concurrency and atomicity
 
-- Node.js runs JavaScript on one thread. Synchronous service methods cannot
-  interleave.
-- All in-memory mutations are synchronous and complete before returning.
+- Node.js runs JavaScript on one thread. Synchronous business-service methods
+  cannot interleave.
+- All in-memory business mutations are synchronous and complete before returning.
 - `orderService.confirmOrder` validates the grant, updates order state, and
   clears the cart without `await`.
 - The runner sets `toolCallConcurrency: 1` so multiple tool
   calls in one model turn do not race on cart state.
-- If a future store is asynchronous, add a transaction or per-session mutex and
-  update this document and the tests.
+- Conversation persistence is asynchronous. Message appends run in a Prisma
+  transaction that locks the session row and allocates sequences atomically.
+  The partial unique index resolves concurrent active-session creation.
 - Do not rely on timing or `setTimeout` for correctness.
 
 ---
@@ -1010,15 +1054,18 @@ Configuration is loaded once at startup and validated with Zod.
 | --- | --- | --- | --- |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Yes | none | Gemini provider authentication |
 | `GEMINI_MODEL` | Yes | `.env.example` default | Configurable Gemini model identifier |
+| `DATABASE_URL` | Yes | none | PostgreSQL connection URL for application persistence |
+| `TEST_DATABASE_URL` | Tests only | none | Dedicated test database; its name must end in `_test` |
 | `TELEGRAM_BOT_TOKEN` | Telegram only | none | Bot token; validated as optional and required by the Telegram entry point |
 | `LOG_LEVEL` | No | `info` | Log verbosity |
 
 Rules:
 
 - Do not read `process.env` directly outside `src/config/env.ts`.
-- Do not print the API key, even when validation fails.
+- Do not print the API key or database URLs, even when validation fails.
 - Do not hardcode a model name in source.
-- Tests construct services directly and do not require environment variables.
+- Unit tests construct services directly and do not require provider credentials.
+  Database integration tests require `TEST_DATABASE_URL` and fail fast without it.
 
 ---
 
@@ -1109,7 +1156,7 @@ The following capabilities were verified in installed `ai@7.0.179` and
 - `tool()` accepts Zod `inputSchema`, `execute`, and strict mode; tool names
   come from keys in the registered tool set.
 - Agent `generate()` accepts `ModelMessage[]`, returns tool calls/results, and
-  exposes generated `responseMessages` for process-local conversation history.
+  exposes generated `responseMessages` for persisted conversation history.
 - `MockLanguageModelV4` from `ai/test` supports deterministic provider-free
   agent behavior tests.
 - The Google provider accepts a model identifier and explicit API key through

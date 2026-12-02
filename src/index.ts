@@ -3,8 +3,9 @@ import {
   loadConfig,
   type AppConfig,
 } from './config/env.js';
-import { createLogger } from './logging/logger.js';
 import { createAppServices } from './composition.js';
+import { DatabaseError } from './db/errors.js';
+import { createLogger } from './logging/logger.js';
 import { runRepl } from './cli/repl.js';
 
 const APP_NAME = 'tablemate';
@@ -28,6 +29,10 @@ function resolveConfig(): AppConfig | undefined {
   }
 }
 
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
+
 async function main(): Promise<number> {
   const config = resolveConfig();
   if (config === undefined) {
@@ -41,18 +46,32 @@ async function main(): Promise<number> {
     model: config.geminiModel,
   });
 
-  const { runner, cartService, sessionStore } = createAppServices({ config, logger });
+  const { runner, cartService, sessionStore, database } = createAppServices({
+    config,
+    logger,
+  });
+
+  try {
+    await database.connect();
+  } catch (error) {
+    logger.error('app.database_error', { errorName: errorName(error) });
+    process.stderr.write(
+      'TableMate could not connect to its database. Check DATABASE_URL and try again.\n',
+    );
+    await database.disconnect().catch(() => undefined);
+    return 1;
+  }
 
   logger.info('agent.ready', {
     agent: runner.agent.id,
     toolCount: Object.keys(runner.agent.tools).length,
   });
 
-  const sessionId = sessionStore.createSession().sessionId;
   const abortController = new AbortController();
   const handleInterrupt = (): void => abortController.abort();
   process.once('SIGINT', handleInterrupt);
   try {
+    const sessionId = (await sessionStore.createSession()).sessionId;
     await runRepl({
       runner,
       cartService,
@@ -63,13 +82,26 @@ async function main(): Promise<number> {
       logger,
     });
   } catch (error) {
-    logger.error('app.cli_error', {
-      errorName: error instanceof Error ? error.name : typeof error,
-    });
-    process.stderr.write('TableMate could not continue. Please restart the application.\n');
+    logger.error('app.cli_error', { errorName: errorName(error) });
+    if (error instanceof DatabaseError) {
+      process.stderr.write(
+        'TableMate lost its database connection. Please restart the application.\n',
+      );
+    } else {
+      process.stderr.write(
+        'TableMate could not continue. Please restart the application.\n',
+      );
+    }
     return 1;
   } finally {
     process.off('SIGINT', handleInterrupt);
+    try {
+      await database.disconnect();
+    } catch (error) {
+      logger.error('app.database_disconnect_error', {
+        errorName: errorName(error),
+      });
+    }
   }
   return 0;
 }

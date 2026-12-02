@@ -1,10 +1,11 @@
 # TableMate — Product Requirements Document (PRD)
 
 **Status:** Approved scope; Milestones 01–13 implemented, with deterministic
-menu, cart, order, approval, CLI, Telegram adapter, and full MVP integration
-coverage complete. Payment processing remains out of scope.
-**Version:** 1.4
-**Date:** 2026-11-29
+menu, cart, order, approval, CLI, Telegram adapter, full MVP integration
+coverage, and PostgreSQL conversation persistence complete. Payment processing
+remains out of scope.
+**Version:** 1.5
+**Date:** 2026-12-02
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -33,7 +34,8 @@ is owned by deterministic application code. The LLM can explain and suggest, but
 it cannot invent prices, availability, totals, or authorization.
 
 The first version is a learning project: one restaurant, one customer session,
-mock menu data, in-memory storage, one agent, and no payment processing.
+mock menu data, PostgreSQL-persisted conversation history, in-memory business
+state, one agent, and no payment processing.
 
 ---
 
@@ -104,7 +106,8 @@ administrators are not users of the MVP.
 - N-05: No user accounts, authentication, or persistent profiles.
 - N-06: No delivery, pickup scheduling, reservations, or table management.
 - N-07: No multi-agent orchestration, MCP servers, or autonomous background work.
-- N-08: No production-scale infrastructure (database, cache, queue, container).
+- N-08: No production-scale infrastructure (cache, queue, container). PostgreSQL
+  is used only for customer conversation persistence.
 - N-09: No recommendation model training or vector search.
 - N-10: No nutritional or medical guarantees.
 
@@ -123,7 +126,8 @@ administrators are not users of the MVP.
   Google Gemini provider for TypeScript.
 - Typed function tools for menu, recommendations, availability, cart, draft, and
   order placement.
-- In-memory session, cart, draft, confirmation, and order state.
+- PostgreSQL-persisted customer conversation sessions and messages through
+  Prisma; in-memory cart, draft, confirmation, and order state.
 - Explicit human confirmation through an application-owned terminal or Telegram
   prompt.
 - Structured logging to stderr and chat output to stdout.
@@ -141,7 +145,8 @@ Everything in section 4.2, plus:
 - real-time inventory reservations,
 - streaming model output,
 - internationalization beyond best-effort language mirroring,
-- persistence across process restarts.
+- persistence of cart, draft, approval, or order state across restarts
+  (conversation history is persisted).
 
 ### 5.3 MVP success definition
 
@@ -362,14 +367,14 @@ them.
 
 - FR-11.1: The terminal interface must create one business session at startup.
   The Telegram interface must map each Telegram user to an independent session.
-- FR-11.2: Conversation memory must use process-local AI SDK model messages (or
-  an equivalent in-memory message history).
+- FR-11.2: Conversation sessions and messages must be persisted in PostgreSQL and
+  must use the AI SDK model-message contract, including tool calls and results.
 - FR-11.3: Business state (cart, drafts, confirmations, orders) must be stored
-  separately from conversation memory.
-- FR-11.4: The session store must be keyed by session ID and must reject unknown
-  sessions.
-- FR-11.5: Restarting the process must clear all state. This is expected, not a
-  bug.
+  separately from conversation memory and remains in process memory.
+- FR-11.4: The session store must be keyed by session ID, must reject unknown,
+  ended, or expired sessions, and must scope access to the owning customer.
+- FR-11.5: Restarting the process must preserve conversation history and customer
+  session identity while clearing cart, draft, approval, and order state.
 - FR-11.6: The CLI must support `/help` and `/exit`; Ctrl+C must exit cleanly.
 - FR-11.7: Empty input must be ignored without calling the model.
 
@@ -464,6 +469,13 @@ them.
 - SEC-14: New dependencies must be justified and reviewed for necessity.
 - SEC-15: The system must not claim allergen safety. It must present the
   limitation clearly.
+- SEC-16: `DATABASE_URL` and `TEST_DATABASE_URL` must come from the environment,
+  never from source, logs, prompts, or tests. Connection strings must not be
+  printed in errors.
+- SEC-17: Database access must use parameterized Prisma queries. Raw SQL is
+  limited to the session-row lock and must use tagged template parameters.
+- SEC-18: Database tests must use a dedicated `_test` database and must refuse to
+  truncate any database whose name does not end in `_test`.
 
 ---
 
@@ -656,7 +668,7 @@ The MVP is accepted when all of the following are demonstrated:
 | Prompt injection in tool output | Treated as data; no instruction override |
 | Customer changes their mind mid-flow | Cart/draft state remains consistent; stale drafts are not confirmed |
 | Multiple tool calls in one turn | Executed sequentially (concurrency 1) to avoid cart races |
-| Process restart | All in-memory state is lost; app starts a fresh session |
+| Process restart | Conversation sessions and messages survive; in-memory cart, draft, approval, and order state is lost |
 
 ---
 
@@ -688,8 +700,9 @@ requirement.
   when it can do so accurately.
 - A-11: The Gemini model is configured through `GEMINI_MODEL`; no model
   identifier is hardcoded in application logic.
-- A-12: There is no streaming, persistence, multi-agent orchestration, MCP, or web
-  access in the MVP.
+- A-12: There is no streaming, multi-agent orchestration, MCP, or web access in
+  the MVP. Conversation sessions and messages are persisted; business state is
+  not.
 - A-13: Recommendations are deterministic filters plus a simple score. The LLM
   explains returned candidates but does not rank unseen items.
 - A-14: A draft is an immutable snapshot. Any cart change makes it stale, which
@@ -706,8 +719,9 @@ requirement.
 - A-20: The test suite uses `MockLanguageModelV4` from `ai/test` for agent tests.
   Tests do not make live provider requests.
 - A-21: Telegram is a private-text interface for the MVP. The bot token comes from
-  `TELEGRAM_BOT_TOKEN`, which is optional for terminal startup. Session mapping is
-  process-local and is lost on restart.
+  `TELEGRAM_BOT_TOKEN`, which is optional for terminal startup. The customer-to-
+  session mapping is persisted in PostgreSQL and survives restarts; cart, draft,
+  approval, and order state do not.
 
 ---
 
@@ -726,8 +740,9 @@ These require a human decision before or during implementation:
   allows sequential orders.
 - Q-06: Which model should be used by default, and what cost ceiling is
   acceptable? The MVP uses the configured `GEMINI_MODEL` value.
-- Q-07: Is persistence or session resume ever needed for the learning goal? The
-  MVP assumes no.
+- Q-07: Is persistence or session resume ever needed for the learning goal?
+  Resolved by owner approval: conversation sessions and messages are persisted in
+  PostgreSQL; cart, draft, approval, and order state remain in memory.
 - Q-08: Is streaming output important for the terminal experience? The MVP
   assumes no.
 - Q-09: Should the agent mirror non-English languages? The MVP allows best-effort
@@ -741,7 +756,8 @@ These require a human decision before or during implementation:
 
 These are documented to prevent scope creep, not as commitments:
 
-- persistent storage (SQLite/PostgreSQL) and resumable sessions,
+- persistent storage for business state (cart, drafts, approvals, orders) and
+  cross-device session resume,
 - multiple restaurants and tenant isolation,
 - real inventory and reservations,
 - payment and receipt generation,
