@@ -8,15 +8,17 @@ explicit confirmation through either the terminal or a Telegram bot.
 ## Development status
 
 **Milestones 01–13 are implemented, customer conversation sessions and message
-history are persisted in PostgreSQL through Prisma, and the multi-restaurant
-knowledge management base is implemented:** the Gemini-backed TableMate waiter
-has session-scoped conversation history, deterministic cart and order services,
-session-bound tools, an application-owned order approval flow, an interactive
-terminal experience, a Telegram long-polling adapter with per-user sessions, and
-end-to-end MVP integration coverage. Restaurant profiles, categories, and
-documents are stored in PostgreSQL with tenant isolation and a repeatable seed.
-Knowledge retrieval is not wired into the agent. Cart, draft, approval, and order
-state remain in memory. Payment processing is not implemented.
+history are persisted in PostgreSQL through Prisma, the multi-restaurant
+knowledge management base is implemented, and published documents can be
+ingested into pgvector:** the Gemini-backed TableMate waiter has session-scoped
+conversation history, deterministic cart and order services, session-bound tools,
+an application-owned order approval flow, an interactive terminal experience, a
+Telegram long-polling adapter with per-user sessions, and end-to-end MVP
+integration coverage. Restaurant profiles, categories, documents, ingestion
+state, and embedded chunks are stored in PostgreSQL with tenant isolation and a
+repeatable seed. Semantic knowledge retrieval is not wired into the agent. Cart,
+draft, approval, and order state remain in memory. Payment processing is not
+implemented.
 
 Implemented; automated test coverage is in place:
 
@@ -31,6 +33,13 @@ Implemented; automated test coverage is in place:
   per-restaurant categories, knowledge documents, tenant-scoped services, a
   composite category foreign key, and repeatable seed data for two demo
   restaurants,
+- a deterministic RAG ingestion pipeline that normalizes published documents,
+  chunks them with bounded overlap, embeds them with `gemini-embedding-001` at
+  1536 dimensions, validates and L2-normalizes the vectors, and activates
+  immutable versions in a pgvector-backed chunk table with an HNSW cosine index,
+- versioned ingestion state with skip-on-unchanged-content, forced reprocessing,
+  bounded retries and timeouts, safe failure codes, stale-run takeover, and
+  tenant-scoped chunk reads,
 - a structured JSON-lines logger with redaction,
 - a terminal REPL with a generated customer session, `/help` and `/exit`,
   Ctrl+C/EOF handling, and safe model-error messages,
@@ -77,8 +86,10 @@ with `no` or `n`. Other input leaves a pending confirmation open.
 
 - Node.js `>=22.12.0` (verified with `v22.23.1`)
 - npm (verified with `10.9.8`)
-- PostgreSQL 16 (verified locally) with a database for the application and a
-  separate database for tests
+- PostgreSQL 16+ with the `vector` (pgvector) extension installable, and a
+  database for the application plus a separate database for tests. The
+  migration runs `CREATE EXTENSION IF NOT EXISTS vector`; the database user must
+  be allowed to install it.
 
 ## Setup
 
@@ -120,6 +131,20 @@ npm run db:seed
 The seed is idempotent: running it again updates the demo rows without creating
 duplicates or deleting operator-added documents.
 
+Embed the published documents into the vector store:
+
+```bash
+npm run knowledge:ingest -- tablemate_bistro
+# one document, or force a re-embedding even when unchanged:
+npm run knowledge:ingest -- tablemate_bistro <documentId> --force
+```
+
+Ingestion calls the embedding provider and may incur cost. Without a document
+ID it processes every `PUBLISHED` document for the restaurant. Unchanged content
+and pipeline settings are skipped. A failed attempt keeps the previous chunks
+active and is reported with a safe error code; rerun the command to retry.
+Semantic search is not exposed yet.
+
 For the test suite, create a dedicated database whose name ends in `_test` and
 set `TEST_DATABASE_URL` in `.env`. The suite applies migrations to it
 automatically and refuses to truncate any database whose name does not end in
@@ -132,6 +157,9 @@ silently skipping database tests.
 | --- | --- | --- | --- |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Yes | none | Google Gemini API key. Never commit or log it. |
 | `GEMINI_MODEL` | Yes | `gemini-3.5-flash-lite` in `.env.example` | Gemini model identifier. |
+| `EMBEDDING_MODEL` | No | `gemini-embedding-001` | Embedding model for knowledge ingestion. The vector column is fixed at 1536 dimensions. |
+| `EMBEDDING_MAX_RETRIES` | No | `2` | Bounded SDK retries per embedding batch (0–5). |
+| `EMBEDDING_TIMEOUT_MS` | No | `60000` | Timeout for one embedding batch request in milliseconds. |
 | `DATABASE_URL` | Yes | none | PostgreSQL connection URL used by the app and Prisma CLI. Never commit or log it. |
 | `TEST_DATABASE_URL` | Tests only | none | Dedicated test database; its name must end in `_test`. |
 | `TELEGRAM_BOT_TOKEN` | Telegram only | none | Bot token from BotFather. Never commit or log it. |
@@ -158,6 +186,7 @@ variable and allowed values, but never prints the supplied values.
 | `npm run db:migrate` | Create/apply development migrations. |
 | `npm run db:migrate:deploy` | Apply checked-in migrations without prompts. |
 | `npm run db:seed` | Upsert the two-restaurant demo knowledge data. |
+| `npm run knowledge:ingest -- <restaurantId> [documentId] [--force]` | Chunk, embed, and activate published knowledge documents for a restaurant. |
 
 ## Running
 
@@ -234,15 +263,21 @@ src/
   repositories/conversation-session.repository.ts Session and message persistence
   repositories/restaurant.repository.ts Restaurant and profile persistence
   repositories/knowledge.repository.ts Restaurant-scoped category/document persistence
+  repositories/knowledge-ingestion.repository.ts Ingestion state, chunks, and pgvector writes
   data/menu.ts        Validated, frozen BDT mock menu
   domain/types.ts     Zod schemas and inferred domain types
   domain/errors.ts    Domain error taxonomy and safe messages
   domain/knowledge.ts Restaurant, profile, category, and document schemas
+  domain/ingestion.ts Ingestion statuses, chunking options, and safe errors
   services/menu.service.ts Deterministic menu reads and filtering
   services/cart.service.ts Deterministic session-scoped cart operations
   services/customer-session.service.ts Customer-to-active-session policy
   services/restaurant.service.ts Restaurant profile lifecycle
   services/knowledge.service.ts Restaurant-scoped knowledge lifecycle
+  services/chunking.service.ts Deterministic normalization and chunking
+  services/embedding.service.ts Provider-independent embedding contract
+  services/knowledge-ingestion.service.ts Ingestion lifecycle and versioning
+  embeddings/gemini-embedding.ts Gemini embedding adapter
   services/order.service.ts Order snapshots, validation, confirmation, cancellation
   services/order-approval.service.ts One-use application grants
   services/order-approval-workflow.ts yes/no/expiry bridging
@@ -263,10 +298,11 @@ src/
   cli/render.ts            Backend cart panel formatting
   logging/logger.ts   JSON-lines logger with levels, context, and redaction
   composition.ts      Shared database, service, tool, and runner wiring
+  knowledge-ingest.ts Management-plane ingestion operator entry point
   index.ts            Terminal composition root and startup entry point
 prisma/
-  schema.prisma       Conversation plus restaurant knowledge models
-  migrations/         Checked-in SQL migrations, including the partial unique index
+  schema.prisma       Conversation, knowledge, ingestion, and chunk models
+  migrations/         Checked-in SQL, including the partial unique index and pgvector setup
   seed.ts             Seed runner (DATABASE_URL only)
   seed-data.ts        Two-restaurant demo knowledge data
 tests/
@@ -277,14 +313,15 @@ tests/
   unit/data/          Mock menu tests
   unit/domain/        Domain validation and error tests
   unit/logging/       Logger tests
-  unit/services/      Service tests
+  unit/services/      Service and ingestion orchestration tests
+  unit/embeddings/    Gemini embedding adapter tests with mock models
   unit/session/       Conversation-session isolation tests
   unit/agent/tools/   Tool contract and envelope tests
   unit/telegram/      Telegram registry, handler, and bot adapter tests
   cli/                CLI rendering and REPL tests
   integration/agent/  Mock-model tool execution tests
   integration/cli/    Mock-model customer workflows through the REPL
-  integration/db/     PostgreSQL persistence, knowledge, seed, concurrency, and failure tests
+  integration/db/     PostgreSQL persistence, knowledge, ingestion, seed, concurrency, and failure tests
   integration/telegram/ Mock-model Telegram continuity and isolation tests
 ```
 

@@ -1,16 +1,17 @@
 # TableMate — System Architecture
 
 **Status:** Milestones 05–13 implemented plus PostgreSQL conversation
-persistence and the multi-restaurant knowledge management base: Gemini-backed
-waiter agent, menu/cart tools, session history, order management,
-application-owned approval, interactive terminal REPL, Telegram adapter, and
-deterministic full MVP integration coverage. Customer conversation sessions and
-messages, restaurant profiles, knowledge categories, and knowledge documents are
-stored in PostgreSQL through Prisma; cart, draft, approval, and order state remain
-in memory. Knowledge retrieval is not wired into the agent yet. Payment
-processing remains future work.
-**Version:** 3.1
-**Date:** 2026-12-05
+persistence, the multi-restaurant knowledge management base, and the RAG document
+ingestion pipeline: Gemini-backed waiter agent, menu/cart tools, session history,
+order management, application-owned approval, interactive terminal REPL, Telegram
+adapter, and deterministic full MVP integration coverage. Customer conversation
+sessions and messages, restaurant profiles, knowledge categories, documents,
+ingestion state, and embedded chunks are stored in PostgreSQL through Prisma;
+chunk vectors use pgvector through parameterized SQL. Cart, draft, approval, and
+order state remain in memory. Semantic knowledge retrieval is not wired into the
+agent yet. Payment processing remains future work.
+**Version:** 3.2
+**Date:** 2026-12-08
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -44,8 +45,18 @@ in `prisma/schema.prisma`, `src/domain/knowledge.ts`,
 `src/repositories/restaurant.repository.ts`,
 `src/repositories/knowledge.repository.ts`,
 `src/services/restaurant.service.ts`, `src/services/knowledge.service.ts`, and
-the repeatable seed in `prisma/seed-data.ts` and `prisma/seed.ts`. It is not yet
-exposed through the agent, Telegram, or an admin interface.
+the repeatable seed in `prisma/seed-data.ts` and `prisma/seed.ts`. The RAG
+document ingestion pipeline is implemented in `src/domain/ingestion.ts`,
+`src/services/chunking.service.ts`, `src/services/embedding.service.ts`,
+`src/embeddings/gemini-embedding.ts`,
+`src/repositories/knowledge-ingestion.repository.ts`,
+`src/services/knowledge-ingestion.service.ts`, and the operator entry point
+`src/knowledge-ingest.ts` (`npm run knowledge:ingest`). It normalizes published
+documents, chunks them deterministically, embeds them with
+`gemini-embedding-001` at 1536 dimensions, and activates versioned chunks in
+pgvector. Neither the knowledge management plane nor the ingestion pipeline is
+exposed through the agent, Telegram, or an admin UI; semantic retrieval remains
+future work.
 
 ---
 
@@ -122,10 +133,10 @@ flowchart LR
 - Node.js terminal (`node:readline`) with injectable streams and an abort signal
   for graceful Ctrl+C handling.
 - PostgreSQL through Prisma ORM 7 (`prisma@7.10.1`, `@prisma/client@7.10.1`,
-  `@prisma/adapter-pg@7.10.1`, and `pg@8.23.1`). Customer conversation sessions
-  and messages, restaurant profiles, knowledge categories, and knowledge
-  documents are persisted. Menu, cart, draft, approval, and order state remain
-  in memory.
+  `@prisma/adapter-pg@7.10.1`, and `pg@8.23.1`) with the pgvector extension for
+  chunk embeddings. Customer conversation sessions and messages, restaurant
+  profiles, knowledge categories, documents, ingestion state, and chunks are
+  persisted. Menu, cart, draft, approval, and order state remain in memory.
 - No cache, queue, web server, or external restaurant system.
 
 ---
@@ -235,8 +246,10 @@ flowchart TB
 | `src/repositories/conversation-session.repository.ts` | Persist sessions and ordered messages with transactions and row locking | Contain agent or interface logic |
 | `src/repositories/restaurant.repository.ts` | Persist restaurants and their one-to-one profiles; create/upsert in a transaction | Contain category or document rules |
 | `src/repositories/knowledge.repository.ts` | Persist per-restaurant categories and documents with restaurant-scoped reads, writes, and deletes | Contain agent, interface, or validation policy |
+| `src/repositories/knowledge-ingestion.repository.ts` | Persist ingestion state, chunk rows, and pgvector data with restaurant-scoped queries; vector writes use parameterized raw SQL | Contain chunking, embedding, or agent policy |
 | `src/domain/types.ts` | Zod schemas and inferred types for menu, preferences, cart, orders, and enums; also owns total arithmetic | Import SDK, CLI, or Node I/O |
 | `src/domain/knowledge.ts` | Zod schemas and inferred types for restaurant profiles, opening hours, categories, documents, metadata, and list filters | Import SDK, database, or interface layers |
+| `src/domain/ingestion.ts` | Ingestion statuses/results, chunking options, embedding constants, and safe ingestion errors | Import SDK, database, or interface layers |
 | `src/domain/errors.ts` | Error taxonomy and domain error class/factory | Depend on SDK or HTTP concepts |
 | `src/data/menu.ts` | Validated, frozen mock menu for the single restaurant | Mutate at runtime |
 | `src/services/menu.service.ts` | List, filter, retrieve, and validate availability for menu items; deterministic filtering covers recommendation constraints | Call the model or format chat prose |
@@ -247,6 +260,11 @@ flowchart TB
 | `src/services/customer-session.service.ts` | Map a customer identity to one active session; reset by clearing the old cart/session and creating a fresh one; enforce one active session per customer | Touch Telegram APIs or agent state |
 | `src/services/restaurant.service.ts` | Validate restaurant/profile input and enforce restaurant and profile existence | Expose data through agent tools yet |
 | `src/services/knowledge.service.ts` | Validate category/document input, enforce restaurant ownership, and orchestrate document lifecycle | Accept `restaurantId` from model input or bypass repository scoping |
+| `src/services/chunking.service.ts` | Normalize knowledge text and split it into deterministic, paragraph-aware chunks with bounded overlap | Call a provider or touch the database |
+| `src/services/embedding.service.ts` | Provider-independent embedding contract and vector validation/L2 normalization | Import an embedding provider SDK |
+| `src/services/knowledge-ingestion.service.ts` | Orchestrate validation, skip/reprocess decisions, embedding, versioned activation, and failure handling | Accept provider data or restaurant IDs from model input |
+| `src/embeddings/gemini-embedding.ts` | Gemini adapter over `embedMany` with batching, timeout, bounded retries, and safe errors | Contain business rules or log text/vectors |
+| `src/knowledge-ingest.ts` | Operator CLI that ingests one or all published documents for a restaurant | Start the customer app or accept a model-supplied restaurant ID |
 | `prisma/seed-data.ts`, `prisma/seed.ts` | Define and upsert two demo restaurants, their categories, and documents | Run in request paths or contain prompt text |
 | `src/session/conversation-session-store.ts` | Create, retrieve, append, update, and clear SDK message history through the repository boundary | Depend on Gemini, terminal I/O, or business state |
 | `src/agent/instructions.ts` | Build the system instruction text | Contain dynamic business facts |
@@ -282,19 +300,28 @@ session -> repositories (types), ai (ModelMessage type and schema only)
 repositories -> db (Prisma client/errors), domain types
 db -> prisma client, @prisma/adapter-pg
 agent -> domain, services, session, db (safe error types), ai, @ai-sdk/google, zod
+embeddings -> services (embedding contract), domain, ai, @ai-sdk/google
 conversation-session-store -> ai (ModelMessage type and schema only)
 domain -> zod (validation only; no app layers)
 data -> domain
 prisma/seed.ts -> config, db, repositories, domain, seed-data
 config -> zod, dotenv
 index.ts, telegram/main.ts -> all layers
+knowledge-ingest.ts -> composition, config, logging
 ```
 
 - `services/` must not import `ai` or `@ai-sdk/google`. It may import Zod to validate
   its own parameters.
+- `src/embeddings/` is the only module allowed to import an embedding provider
+  SDK. `src/services/embedding.service.ts` defines the provider-independent
+  contract and vector validation so ingestion logic stays testable without a
+  provider.
 - Knowledge services receive `restaurantId` from trusted application context.
-  The seed runner and tests are the only current callers; no agent tool exposes
-  these operations.
+  The seed runner, the ingestion CLI, and tests are the current callers; no agent
+  tool exposes these operations.
+- `src/knowledge-ingest.ts` is a management-plane entry point. It must not be
+  imported by the customer CLI, Telegram adapter, or agent, and it must not
+  construct the waiter agent.
 - `domain/` must not import Node `fs`, `process`, or the SDK. It may import Zod
   because the domain schemas are the source of truth for the inferred types.
 - `services/` and `telegram/` must not import the generated Prisma client or the
@@ -838,13 +865,13 @@ stateDiagram-v2
 Each order is immutable except for its lifecycle status and transition
 timestamps. A new order draft is a new snapshot.
 
-### 8.9 Restaurant knowledge management
+### 8.9 Restaurant knowledge management and ingestion
 
-The knowledge base is a management-plane feature. It is persisted in PostgreSQL
-and is not yet retrieved by the customer-facing agent. The customer app continues
-to serve one restaurant with its static menu; the knowledge tables are
-multi-tenant so a future admin surface or retrieval tool can operate on more than
-one restaurant.
+The knowledge base and its ingestion pipeline are management-plane features. They
+are persisted in PostgreSQL and are not yet retrieved by the customer-facing
+agent. The customer app continues to serve one restaurant with its static menu;
+the knowledge and chunk tables are multi-tenant so a future admin surface or
+retrieval tool can operate on more than one restaurant.
 
 Entities:
 
@@ -859,6 +886,15 @@ Entities:
   Fields include `restaurantId`, a per-restaurant `key`, title, content, optional
   description/source/metadata, status (`DRAFT`, `PUBLISHED`, `ARCHIVED`), and
   timestamps.
+- `KnowledgeDocumentIngestion` — one row per document. Stores the lifecycle
+  status (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`), active `version`,
+  content and pipeline-config hashes, embedding model/dimensions, chunk count,
+  attempt count, last processed time, and safe error metadata.
+- `KnowledgeChunk` — immutable snapshot of one document version. Stores
+  `restaurantId`, `documentId`, `ingestionId`, `version`, `chunkIndex`,
+  category/title/source/metadata labels, content, content hash, and a
+  `vector(1536)` embedding. The embedding is written only through parameterized
+  raw SQL because Prisma omits `Unsupported` vector columns from its query API.
 
 Isolation:
 
@@ -874,19 +910,52 @@ Isolation:
   key `(restaurantId, categoryId) -> KnowledgeCategory(restaurantId, id)`, in
   addition to the direct restaurant foreign key. A document cannot reference
   another restaurant's category even if service validation is bypassed.
-- Deleting a restaurant cascades its profile, categories, and documents. Deleting
-  a category cascades its documents.
+- Deleting a restaurant cascades its profile, categories, documents, ingestion
+  rows, and chunks. Deleting a category or document cascades the dependent
+  ingestion and chunk rows.
+- `KnowledgeChunk` and `KnowledgeDocumentIngestion` use composite foreign keys
+  `(restaurantId, documentId) -> KnowledgeDocument(restaurantId, id)` and
+  `(restaurantId, categoryId) -> KnowledgeCategory(restaurantId, id)`. PostgreSQL
+  therefore rejects cross-restaurant references even if the service layer is
+  bypassed.
 
-Lifecycle and RAG boundary:
+Ingestion lifecycle and RAG boundary:
 
-- `KnowledgeDocument.content` is the original content. Future chunk and embedding
-  tables must reference `KnowledgeDocument.id` and carry `restaurantId`. No
-  embeddings, chunks, vector search, or semantic retrieval are implemented now.
+- `KnowledgeDocument.content` remains the original content. The ingestion
+  pipeline normalizes line endings and whitespace, splits text into
+  deterministic paragraph- and sentence-aware chunks with bounded overlap, and
+  embeds each chunk with Google `gemini-embedding-001` at a fixed 1536
+  dimensions using the `RETRIEVAL_DOCUMENT` task type.
+- Default chunking is 1,200 maximum characters with 200 characters of overlap.
+  The normalization version, chunk sizes, model, dimensions, and task type are
+  hashed into a pipeline configuration fingerprint.
+- Only `PUBLISHED` documents are ingested. Empty or whitespace-only content after
+  normalization is rejected. A short document becomes one chunk.
+- Unchanged content plus an unchanged fingerprint skips provider calls and
+  refreshes the chunk metadata snapshot. A content or configuration change, or an
+  explicit `--force`, creates a new immutable version.
+- New vectors are validated for count, dimensions, finite values, and non-zero
+  norm, then L2-normalized. Activation writes all new chunks and updates the
+  ingestion row in one transaction; old versions are deleted only after the new
+  version commits.
+- A failed attempt records `FAILED` and a safe error code but does not change
+  `version`, so the previous good chunks stay active. A later run retries rather
+  than skipping a failed record.
+- Concurrent ingestion is refused with `INGESTION_ALREADY_RUNNING`. A
+  `PROCESSING` row older than 15 minutes may be taken over. Activation re-locks
+  the document and ingestion rows, re-checks the raw content, and rejects a stale
+  version with `INGESTION_VERSION_CONFLICT`.
+- Chunks are unique on `(documentId, version, chunkIndex)`, and a composite
+  restaurant scope is present on every query. A foreign document or category
+  behaves as not found.
+- The migration creates an HNSW cosine index,
+  `KnowledgeChunk_embedding_hnsw_idx`, so the retrieval milestone inherits a
+  verified schema. Semantic search, ranking, and any retrieval tool remain future
+  work and are not registered with the agent.
 - Stable `key`, `source`, `metadata`, `status`, and `updatedAt` support future
-  retrieval filtering and incremental re-indexing.
-- Future retrieval must scope by `restaurantId` before any similarity search and
-  must load the restaurant ID from session/application context, never from the
-  model.
+  retrieval filtering and incremental re-indexing. Future retrieval must scope by
+  `restaurantId` before similarity search and must load the restaurant ID from
+  application context, never from the model.
 
 Seeding:
 
@@ -898,10 +967,21 @@ Seeding:
   `(restaurantId, key)` document. Repeated runs are idempotent and do not delete
   operator-added rows.
 
-The services are `RestaurantService` and `KnowledgeService`; the repositories are
-`restaurant.repository.ts` and `knowledge.repository.ts`. They are constructed by
-the seed and tests and are not wired into `src/composition.ts` or the agent until
-an admin interface or retrieval tool is approved.
+The services are `RestaurantService`, `KnowledgeService`, and
+`KnowledgeIngestionService`; the repositories are `restaurant.repository.ts`,
+`knowledge.repository.ts`, and `knowledge-ingestion.repository.ts`. The ingestion
+graph is built by `createKnowledgeIngestionServices` in `src/composition.ts` and
+exposed only through the operator command
+`npm run knowledge:ingest -- <restaurantId> [documentId] [--force]`. The seed and
+tests also construct these services. Nothing here is wired into the customer app
+or agent until a retrieval contract and admin authorization are approved.
+
+Operational note: Prisma cannot model pgvector columns or the HNSW index. Apply
+checked-in migrations with `npm run db:migrate:deploy` (or review the diff
+carefully when using `prisma migrate dev`), and keep
+`KnowledgeChunk_embedding_hnsw_idx` in the schema history. `prisma migrate diff`
+reports the HNSW index as an unmodelled database object, so a development
+migration that drops it must re-create it.
 
 ---
 
@@ -1139,6 +1219,9 @@ Configuration is loaded once at startup and validated with Zod.
 | --- | --- | --- | --- |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Yes | none | Gemini provider authentication |
 | `GEMINI_MODEL` | Yes | `.env.example` default | Configurable Gemini model identifier |
+| `EMBEDDING_MODEL` | No | `gemini-embedding-001` | Embedding model identifier; dimensions stay fixed at 1536 |
+| `EMBEDDING_MAX_RETRIES` | No | `2` | Bounded SDK retries per embedding batch (0–5) |
+| `EMBEDDING_TIMEOUT_MS` | No | `60000` | Timeout for one embedding batch request |
 | `DATABASE_URL` | Yes | none | PostgreSQL connection URL for application persistence |
 | `TEST_DATABASE_URL` | Tests only | none | Dedicated test database; its name must end in `_test` |
 | `TELEGRAM_BOT_TOKEN` | Telegram only | none | Bot token; validated as optional and required by the Telegram entry point |
@@ -1163,7 +1246,7 @@ existing boundaries:
 | --- | --- | --- |
 | Persistent store | `SessionStore` interface + adapter | Async transaction/lock for order placement |
 | Multiple restaurants | Restaurant ID in trusted session context, menu service, and knowledge services | Tenant-scoped menu data and session binding; knowledge tables already multi-tenant |
-| Knowledge retrieval (RAG) | Knowledge service + a new approved read-only agent tool | Chunk/embedding storage, restaurant-scoped retrieval, and a security review before exposing it |
+| Semantic knowledge retrieval (RAG) | A new approved read-only agent tool over the existing chunk store | Ingestion, storage, and the pgvector index are implemented; restaurant-scoped search, ranking, and a security review remain |
 | Real inventory | Availability service + reservation service | Reservation semantics and expiry |
 | Payment | New service behind a new approved tool | New security review |
 | Web/mobile client | New interface layer over the same runner/services | Do not move business rules into the client |
@@ -1201,15 +1284,17 @@ TableMate-agent/
     TESTING_STRATEGY.md
   src/
     index.ts
+    knowledge-ingest.ts         # management-plane ingestion CLI
     composition.ts
     config/env.ts
     config/log-level.ts
     db/{client,errors}.ts
-    repositories/{customer,conversation-session,restaurant,knowledge}.repository.ts
-    domain/{types,errors,knowledge}.ts
+    repositories/{customer,conversation-session,restaurant,knowledge,knowledge-ingestion}.repository.ts
+    domain/{types,errors,knowledge,ingestion}.ts
     data/menu.ts
-    services/{menu,cart,order,order-approval,customer-session,restaurant,knowledge}.service.ts
+    services/{menu,cart,order,order-approval,customer-session,restaurant,knowledge,chunking,embedding,knowledge-ingestion}.service.ts
     services/order-approval-workflow.ts
+    embeddings/gemini-embedding.ts
     session/conversation-session-store.ts
     agent/{waiter-agent,instructions,runner}.ts
     agent/tools/{menu,cart,order,result,index}.ts
@@ -1261,6 +1346,18 @@ The following capabilities were verified in installed `ai@7.0.179` and
 - Prisma `7.10.1` accepts the composite `(restaurantId, categoryId)` relation and
   emits the composite foreign key in `prisma migrate diff`; PostgreSQL rejects a
   document that references another restaurant's category.
+- Prisma `7.10.1` accepts `Unsupported("vector(1536)")`, omits that field from
+  generated query models, and permits the raw parameterized `::vector` casts used
+  by the ingestion repository.
+- The installed AI SDK `embedMany` accepts `values`, `dimensions`,
+  `maxRetries`, `maxParallelCalls`, `abortSignal`, and `providerOptions`; the
+  Google adapter maps `dimensions` to `outputDimensionality` and forwards
+  `providerOptions.google.taskType`.
+- `MockEmbeddingModelV4` from `ai/test` supports deterministic, provider-free
+  embedding tests in both unit and database integration suites.
+- pgvector `0.8.1` is installable on the application and test databases, accepts
+  `vector(1536)` with HNSW cosine indexing, and rejects vectors of the wrong
+  dimension.
 - Vitest `5.1.1` runs on Node `v22.23.1` with TypeScript `7.0.2`.
 
 The application-owned order approval workflow is verified by deterministic

@@ -17,6 +17,9 @@ describe('parseEnv', () => {
     expect(parseEnv(validEnv)).toEqual({
       googleApiKey: 'google-test-placeholder',
       geminiModel: 'test-gemini-model',
+      embeddingModel: 'gemini-embedding-001',
+      embeddingMaxRetries: 2,
+      embeddingTimeoutMs: 60_000,
       databaseUrl: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
       logLevel: 'debug',
       telegramBotToken: undefined,
@@ -31,10 +34,49 @@ describe('parseEnv', () => {
     })).toEqual({
       googleApiKey: 'google-test-placeholder',
       geminiModel: 'model-from-env',
+      embeddingModel: 'gemini-embedding-001',
+      embeddingMaxRetries: 2,
+      embeddingTimeoutMs: 60_000,
       databaseUrl: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
       logLevel: 'info',
       telegramBotToken: undefined,
     });
+  });
+
+  it('parses and trims embedding configuration', () => {
+    const config = parseEnv({
+      ...validEnv,
+      EMBEDDING_MODEL: '  gemini-embedding-test  ',
+      EMBEDDING_MAX_RETRIES: '4',
+      EMBEDDING_TIMEOUT_MS: '15000',
+    });
+
+    expect(config.embeddingModel).toBe('gemini-embedding-test');
+    expect(config.embeddingMaxRetries).toBe(4);
+    expect(config.embeddingTimeoutMs).toBe(15_000);
+  });
+
+  it('treats blank embedding settings as absent and applies defaults', () => {
+    const config = parseEnv({
+      ...validEnv,
+      EMBEDDING_MODEL: '',
+      EMBEDDING_MAX_RETRIES: '',
+      EMBEDDING_TIMEOUT_MS: '',
+    });
+
+    expect(config.embeddingModel).toBe('gemini-embedding-001');
+    expect(config.embeddingMaxRetries).toBe(2);
+    expect(config.embeddingTimeoutMs).toBe(60_000);
+  });
+
+  it.each([
+    [{ EMBEDDING_MAX_RETRIES: '6' }, 'EMBEDDING_MAX_RETRIES must be at most 5'],
+    [{ EMBEDDING_MAX_RETRIES: '-1' }, 'EMBEDDING_MAX_RETRIES must be at least 0'],
+    [{ EMBEDDING_MAX_RETRIES: '1.5' }, 'EMBEDDING_MAX_RETRIES must be an integer'],
+    [{ EMBEDDING_TIMEOUT_MS: '999' }, 'EMBEDDING_TIMEOUT_MS must be at least 1000'],
+    [{ EMBEDDING_TIMEOUT_MS: 'abc' }, 'EMBEDDING_TIMEOUT_MS'],
+  ])('rejects invalid embedding settings', (overrides, message) => {
+    expect(() => parseEnv({ ...validEnv, ...overrides })).toThrow(message);
   });
 
   it('parses and trims an optional Telegram bot token', () => {

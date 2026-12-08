@@ -4,9 +4,14 @@ import { createDatabaseClient, type DatabaseClient } from './db/client.js';
 import type { Logger } from './logging/logger.js';
 import { createCustomerRepository } from './repositories/customer.repository.js';
 import { createConversationSessionRepository } from './repositories/conversation-session.repository.js';
+import { createKnowledgeIngestionRepository } from './repositories/knowledge-ingestion.repository.js';
+import { createKnowledgeRepository } from './repositories/knowledge.repository.js';
+import { createRestaurantRepository } from './repositories/restaurant.repository.js';
 import { createMenuService } from './services/menu.service.js';
 import { createCartService, type CartService } from './services/cart.service.js';
 import { createCustomerSessionService, type CustomerSessionService } from './services/customer-session.service.js';
+import { createKnowledgeIngestionService } from './services/knowledge-ingestion.service.js';
+import { createKnowledgeService } from './services/knowledge.service.js';
 import { createOrderApprovalService } from './services/order-approval.service.js';
 import { createOrderApprovalWorkflow } from './services/order-approval-workflow.js';
 import { createOrderService } from './services/order.service.js';
@@ -16,6 +21,9 @@ import {
 } from './session/conversation-session-store.js';
 import { createCartTools, createMenuTools, createOrderTools } from './agent/tools/index.js';
 import { createWaiterRunner, type WaiterRunner } from './agent/runner.js';
+import { createGeminiEmbeddingService } from './embeddings/gemini-embedding.js';
+import type { KnowledgeIngestionService } from './services/knowledge-ingestion.service.js';
+import type { KnowledgeService } from './services/knowledge.service.js';
 
 export interface AppServices {
   readonly runner: WaiterRunner;
@@ -68,4 +76,49 @@ export function createAppServices({
   });
 
   return { runner, cartService, sessionStore, customerSessionService, database };
+}
+
+export interface KnowledgeIngestionServices {
+  readonly database: DatabaseClient;
+  readonly knowledgeService: KnowledgeService;
+  readonly ingestionService: KnowledgeIngestionService;
+}
+
+export interface CreateKnowledgeIngestionServicesOptions {
+  readonly config: AppConfig;
+  readonly logger: Logger;
+}
+
+/**
+ * Wires the management-plane ingestion graph. It stays separate from the
+ * customer app so chat and Telegram never construct an embedding provider and
+ * never gain knowledge access.
+ */
+export function createKnowledgeIngestionServices({
+  config,
+  logger,
+}: CreateKnowledgeIngestionServicesOptions): KnowledgeIngestionServices {
+  const database = createDatabaseClient(config.databaseUrl);
+  const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
+  const restaurantRepository = createRestaurantRepository(database.prisma);
+  const knowledgeRepository = createKnowledgeRepository(database.prisma);
+
+  const embeddingService = createGeminiEmbeddingService({
+    model: google.embedding(config.embeddingModel),
+    modelId: config.embeddingModel,
+    maxRetries: config.embeddingMaxRetries,
+    timeoutMs: config.embeddingTimeoutMs,
+  });
+  const ingestionService = createKnowledgeIngestionService({
+    knowledgeRepository,
+    ingestionRepository: createKnowledgeIngestionRepository(database.prisma),
+    embeddingService,
+    logger,
+  });
+  const knowledgeService = createKnowledgeService({
+    restaurantRepository,
+    knowledgeRepository,
+  });
+
+  return { database, knowledgeService, ingestionService };
 }

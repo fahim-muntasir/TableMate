@@ -35,6 +35,16 @@ enum KnowledgeDocumentStatus {
   ARCHIVED
 }
 
+// Lifecycle of the most recent ingestion attempt for one knowledge document.
+// `version` on the related ingestion row identifies the last successfully
+// activated chunk set, independent of the current attempt status.
+enum KnowledgeIngestionStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
 model Customer {
   id             String   @id @default(uuid())
   telegramUserId BigInt?  @unique
@@ -127,13 +137,14 @@ model KnowledgeCategory {
   updatedAt DateTime @updatedAt
 
   documents KnowledgeDocument[]
+  chunks    KnowledgeChunk[]
 
   @@unique([restaurantId, key])
   @@unique([restaurantId, id])
 }
 
-// Original knowledge content. Future chunking and embedding tables will
-// reference this document rather than changing its content contract.
+// Original knowledge content. Ingestion rows and immutable chunks reference
+// this document without changing its content contract.
 model KnowledgeDocument {
   id           String            @id @default(uuid())
   restaurantId String
@@ -152,7 +163,74 @@ model KnowledgeDocument {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  ingestion KnowledgeDocumentIngestion?
+  chunks    KnowledgeChunk[]
+
   @@unique([restaurantId, key])
+  @@unique([restaurantId, id])
   @@index([restaurantId, status, updatedAt])
+  @@index([restaurantId, categoryId])
+}
+
+// One ingestion record per document. It stores the last successful pipeline
+// fingerprint so unchanged documents can skip provider calls, plus the state
+// of the most recent attempt. A failed attempt never changes `version`, so the
+// previous chunk set stays active.
+model KnowledgeDocumentIngestion {
+  id           String           @id @default(uuid())
+  restaurantId String
+  documentId   String           @unique
+  document     KnowledgeDocument @relation(fields: [restaurantId, documentId], references: [restaurantId, id], onDelete: Cascade)
+
+  status              KnowledgeIngestionStatus @default(PENDING)
+  version             Int                      @default(0)
+  contentHash         String?
+  embeddingModel      String?
+  embeddingDimensions Int?
+  pipelineConfigHash  String?
+  chunkCount          Int                      @default(0)
+  attemptCount        Int                      @default(0)
+
+  lastProcessedAt DateTime?
+  lastErrorCode   String?
+  lastErrorAt     DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  chunks KnowledgeChunk[]
+
+  @@unique([restaurantId, documentId])
+  @@index([restaurantId, status, updatedAt])
+}
+
+// A chunk is an immutable snapshot for one document version. `embedding` is
+// written only through parameterized raw SQL because Prisma does not support
+// the pgvector type in its query API.
+model KnowledgeChunk {
+  id           String @id @default(uuid())
+  restaurantId String
+  documentId   String
+  ingestionId  String
+  version      Int
+  chunkIndex   Int
+  categoryId   String
+
+  document  KnowledgeDocument         @relation(fields: [restaurantId, documentId], references: [restaurantId, id], onDelete: Cascade)
+  ingestion KnowledgeDocumentIngestion @relation(fields: [ingestionId], references: [id], onDelete: Cascade)
+  category  KnowledgeCategory         @relation(fields: [restaurantId, categoryId], references: [restaurantId, id], onDelete: Cascade)
+
+  title       String
+  source      String?
+  content     String
+  contentHash String
+  metadata    Json?
+
+  embedding Unsupported("vector(1536)")
+
+  createdAt DateTime @default(now())
+
+  @@unique([documentId, version, chunkIndex])
+  @@index([restaurantId, documentId, version])
   @@index([restaurantId, categoryId])
 }

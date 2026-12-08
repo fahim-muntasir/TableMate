@@ -30,6 +30,8 @@ export function useTestDatabase(): TestDatabase {
   beforeEach(async () => {
     await database.prisma.$executeRaw`
       TRUNCATE TABLE
+        "KnowledgeChunk",
+        "KnowledgeDocumentIngestion",
         "KnowledgeDocument",
         "KnowledgeCategory",
         "RestaurantProfile",

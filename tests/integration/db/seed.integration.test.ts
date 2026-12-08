@@ -20,7 +20,9 @@ function prisma() {
   return testDatabase.database.prisma;
 }
 
-describe('Knowledge seed data', () => {
+// Seeding twice per test makes many sequential round trips to the remote
+// PostgreSQL instance, so the suite needs more than the default timeout.
+describe('Knowledge seed data', { timeout: 60_000 }, () => {
   it('seeds two independent restaurants with profiles, categories, and documents', async () => {
     const counts = await seedDatabase(prisma());
 

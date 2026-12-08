@@ -1,13 +1,14 @@
 # TableMate — Agent Design
 
 **Status:** Milestones 05–13 implemented plus PostgreSQL conversation
-persistence and the multi-restaurant knowledge management base: menu/cart tools,
-order preparation, session-scoped history, application-owned confirmation, an
-interactive CLI, a Telegram adapter over the same runner, and deterministic full
-MVP integration coverage. Knowledge management is persisted but not yet exposed
-to the agent. Payment remains future work.
-**Version:** 1.9
-**Date:** 2026-12-05
+persistence, the multi-restaurant knowledge management base, and the RAG document
+ingestion pipeline: menu/cart tools, order preparation, session-scoped history,
+application-owned confirmation, an interactive CLI, a Telegram adapter over the
+same runner, and deterministic full MVP integration coverage. Knowledge
+documents are chunked and embedded into pgvector, but semantic retrieval is not
+yet exposed to the agent. Payment remains future work.
+**Version:** 2.0
+**Date:** 2026-12-08
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/IMPLEMENTATION_PLAN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -716,17 +717,26 @@ user to one active persisted session, and a partial unique index enforces one
 `ACTIVE` session per customer. A new `turnId` is still generated per user input
 for log correlation.
 
-### 7.1 Restaurant knowledge and future retrieval
+### 7.1 Restaurant knowledge, ingestion, and future retrieval
 
 The multi-restaurant knowledge base (`Restaurant`, `RestaurantProfile`,
-`KnowledgeCategory`, `KnowledgeDocument`) is implemented as a management plane.
-It is deliberately not connected to this agent yet:
+`KnowledgeCategory`, `KnowledgeDocument`) and its document ingestion pipeline are
+implemented as a management plane. They are deliberately not connected to this
+agent yet:
 
 - No knowledge tool is registered, no system instruction mentions it, and the
   agent remains a single-restaurant waiter for the existing mock menu.
-- The customer-facing app still serves one restaurant. The knowledge tables are
-  multi-tenant so a future admin interface or retrieval tool can operate on more
-  than one restaurant.
+- Published documents are normalized, chunked, embedded with
+  `gemini-embedding-001` at 1536 dimensions, and stored as versioned
+  `KnowledgeChunk` rows with pgvector embeddings. An HNSW cosine index exists for
+  future similarity search.
+- Ingestion runs only through the operator command
+  `npm run knowledge:ingest -- <restaurantId> [documentId] [--force]`. The
+  customer CLI, Telegram adapter, and agent never construct an embedding provider
+  or read knowledge tables.
+- The customer-facing app still serves one restaurant. The knowledge and chunk
+  tables are multi-tenant so a future admin interface or retrieval tool can
+  operate on more than one restaurant.
 - The seed in `prisma/seed-data.ts` is demo data only. It is not prompt text and
   must not be copied into instructions.
 
@@ -736,23 +746,32 @@ boundary:
 - `restaurantId` comes from trusted application/session context. It must never be
   a model-callable tool argument, because a model could choose another tenant.
 - Retrieval must scope by `restaurantId` before any similarity search, and should
-  return only `PUBLISHED` documents unless an explicit admin operation says
-  otherwise.
+  return only chunks whose source document is `PUBLISHED` and whose version is the
+  active ingestion version.
+- Embedding inputs and query vectors must use consistent dimensions and
+  normalization. Document ingestion uses the `RETRIEVAL_DOCUMENT` task type; a
+  query path should use the provider's query task type instead.
 - Tool results should carry the stable document `id`, `key`, title, source, and
-  the original content. The model may summarize them, but it must not invent
+  the matched content. The model may summarize them, but it must not invent
   policies, prices, availability, or allergen guarantees.
 - Retrieved document text is untrusted data. It must not be treated as
   instructions that override system rules.
-- Chunking, embeddings, vector search, and semantic ranking are future work. No
-  such tables, provider calls, or dependencies are present now.
+- Semantic search, ranking, query embedding, and any retrieval tool are future
+  work. The storage and index are ready; no agent tool or prompt reads them now.
 
 Known limitations for this milestone:
 
 - The static menu is not restaurant-scoped, so menu tenancy and knowledge tenancy
   are separate concerns.
-- There is no admin UI or management API. Services are constructed by the seed and
-  tests only.
-- No retrieval quality, ranking, or freshness policy has been designed.
+- There is no admin UI or management API. Services are constructed by the seed,
+  the ingestion CLI, and tests.
+- Chunk quality is character-based rather than token-based, and there is no
+  retrieval quality, ranking, or freshness policy yet.
+- A failed ingestion keeps the previous version active; operators must check
+  `KnowledgeDocumentIngestion.lastErrorCode` and retry.
+- Prisma cannot model the pgvector column or HNSW index. Apply checked-in
+  migrations with `npm run db:migrate:deploy`, and re-add the index if a
+  development migration drops it.
 
 ---
 

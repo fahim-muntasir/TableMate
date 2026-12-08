@@ -1142,10 +1142,71 @@ admin UI, and payment processing.
 
 ---
 
-## 22. Recommended next milestone
+## 22. Milestone 16 — Knowledge document ingestion
+
+**Status:** Implemented and verified on 2026-12-08.
+
+**Goal:** Turn published knowledge documents into versioned chunks and Gemini
+embeddings stored in PostgreSQL with pgvector, without exposing semantic
+retrieval to the customer-facing agent.
+
+**Changes:**
+
+- Enable the pgvector extension and add `KnowledgeIngestionStatus`,
+  `KnowledgeDocumentIngestion`, and `KnowledgeChunk` with a
+  `vector(1536)` embedding column, composite foreign keys, indexes, and an HNSW
+  cosine index in `20261208000000_add_knowledge_ingestion`.
+- Add `src/domain/ingestion.ts` for ingestion statuses/results, chunking
+  options, embedding constants, and safe error codes.
+- Add `src/services/chunking.service.ts` for normalization and deterministic
+  paragraph/sentence/hard-boundary chunking with bounded overlap.
+- Add the provider-independent `EmbeddingService` contract and vector
+  validation/L2 normalization in `src/services/embedding.service.ts`.
+- Add the Gemini adapter in `src/embeddings/gemini-embedding.ts` with batching,
+  timeout, bounded retries, and safe errors.
+- Add `src/repositories/knowledge-ingestion.repository.ts` for ingestion state,
+  chunk rows, snapshot refresh, versioned activation, and parameterized
+  pgvector writes.
+- Add `src/services/knowledge-ingestion.service.ts` for skip/reprocess
+  decisions, failure preservation, stale-run takeover, and status/list
+  operations.
+- Add the management-plane `src/knowledge-ingest.ts` entry point and the
+  `knowledge:ingest` npm script.
+- Add `EMBEDDING_MODEL`, `EMBEDDING_MAX_RETRIES`, and `EMBEDDING_TIMEOUT_MS`
+  configuration.
+- Add chunking, embedding-adapter, ingestion-service, and PostgreSQL
+  integration tests.
+- Update `AGENTS.md`, architecture, agent design, testing strategy, technical
+  decisions, and README.
+
+**Acceptance criteria:**
+
+- Published documents are normalized, chunked, embedded, validated, and stored
+  as versioned chunks with 1536-dimension vectors.
+- Unchanged content and configuration skip provider calls; changed content,
+  changed configuration, or `--force` creates a new version.
+- A failed attempt keeps the previous version active and records a safe error;
+  a later run retries.
+- Concurrent ingestion and stale activation are rejected without partial chunk
+  writes.
+- Chunk reads and writes are restaurant-scoped; composite foreign keys reject
+  cross-restaurant references.
+- Deleting a document cascades its ingestion row and chunks.
+- Existing agent, Telegram, CLI, menu, cart, order, conversation, and knowledge
+  tests remain green.
+- `npm run typecheck`, `npm test`, and `npm run build` pass.
+
+Deliberately out of scope: semantic search, query embedding, ranking, an agent
+retrieval tool, prompt changes, restaurant profile ingestion, admin UI, and
+payment processing.
+
+---
+
+## 23. Recommended next milestone
 
 Design and approve a restaurant-scoped retrieval milestone before adding any
-agent tool. It should define chunking and embedding storage, retrieval scoping by
-trusted `restaurantId`, freshness and status filters, result citation, and an
-evaluation set. Do not expose knowledge documents to the model until that design
-and its security review are approved.
+agent tool. Chunk and embedding storage now exists. The design should define
+query embedding, retrieval scoping by trusted `restaurantId`, active-version and
+`PUBLISHED` filtering, result citation, freshness, ranking, and an evaluation
+set. Do not expose knowledge documents to the model until that design and its
+security review are approved.

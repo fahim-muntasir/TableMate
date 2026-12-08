@@ -112,8 +112,9 @@ administrators are not users of the MVP.
   management base.
 - N-09: No recommendation model training or vector search.
 - N-10: No nutritional or medical guarantees.
-- N-11: The multi-restaurant knowledge management plane has no admin UI,
-  authentication layer, or agent retrieval integration in the MVP.
+- N-11: The multi-restaurant knowledge management plane has no admin UI or
+  authentication layer. Document ingestion and vector storage exist, but the MVP
+  has no semantic search or agent retrieval integration.
 
 ---
 
@@ -133,8 +134,9 @@ administrators are not users of the MVP.
 - PostgreSQL-persisted customer conversation sessions and messages through
   Prisma; in-memory cart, draft, confirmation, and order state.
 - A management-plane knowledge base for restaurant profiles, categories, and
-  documents with multi-restaurant tenant isolation and repeatable seed data. It
-  is not exposed to the agent in the MVP.
+  documents with multi-restaurant tenant isolation and repeatable seed data,
+  plus an operator-run ingestion pipeline that chunks and embeds published
+  documents into pgvector. Retrieval is not exposed to the agent in the MVP.
 - Explicit human confirmation through an application-owned terminal or Telegram
   prompt.
 - Structured logging to stderr and chat output to stdout.

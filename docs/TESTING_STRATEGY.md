@@ -53,11 +53,14 @@ agent in security tests. That redundancy is intentional for the critical path.
 - **Coverage:** planned. `@vitest/coverage-v8` is not installed yet.
 - **Type checking:** `tsc --noEmit`, run separately from tests.
 - **Agent tests:** `MockLanguageModelV4` from `ai/test`.
+- **Embedding tests:** `MockEmbeddingModelV4` from `ai/test`; no live embedding
+  request.
 - **Provider calls:** mocked in every test; no live Gemini requests.
 - **Database:** PostgreSQL through `TEST_DATABASE_URL`. `tests/global-setup.ts`
-  applies migrations before the suite; `tests/helpers/database.ts` truncates only
-  the conversation and knowledge tables between tests. The database name must end
-  in `_test`. Database test files run serially because they share one database.
+  applies migrations (including pgvector) before the suite;
+  `tests/helpers/database.ts` truncates only the conversation, knowledge,
+  ingestion, and chunk tables between tests. The database name must end in
+  `_test`. Database test files run serially because they share one database.
 - **Network:** no test may make a network call except to the local PostgreSQL test
   database. Live evaluations, if added later, are opt-in and skipped by default.
 
@@ -140,6 +143,10 @@ approved and installed.
 | `tests/unit/services/knowledge.service.test.ts` | category listing, document create/get/update/delete, filters and pagination, missing records, cross-restaurant rejection, duplicate keys, validation, malformed metadata mapping |
 | `tests/integration/db/knowledge-management.integration.test.ts` | PostgreSQL profile lifecycle, document CRUD, listing and filters, missing records, cross-restaurant reads/writes, composite-FK rejection, unique keys, cascades, and validation |
 | `tests/integration/db/seed.integration.test.ts` | two-restaurant seed contents, idempotent re-runs, stable IDs, tamper restoration, and preservation of operator-added documents |
+| `tests/unit/services/chunking.test.ts` | normalization, deterministic paragraph/sentence/hard split, overlap, headings, short/empty documents, and maximum bounds |
+| `tests/unit/services/knowledge-ingestion.service.test.ts` | skip on unchanged content, reprocessing on change/force/config change, failed-attempt preservation and retry, concurrent-run rejection, version conflict, validation, status, and chunk listing |
+| `tests/unit/embeddings/gemini-embedding.test.ts` | provider-independent vector validation and L2 normalization, batch ordering, dimensions/task-type forwarding, empty input, invalid vectors, and safe provider failures |
+| `tests/integration/db/knowledge-ingestion.integration.test.ts` | pgvector persistence and 1536 dimensions, scientific-notation components, HNSW index presence, the `NOT NULL` vector column, skip/reprocess versions, failure preservation, tenant isolation, duplicate positions, wrong dimensions, cascade deletion, concurrent runs, and stale activation |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -443,8 +450,9 @@ is required.
 `tests/integration/db/session-persistence.integration.test.ts` runs against
 `TEST_DATABASE_URL` only. `tests/global-setup.ts` applies checked-in migrations
 before the suite, and `tests/helpers/database.ts` truncates
-`ConversationMessage`, `ConversationSession`, `Customer`, `KnowledgeDocument`,
-`KnowledgeCategory`, `RestaurantProfile`, and `Restaurant` between tests. Both
+`KnowledgeChunk`, `KnowledgeDocumentIngestion`, `KnowledgeDocument`,
+`KnowledgeCategory`, `ConversationMessage`, `ConversationSession`, `Customer`,
+`RestaurantProfile`, and `Restaurant` between tests. Both
 refuse to proceed unless the database name ends in `_test`. The suite verifies:
 
 | Scenario | Deterministic assertions |
@@ -481,6 +489,25 @@ repositories and composite foreign key. They verify:
 | Cascades | Deleting a restaurant removes its profile, categories, and documents; deleting a category removes its documents |
 | Seed | Two restaurants, expected category/document counts, stable IDs across runs, tamper restoration, and no deletion of operator-added rows |
 
+### 7.8 Knowledge ingestion integration
+
+`tests/integration/db/knowledge-ingestion.integration.test.ts` uses the real
+Prisma repositories, the real ingestion service, and a deterministic fake
+embedding service against PostgreSQL with pgvector. It verifies:
+
+| Scenario | Deterministic assertions |
+| --- | --- |
+| Vector persistence | Chunks store `vector_dims = 1536`, L2 norm close to 1, contiguous chunk indexes, restaurant/document/category snapshots, and content hashes |
+| Index migration | The `KnowledgeChunk_embedding_hnsw_idx` HNSW index exists after migrations |
+| Skip | Unchanged content returns `SKIPPED`, makes no second provider call, and refreshes title/source snapshots |
+| Reprocess | Changed content activates version 2 and retires version 1 chunks |
+| Failure preservation | A failed embedding records `FAILED`, keeps version 1 chunks active, and a retry activates version 2 |
+| Duplicates | A duplicate `(documentId, version, chunkIndex)` is rejected by the unique constraint |
+| Invalid dimensions | A `vector` of the wrong length is rejected by PostgreSQL |
+| Tenant isolation | Foreign document status/list/ingest behave as not found; a chunk with a foreign category is rejected by the composite foreign key |
+| Concurrency | A second run while the first is embedding returns `INGESTION_ALREADY_RUNNING`; the first completes |
+| Stale activation | Activation with an outdated expected version fails with `INGESTION_VERSION_CONFLICT` and leaves no partial chunks |
+| Cascades | Deleting a document removes its ingestion row and chunks |
 
 ---
 
@@ -602,6 +629,11 @@ the model fully cooperates.
   through the repository; assert a safe `DatabaseError` from the composite
   foreign key.
 - Assert the seed never mixes category and document ownership across restaurants.
+- For ingestion, assert foreign document status/list/ingest calls behave as
+  `KNOWLEDGE_DOCUMENT_NOT_FOUND`, and a raw chunk insert with a foreign category
+  is rejected by the composite foreign key even when the service is bypassed.
+- Assert chunk reads are filtered by `restaurantId` and `documentId`, and that
+  deleting a document cascades its ingestion row and chunks.
 
 ---
 

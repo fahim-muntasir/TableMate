@@ -8,6 +8,9 @@ export type { LogLevel };
 export interface AppConfig {
   readonly googleApiKey: string;
   readonly geminiModel: string;
+  readonly embeddingModel: string;
+  readonly embeddingMaxRetries: number;
+  readonly embeddingTimeoutMs: number;
   readonly databaseUrl: string;
   readonly logLevel: LogLevel;
   /** Optional so the terminal interface can run without a Telegram bot. */
@@ -34,6 +37,12 @@ const modelName = z
   .min(1, { error: 'must not be empty' })
   .max(200, { error: 'must be at most 200 characters' });
 
+const optionalModelName = z.preprocess(
+  (value) =>
+    typeof value === 'string' && value.trim().length === 0 ? undefined : value,
+  modelName.default('gemini-embedding-001'),
+);
+
 const databaseUrlSchema = z
   .string({ error: 'is required' })
   .trim()
@@ -48,6 +57,23 @@ const databaseEnvSchema = z.object({
   DATABASE_URL: databaseUrlSchema,
 });
 
+/** Treats blank optional numbers as absent so defaults still apply. */
+function optionalInteger(
+  minimum: number,
+  maximum: number,
+  defaultValue: number,
+) {
+  return z.preprocess(
+    (value) => (value === '' || value === undefined ? undefined : value),
+    z.coerce
+      .number()
+      .int({ error: 'must be an integer' })
+      .min(minimum, { error: `must be at least ${minimum}` })
+      .max(maximum, { error: `must be at most ${maximum}` })
+      .default(defaultValue),
+  );
+}
+
 const envSchema = z.object({
   GOOGLE_GENERATIVE_AI_API_KEY: z
     .string({ error: 'is required' })
@@ -55,6 +81,9 @@ const envSchema = z.object({
     .min(1, { error: 'must not be empty' })
     .max(4096, { error: 'must be at most 4096 characters' }),
   GEMINI_MODEL: modelName,
+  EMBEDDING_MODEL: optionalModelName,
+  EMBEDDING_MAX_RETRIES: optionalInteger(0, 5, 2),
+  EMBEDDING_TIMEOUT_MS: optionalInteger(1_000, 300_000, 60_000),
   DATABASE_URL: databaseUrlSchema,
   TELEGRAM_BOT_TOKEN: z
     .string()
@@ -97,6 +126,9 @@ export function parseEnv(
   return {
     googleApiKey: env.GOOGLE_GENERATIVE_AI_API_KEY,
     geminiModel: env.GEMINI_MODEL,
+    embeddingModel: env.EMBEDDING_MODEL,
+    embeddingMaxRetries: env.EMBEDDING_MAX_RETRIES,
+    embeddingTimeoutMs: env.EMBEDDING_TIMEOUT_MS,
     databaseUrl: env.DATABASE_URL,
     logLevel: env.LOG_LEVEL,
     telegramBotToken,

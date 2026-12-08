@@ -61,6 +61,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-028 | grammY Telegram adapter with per-user sessions | Accepted (Milestone 13) |
 | ADR-029 | PostgreSQL conversation persistence through Prisma | Accepted (owner approved) |
 | ADR-030 | Multi-restaurant knowledge management plane | Accepted (Milestone 15) |
+| ADR-031 | pgvector knowledge ingestion with Gemini embeddings | Accepted (Milestone 16) |
 
 ---
 
@@ -1060,9 +1061,10 @@ category foreign key was rejected because it would rely only on application
 checks. Storing knowledge in the static menu module was rejected because it is
 not persistent or multi-tenant. Embeddings, chunks, and vector search were
 deferred because they add provider calls, schema complexity, and a retrieval
-security surface that the owner has not approved. Wiring services into
-`src/composition.ts` was deferred until an admin interface or retrieval tool is
-approved.
+security surface that the owner had not approved; document ingestion and vector
+storage were later approved in ADR-031. Wiring services into
+`src/composition.ts` for customer-facing use was deferred until an admin
+interface or retrieval tool is approved.
 
 **Consequences.** The schema and seed are ready for future RAG work, but the agent
 cannot answer from knowledge documents yet. The customer-facing app remains
@@ -1073,3 +1075,89 @@ database, and the test truncation list includes the knowledge tables. Residual
 risks: no admin authorization layer exists yet, opening-hours and metadata JSON
 are validated at the service boundary rather than by the database, and future
 retrieval must remember to scope by `restaurantId` before similarity search.
+
+---
+
+## 37. ADR-031 — pgvector knowledge ingestion with Gemini embeddings
+
+**Status.** Accepted by the human owner and implemented in Milestone 16 on
+2026-12-08.
+
+**Context.** Knowledge documents are stored, but the agent cannot retrieve them.
+The approved next step is ingestion only: normalize documents, split them into
+chunks, create embeddings, and persist them with tenant isolation. Semantic
+search and a retrieval tool remain out of scope. The project rules require
+deterministic business behavior, safe provider errors, bounded costs, no new
+dependency without approval, and PostgreSQL as the only database.
+
+**Decision.**
+
+- Add `KnowledgeDocumentIngestion` and `KnowledgeChunk` to the existing
+  PostgreSQL schema and enable the pgvector extension in the migration.
+- Use `gemini-embedding-001` with a fixed 1536 dimensions and the
+  `RETRIEVAL_DOCUMENT` task type. The dimension is a source constant and a SQL
+  `vector(1536)` column, not an environment setting. Changing it requires a
+  migration plus a full re-embedding.
+- Chunk with a small in-project service: normalize line endings, non-breaking
+  spaces, indentation, and blank-line runs; split on paragraphs, then sentences,
+  then hard character boundaries; keep bounded word-boundary overlap. Defaults
+  are 1,200 maximum characters and 200 characters of overlap. No tokenizer
+  dependency is added.
+- Keep the embedding contract provider-independent in
+  `src/services/embedding.service.ts`. The only provider adapter is
+  `src/embeddings/gemini-embedding.ts`, which uses the AI SDK `embedMany` with
+  per-call timeout, bounded retries (`EMBEDDING_MAX_RETRIES`), sequential
+  batching, and safe error mapping. All vectors are validated for count,
+  dimensions, finite values, and non-zero norm, then L2-normalized.
+- Persist one ingestion record per document with status
+  (`PENDING | PROCESSING | COMPLETED | FAILED`), version, content hash, pipeline
+  configuration fingerprint, model, dimensions, chunk count, attempt count, last
+  processed time, and safe error metadata.
+- Skip embeddings when content and the pipeline fingerprint match a completed
+  record. Reprocess on any change or an explicit `--force`. A failed attempt
+  keeps the previous version and chunks active and must be retried rather than
+  skipped.
+- Activate a new immutable version in one transaction after re-locking the
+  document and ingestion row, re-checking the raw content, and verifying the
+  expected version. Delete older chunk versions only after activation commits.
+  Refuse concurrent runs and allow takeover only after a 15-minute stale
+  `PROCESSING` window.
+- Store vectors only through parameterized raw SQL. Prisma cannot model the
+  pgvector type or the HNSW index, so `KnowledgeChunk.embedding` uses
+  `Unsupported("vector(1536)")` and the migration creates an HNSW cosine index.
+- Expose ingestion through `npm run knowledge:ingest -- <restaurantId>
+  [documentId] [--force]`. Do not wire knowledge or embedding providers into the
+  agent, Telegram, or the terminal app.
+
+**Alternatives considered.**
+
+- An external vector database or a second datastore: rejected. PostgreSQL is the
+  approved persistence layer, and pgvector is installable on the existing
+  server.
+- Storing vectors as JSON or `float[]`: rejected. It would lose dimension
+  enforcement and the ability to use a vector index.
+- A chunking framework or tokenizer dependency: rejected. A small deterministic
+  character-based splitter is sufficient for the mock knowledge set and keeps
+  tests dependency-free.
+- Making dimensions configurable through the environment: rejected. The database
+  column is fixed, so a mismatch would fail at write time; a migration is the
+  honest change boundary.
+- Embedding inside the chat request path: rejected. It would add provider
+  latency, cost, and failure modes to customer turns and would expose knowledge
+  to the agent before a retrieval contract is approved.
+- Overwriting chunks in place: rejected. Versioned activation preserves the last
+  good chunk set when a reprocessing attempt fails and gives retrieval a stable
+  snapshot to read.
+
+**Consequences.** Ingestion is a separate management-plane operation with no
+customer-facing behavior change. The schema and HNSW index are ready for a future
+retrieval milestone, which must add query embedding, restaurant-scoped similarity
+search, active-version filtering, and a security review before registering a
+tool. A model or dimension change requires re-embedding every document. Prisma
+migrate diff reports the raw HNSW index as unmodelled, so operators must apply
+checked-in migrations with `migrate deploy` and re-create the index if a
+development migration drops it. Provider retries are delegated to the AI SDK and
+are bounded by configuration. Tests cover normalization, chunking, vector
+validation, skip/reprocess/failure semantics, tenant isolation, duplicate
+positions, cascade deletion, wrong dimensions, concurrency, and migration
+application.
