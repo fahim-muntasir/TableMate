@@ -7,14 +7,16 @@ explicit confirmation through either the terminal or a Telegram bot.
 
 ## Development status
 
-**Milestones 01–13 are implemented, and customer conversation sessions and
-message history are now persisted in PostgreSQL through Prisma:** the
-Gemini-backed TableMate waiter has session-scoped conversation history,
-deterministic cart and order services, session-bound tools, an application-owned
-order approval flow, an interactive terminal experience, a Telegram long-polling
-adapter with per-user sessions, and end-to-end MVP integration coverage. Cart,
-draft, approval, and order state remain in memory. Payment processing is not
-implemented.
+**Milestones 01–13 are implemented, customer conversation sessions and message
+history are persisted in PostgreSQL through Prisma, and the multi-restaurant
+knowledge management base is implemented:** the Gemini-backed TableMate waiter
+has session-scoped conversation history, deterministic cart and order services,
+session-bound tools, an application-owned order approval flow, an interactive
+terminal experience, a Telegram long-polling adapter with per-user sessions, and
+end-to-end MVP integration coverage. Restaurant profiles, categories, and
+documents are stored in PostgreSQL with tenant isolation and a repeatable seed.
+Knowledge retrieval is not wired into the agent. Cart, draft, approval, and order
+state remain in memory. Payment processing is not implemented.
 
 Implemented; automated test coverage is in place:
 
@@ -25,6 +27,10 @@ Implemented; automated test coverage is in place:
 - environment loading and validation with Zod, including `DATABASE_URL`,
 - PostgreSQL persistence through Prisma 7 for customers, conversation sessions,
   and ordered AI SDK messages (including tool calls and tool results),
+- a multi-restaurant knowledge management base with restaurant profiles,
+  per-restaurant categories, knowledge documents, tenant-scoped services, a
+  composite category foreign key, and repeatable seed data for two demo
+  restaurants,
 - a structured JSON-lines logger with redaction,
 - a terminal REPL with a generated customer session, `/help` and `/exit`,
   Ctrl+C/EOF handling, and safe model-error messages,
@@ -105,6 +111,15 @@ Create the schema:
 npm run db:migrate
 ```
 
+Optionally seed the two demo restaurants and their knowledge documents:
+
+```bash
+npm run db:seed
+```
+
+The seed is idempotent: running it again updates the demo rows without creating
+duplicates or deleting operator-added documents.
+
 For the test suite, create a dedicated database whose name ends in `_test` and
 set `TEST_DATABASE_URL` in `.env`. The suite applies migrations to it
 automatically and refuses to truncate any database whose name does not end in
@@ -134,7 +149,7 @@ variable and allowed values, but never prints the supplied values.
 | `npm run build` | Generate Prisma Client and compile `src/` to `dist/`. |
 | `npm start` | Run the built terminal app from `dist/`. Requires a build first. |
 | `npm run telegram` | Run the built Telegram bot from `dist/`. Requires a build first. |
-| `npm run typecheck` | Generate Prisma Client and type-check `src/`, `tests/`, and `vitest.config.ts`. |
+| `npm run typecheck` | Generate Prisma Client and type-check `src/`, `tests/`, `prisma/`, and the config files. |
 | `npm test` | Run the Vitest suite once against `TEST_DATABASE_URL`. |
 | `npm run test:watch` | Run Vitest in watch mode. |
 | `npm run test:db` | Run only the PostgreSQL integration tests. |
@@ -142,6 +157,7 @@ variable and allowed values, but never prints the supplied values.
 | `npm run db:generate` | Generate Prisma Client into `src/generated/prisma`. |
 | `npm run db:migrate` | Create/apply development migrations. |
 | `npm run db:migrate:deploy` | Apply checked-in migrations without prompts. |
+| `npm run db:seed` | Upsert the two-restaurant demo knowledge data. |
 
 ## Running
 
@@ -216,12 +232,17 @@ src/
   db/errors.ts        Safe Prisma error mapping
   repositories/customer.repository.ts Customer lookup/creation
   repositories/conversation-session.repository.ts Session and message persistence
+  repositories/restaurant.repository.ts Restaurant and profile persistence
+  repositories/knowledge.repository.ts Restaurant-scoped category/document persistence
   data/menu.ts        Validated, frozen BDT mock menu
   domain/types.ts     Zod schemas and inferred domain types
   domain/errors.ts    Domain error taxonomy and safe messages
+  domain/knowledge.ts Restaurant, profile, category, and document schemas
   services/menu.service.ts Deterministic menu reads and filtering
   services/cart.service.ts Deterministic session-scoped cart operations
   services/customer-session.service.ts Customer-to-active-session policy
+  services/restaurant.service.ts Restaurant profile lifecycle
+  services/knowledge.service.ts Restaurant-scoped knowledge lifecycle
   services/order.service.ts Order snapshots, validation, confirmation, cancellation
   services/order-approval.service.ts One-use application grants
   services/order-approval-workflow.ts yes/no/expiry bridging
@@ -244,8 +265,10 @@ src/
   composition.ts      Shared database, service, tool, and runner wiring
   index.ts            Terminal composition root and startup entry point
 prisma/
-  schema.prisma       Customer, ConversationSession, ConversationMessage
+  schema.prisma       Conversation plus restaurant knowledge models
   migrations/         Checked-in SQL migrations, including the partial unique index
+  seed.ts             Seed runner (DATABASE_URL only)
+  seed-data.ts        Two-restaurant demo knowledge data
 tests/
   setup.ts            Loads local env and documents deterministic mock-model policy
   global-setup.ts     Applies migrations to the dedicated test database
@@ -261,7 +284,7 @@ tests/
   cli/                CLI rendering and REPL tests
   integration/agent/  Mock-model tool execution tests
   integration/cli/    Mock-model customer workflows through the REPL
-  integration/db/     PostgreSQL persistence, restart, concurrency, and failure tests
+  integration/db/     PostgreSQL persistence, knowledge, seed, concurrency, and failure tests
   integration/telegram/ Mock-model Telegram continuity and isolation tests
 ```
 

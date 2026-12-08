@@ -1086,3 +1086,66 @@ or Telegram behavior.
 Deliberately out of scope: persisting cart, draft, approval, or order state;
 history compaction; multi-device resume; RAG/vector search; and replacing the
 agent or provider.
+
+---
+
+## 21. Milestone 15 — Restaurant knowledge management base
+
+**Status:** Implemented and verified on 2026-12-05.
+
+**Goal:** Add a database-backed, multi-restaurant knowledge management layer for
+restaurant profiles, categories, and documents without connecting retrieval to
+the customer-facing agent.
+
+**Changes:**
+
+- Add `Restaurant`, `RestaurantProfile`, `KnowledgeCategory`,
+  `KnowledgeDocument`, and `KnowledgeDocumentStatus` to
+  `prisma/schema.prisma`.
+- Add the `20261205000000_add_restaurant_knowledge` migration, including the
+  composite `(restaurantId, categoryId)` foreign key and indexes.
+- Add `src/domain/knowledge.ts` for profile, opening-hours, category, document,
+  metadata, status, and list-filter validation.
+- Add `src/repositories/restaurant.repository.ts` and
+  `src/repositories/knowledge.repository.ts`; every knowledge query is
+  restaurant-scoped.
+- Add `src/services/restaurant.service.ts` and
+  `src/services/knowledge.service.ts` with create/get/update/delete/list
+  operations and cross-tenant rejection.
+- Extend the existing domain error taxonomy with management-plane codes.
+- Add `prisma/seed-data.ts` and `prisma/seed.ts`; add `npm run db:seed` and the
+  Prisma `migrations.seed` command.
+- Add unit tests, PostgreSQL integration tests, and repeatable-seed tests.
+- Serialize PostgreSQL test files because they share one test database.
+- Update `AGENTS.md`, the PRD, architecture, agent design, testing strategy,
+  technical decisions, and README.
+
+**Acceptance criteria:**
+
+- Two independent restaurants can be created with distinct profiles and opening
+  hours.
+- Categories and documents are owned by exactly one restaurant.
+- Cross-restaurant get, update, delete, category assignment, and category
+  filtering fail without leaking or mutating another tenant's data.
+- The composite foreign key rejects cross-restaurant category assignment even if
+  service validation is bypassed.
+- Document CRUD, listing, category/status filtering, and pagination work.
+- Seeding is repeatable, creates no duplicates, and does not delete
+  operator-added documents.
+- Existing agent, Telegram, CLI, menu, cart, order, and conversation tests remain
+  green.
+- `npm run typecheck`, `npm test`, and `npm run build` pass.
+
+Deliberately out of scope: embeddings, chunks, vector search, semantic
+retrieval, agent knowledge tools, prompt changes, restaurant-scoped menus, an
+admin UI, and payment processing.
+
+---
+
+## 22. Recommended next milestone
+
+Design and approve a restaurant-scoped retrieval milestone before adding any
+agent tool. It should define chunking and embedding storage, retrieval scoping by
+trusted `restaurantId`, freshness and status filters, result citation, and an
+evaluation set. Do not expose knowledge documents to the model until that design
+and its security review are approved.

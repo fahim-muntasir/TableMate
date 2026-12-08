@@ -33,9 +33,10 @@ The conversational layer is an LLM. Every business fact and every state change
 is owned by deterministic application code. The LLM can explain and suggest, but
 it cannot invent prices, availability, totals, or authorization.
 
-The first version is a learning project: one restaurant, one customer session,
-mock menu data, PostgreSQL-persisted conversation history, in-memory business
-state, one agent, and no payment processing.
+The first version is a learning project: one customer-facing restaurant, one
+customer session, mock menu data, PostgreSQL-persisted conversation history and
+restaurant knowledge management data, in-memory business state, one agent, and no
+payment processing.
 
 ---
 
@@ -107,9 +108,12 @@ administrators are not users of the MVP.
 - N-06: No delivery, pickup scheduling, reservations, or table management.
 - N-07: No multi-agent orchestration, MCP servers, or autonomous background work.
 - N-08: No production-scale infrastructure (cache, queue, container). PostgreSQL
-  is used only for customer conversation persistence.
+  is used for customer conversation persistence and the restaurant knowledge
+  management base.
 - N-09: No recommendation model training or vector search.
 - N-10: No nutritional or medical guarantees.
+- N-11: The multi-restaurant knowledge management plane has no admin UI,
+  authentication layer, or agent retrieval integration in the MVP.
 
 ---
 
@@ -117,8 +121,8 @@ administrators are not users of the MVP.
 
 ### 5.1 In scope
 
-- One fictional restaurant, `TableMate Bistro`, with a mock menu of at least 10
-  items.
+- One fictional customer-facing restaurant, `TableMate Bistro`, with a mock menu
+  of at least 10 items.
 - One interactive terminal session per process.
 - A Telegram bot interface (long polling locally, webhook-compatible) with one
   independent session per Telegram user.
@@ -128,6 +132,9 @@ administrators are not users of the MVP.
   order placement.
 - PostgreSQL-persisted customer conversation sessions and messages through
   Prisma; in-memory cart, draft, confirmation, and order state.
+- A management-plane knowledge base for restaurant profiles, categories, and
+  documents with multi-restaurant tenant isolation and repeatable seed data. It
+  is not exposed to the agent in the MVP.
 - Explicit human confirmation through an application-owned terminal or Telegram
   prompt.
 - Structured logging to stderr and chat output to stdout.
@@ -678,8 +685,10 @@ Assumptions are explicit because the project brief does not specify them. Each
 must be confirmed or changed by the human owner before it becomes a hard
 requirement.
 
-- A-01: The restaurant is a fictional single restaurant, `TableMate Bistro`, with
-  a mixed menu of at least 10 items. Menu content and prices are mock data.
+- A-01: The customer-facing restaurant is a fictional single restaurant,
+  `TableMate Bistro`, with a mixed menu of at least 10 items. Menu content and
+  prices are mock data. The knowledge management plane may contain multiple
+  restaurant tenants, but the agent does not use them yet.
 - A-02: The terminal MVP runs one customer session per process. The Telegram
   interface maps each Telegram user to an independent session in the same
   process. The store remains session-scoped for testability.
@@ -758,7 +767,8 @@ These are documented to prevent scope creep, not as commitments:
 
 - persistent storage for business state (cart, drafts, approvals, orders) and
   cross-device session resume,
-- multiple restaurants and tenant isolation,
+- customer-facing multi-restaurant support and menu tenancy; the management-plane
+  knowledge base already supports multiple tenants but is not agent-connected,
 - real inventory and reservations,
 - payment and receipt generation,
 - streaming responses,

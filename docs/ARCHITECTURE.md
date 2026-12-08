@@ -1,19 +1,21 @@
 # TableMate — System Architecture
 
 **Status:** Milestones 05–13 implemented plus PostgreSQL conversation
-persistence: Gemini-backed waiter agent, menu/cart tools, session history,
-order management, application-owned approval, interactive terminal REPL,
-Telegram adapter, and deterministic full MVP integration coverage. Customer
-conversation sessions and messages are stored in PostgreSQL through Prisma;
-cart, draft, approval, and order state remain in memory. Payment processing
-remains future work.
-**Version:** 3.0
-**Date:** 2026-12-02
+persistence and the multi-restaurant knowledge management base: Gemini-backed
+waiter agent, menu/cart tools, session history, order management,
+application-owned approval, interactive terminal REPL, Telegram adapter, and
+deterministic full MVP integration coverage. Customer conversation sessions and
+messages, restaurant profiles, knowledge categories, and knowledge documents are
+stored in PostgreSQL through Prisma; cart, draft, approval, and order state remain
+in memory. Knowledge retrieval is not wired into the agent yet. Payment
+processing remains future work.
+**Version:** 3.1
+**Date:** 2026-12-05
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
 
-**Implementation status (2026-11-24):** Phase 0 is implemented and verified:
+**Implementation status (2026-12-05):** Phase 0 is implemented and verified:
 strict TypeScript/ESM configuration, npm scripts, Vitest, `src/config/env.ts`,
 `src/logging/logger.ts`, and the interactive composition root in `src/index.ts`.
 The Phase 1 domain model
@@ -37,7 +39,13 @@ and lifecycle transitions. `OrderApprovalService` stores one-use approvals and
 `WaiterRunner` routes direct customer responses to it without a model call.
 Order preparation tools are registered; confirmation remains application-only.
 `src/cli/repl.ts` runs the interactive conversation and renders cart changes
-from backend state.
+from backend state. The multi-restaurant knowledge management base is implemented
+in `prisma/schema.prisma`, `src/domain/knowledge.ts`,
+`src/repositories/restaurant.repository.ts`,
+`src/repositories/knowledge.repository.ts`,
+`src/services/restaurant.service.ts`, `src/services/knowledge.service.ts`, and
+the repeatable seed in `prisma/seed-data.ts` and `prisma/seed.ts`. It is not yet
+exposed through the agent, Telegram, or an admin interface.
 
 ---
 
@@ -114,8 +122,10 @@ flowchart LR
 - Node.js terminal (`node:readline`) with injectable streams and an abort signal
   for graceful Ctrl+C handling.
 - PostgreSQL through Prisma ORM 7 (`prisma@7.10.1`, `@prisma/client@7.10.1`,
-  `@prisma/adapter-pg@7.10.1`, and `pg@8.23.1`). Only customer conversation
-  sessions and messages are persisted.
+  `@prisma/adapter-pg@7.10.1`, and `pg@8.23.1`). Customer conversation sessions
+  and messages, restaurant profiles, knowledge categories, and knowledge
+  documents are persisted. Menu, cart, draft, approval, and order state remain
+  in memory.
 - No cache, queue, web server, or external restaurant system.
 
 ---
@@ -223,7 +233,10 @@ flowchart TB
 | `src/db/errors.ts` | Map Prisma failures to safe `DatabaseError`/`UniqueConstraintError` values | Leak SQL, connection strings, or credentials |
 | `src/repositories/customer.repository.ts` | Find or create a customer by Telegram user ID | Contain session or conversation rules |
 | `src/repositories/conversation-session.repository.ts` | Persist sessions and ordered messages with transactions and row locking | Contain agent or interface logic |
+| `src/repositories/restaurant.repository.ts` | Persist restaurants and their one-to-one profiles; create/upsert in a transaction | Contain category or document rules |
+| `src/repositories/knowledge.repository.ts` | Persist per-restaurant categories and documents with restaurant-scoped reads, writes, and deletes | Contain agent, interface, or validation policy |
 | `src/domain/types.ts` | Zod schemas and inferred types for menu, preferences, cart, orders, and enums; also owns total arithmetic | Import SDK, CLI, or Node I/O |
+| `src/domain/knowledge.ts` | Zod schemas and inferred types for restaurant profiles, opening hours, categories, documents, metadata, and list filters | Import SDK, database, or interface layers |
 | `src/domain/errors.ts` | Error taxonomy and domain error class/factory | Depend on SDK or HTTP concepts |
 | `src/data/menu.ts` | Validated, frozen mock menu for the single restaurant | Mutate at runtime |
 | `src/services/menu.service.ts` | List, filter, retrieve, and validate availability for menu items; deterministic filtering covers recommendation constraints | Call the model or format chat prose |
@@ -232,6 +245,9 @@ flowchart TB
 | `src/services/order-approval.service.ts` | Store pending session/order approval, validate direct customer responses, and issue/consume one-use grants | Read terminal input or accept model-generated approval |
 | `src/services/order-approval-workflow.ts` | Coordinate explicit approval response with confirmation, cancellation, or expiry; cancellation is idempotent | Call the model or read terminal input |
 | `src/services/customer-session.service.ts` | Map a customer identity to one active session; reset by clearing the old cart/session and creating a fresh one; enforce one active session per customer | Touch Telegram APIs or agent state |
+| `src/services/restaurant.service.ts` | Validate restaurant/profile input and enforce restaurant and profile existence | Expose data through agent tools yet |
+| `src/services/knowledge.service.ts` | Validate category/document input, enforce restaurant ownership, and orchestrate document lifecycle | Accept `restaurantId` from model input or bypass repository scoping |
+| `prisma/seed-data.ts`, `prisma/seed.ts` | Define and upsert two demo restaurants, their categories, and documents | Run in request paths or contain prompt text |
 | `src/session/conversation-session-store.ts` | Create, retrieve, append, update, and clear SDK message history through the repository boundary | Depend on Gemini, terminal I/O, or business state |
 | `src/agent/instructions.ts` | Build the system instruction text | Contain dynamic business facts |
 | `src/agent/waiter-agent.ts` | Construct the single `Agent` with tools and model config | Contain business rules |
@@ -269,12 +285,16 @@ agent -> domain, services, session, db (safe error types), ai, @ai-sdk/google, z
 conversation-session-store -> ai (ModelMessage type and schema only)
 domain -> zod (validation only; no app layers)
 data -> domain
+prisma/seed.ts -> config, db, repositories, domain, seed-data
 config -> zod, dotenv
 index.ts, telegram/main.ts -> all layers
 ```
 
 - `services/` must not import `ai` or `@ai-sdk/google`. It may import Zod to validate
   its own parameters.
+- Knowledge services receive `restaurantId` from trusted application context.
+  The seed runner and tests are the only current callers; no agent tool exposes
+  these operations.
 - `domain/` must not import Node `fs`, `process`, or the SDK. It may import Zod
   because the domain schemas are the source of truth for the inferred types.
 - `services/` and `telegram/` must not import the generated Prisma client or the
@@ -818,6 +838,71 @@ stateDiagram-v2
 Each order is immutable except for its lifecycle status and transition
 timestamps. A new order draft is a new snapshot.
 
+### 8.9 Restaurant knowledge management
+
+The knowledge base is a management-plane feature. It is persisted in PostgreSQL
+and is not yet retrieved by the customer-facing agent. The customer app continues
+to serve one restaurant with its static menu; the knowledge tables are
+multi-tenant so a future admin surface or retrieval tool can operate on more than
+one restaurant.
+
+Entities:
+
+- `Restaurant` — tenant boundary. `id` is a stable slug such as
+  `tablemate_bistro`.
+- `RestaurantProfile` — one-to-one with a restaurant. Stores name, description,
+  introduction, address fields, contact fields, timezone, validated opening-hours
+  JSON, and general information.
+- `KnowledgeCategory` — per-restaurant category with a stable `key`, unique on
+  `(restaurantId, key)`.
+- `KnowledgeDocument` — original content owned by a restaurant and category.
+  Fields include `restaurantId`, a per-restaurant `key`, title, content, optional
+  description/source/metadata, status (`DRAFT`, `PUBLISHED`, `ARCHIVED`), and
+  timestamps.
+
+Isolation:
+
+- Every knowledge service method takes `restaurantId` as a mandatory first
+  argument from trusted application context. It is never accepted from a model
+  tool argument.
+- Every document query includes `restaurantId`. Get, update, and delete use
+  `{ id, restaurantId }`, so a foreign document ID behaves as
+  `KNOWLEDGE_DOCUMENT_NOT_FOUND`.
+- Category filters first verify that the category belongs to the restaurant, then
+  filter documents by both IDs.
+- The database independently enforces category ownership with a composite foreign
+  key `(restaurantId, categoryId) -> KnowledgeCategory(restaurantId, id)`, in
+  addition to the direct restaurant foreign key. A document cannot reference
+  another restaurant's category even if service validation is bypassed.
+- Deleting a restaurant cascades its profile, categories, and documents. Deleting
+  a category cascades its documents.
+
+Lifecycle and RAG boundary:
+
+- `KnowledgeDocument.content` is the original content. Future chunk and embedding
+  tables must reference `KnowledgeDocument.id` and carry `restaurantId`. No
+  embeddings, chunks, vector search, or semantic retrieval are implemented now.
+- Stable `key`, `source`, `metadata`, `status`, and `updatedAt` support future
+  retrieval filtering and incremental re-indexing.
+- Future retrieval must scope by `restaurantId` before any similarity search and
+  must load the restaurant ID from session/application context, never from the
+  model.
+
+Seeding:
+
+- `prisma/seed-data.ts` defines two independent demo restaurants, their
+  categories, and documents. It is separate from prompts and production logic.
+- `prisma/seed.ts` is a thin runner that uses `DATABASE_URL` only. `npm run
+  db:seed` invokes it through `prisma db seed`.
+- Seeding upserts by restaurant ID, `(restaurantId, key)` category, and
+  `(restaurantId, key)` document. Repeated runs are idempotent and do not delete
+  operator-added rows.
+
+The services are `RestaurantService` and `KnowledgeService`; the repositories are
+`restaurant.repository.ts` and `knowledge.repository.ts`. They are constructed by
+the seed and tests and are not wired into `src/composition.ts` or the agent until
+an admin interface or retrieval tool is approved.
+
 ---
 
 ## 9. Order confirmation flow
@@ -1077,7 +1162,8 @@ existing boundaries:
 | Future extension | Where it fits | Required change |
 | --- | --- | --- |
 | Persistent store | `SessionStore` interface + adapter | Async transaction/lock for order placement |
-| Multiple restaurants | Restaurant ID in context and menu service | Tenant-scoped data and session |
+| Multiple restaurants | Restaurant ID in trusted session context, menu service, and knowledge services | Tenant-scoped menu data and session binding; knowledge tables already multi-tenant |
+| Knowledge retrieval (RAG) | Knowledge service + a new approved read-only agent tool | Chunk/embedding storage, restaurant-scoped retrieval, and a security review before exposing it |
 | Real inventory | Availability service + reservation service | Reservation semantics and expiry |
 | Payment | New service behind a new approved tool | New security review |
 | Web/mobile client | New interface layer over the same runner/services | Do not move business rules into the client |
@@ -1101,6 +1187,11 @@ TableMate-agent/
   tsconfig.build.json          # Phase 0
   vitest.config.ts             # Phase 0
   .env.example                 # Phase 0
+  prisma/
+    schema.prisma              # conversation + restaurant knowledge
+    migrations/                # checked-in SQL
+    seed.ts                    # seed runner (DATABASE_URL only)
+    seed-data.ts               # two-restaurant demo data
   docs/
     PRD.md
     ARCHITECTURE.md
@@ -1113,9 +1204,11 @@ TableMate-agent/
     composition.ts
     config/env.ts
     config/log-level.ts
-    domain/{types,errors}.ts
+    db/{client,errors}.ts
+    repositories/{customer,conversation-session,restaurant,knowledge}.repository.ts
+    domain/{types,errors,knowledge}.ts
     data/menu.ts
-    services/{menu,cart,order,order-approval}.service.ts
+    services/{menu,cart,order,order-approval,customer-session,restaurant,knowledge}.service.ts
     services/order-approval-workflow.ts
     session/conversation-session-store.ts
     agent/{waiter-agent,instructions,runner}.ts
@@ -1125,7 +1218,7 @@ TableMate-agent/
     logging/logger.ts
   tests/
     unit/{agent,config,data,domain,logging,services,session,telegram}/
-    integration/{agent,cli,mvp,telegram}/
+    integration/{agent,cli,mvp,telegram,db}/
     cli/
 ```
 
@@ -1165,6 +1258,9 @@ The following capabilities were verified in installed `ai@7.0.179` and
   processes one update without polling, `Api.config.use` installs a transformer
   for test doubles, and `GrammyError` exposes `method` and `error_code` without
   requiring message text in logs.
+- Prisma `7.10.1` accepts the composite `(restaurantId, categoryId)` relation and
+  emits the composite foreign key in `prisma migrate diff`; PostgreSQL rejects a
+  document that references another restaurant's category.
 - Vitest `5.1.1` runs on Node `v22.23.1` with TypeScript `7.0.2`.
 
 The application-owned order approval workflow is verified by deterministic

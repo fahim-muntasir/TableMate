@@ -60,6 +60,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-027 | Confirmation is handled outside model tool calls | Accepted (Milestone 10) |
 | ADR-028 | grammY Telegram adapter with per-user sessions | Accepted (Milestone 13) |
 | ADR-029 | PostgreSQL conversation persistence through Prisma | Accepted (owner approved) |
+| ADR-030 | Multi-restaurant knowledge management plane | Accepted (Milestone 15) |
 
 ---
 
@@ -69,17 +70,21 @@ in ADRs and examples describe the initial design and are superseded by it.
 Multiple agents, tenants, or sessions add coordination and isolation problems
 that obscure the core lesson.
 
-**Decision.** The MVP has exactly one agent (`TableMate Waiter`), one fictional
-restaurant (`TableMate Bistro`), one mock menu, and one customer session per
-process. The session store is still keyed by session ID so isolation can be
-tested with two sessions.
+**Decision.** The customer-facing MVP has exactly one agent (`TableMate Waiter`),
+one fictional customer-facing restaurant (`TableMate Bistro`), one mock menu, and
+one customer session per process. The session store is still keyed by session ID
+so isolation can be tested with two sessions. A separate management-plane
+knowledge base may store multiple restaurant tenants (ADR-030), but it is not
+exposed to the agent in this milestone.
 
 **Alternatives considered.**
 
 - Multi-agent specialization (menu expert, order expert): rejected as scope
   creep and a source of ambiguous authority.
-- Multi-tenant restaurant support: rejected; it requires tenancy in every
-  service and has no learning value for the MVP.
+- Multi-tenant customer-facing restaurant support: rejected for the agent and
+  menu because it requires tenancy in every service and has no learning value for
+  the MVP. A separate management-plane knowledge base was later approved in
+  ADR-030.
 - Multiple concurrent customer sessions in one process: rejected for the CLI,
   but the store API supports it for tests.
 
@@ -88,7 +93,9 @@ tested with two sessions.
 - Simple wiring and a small surface area.
 - Session isolation must be proven by tests even though the CLI creates one
   session.
-- Adding tenants later requires a restaurant ID in context and services.
+- Adding customer-facing tenants later requires a restaurant ID in context,
+  services, and menu data. The knowledge management plane already carries
+  `restaurantId`, but it is not wired to the agent.
 
 ---
 
@@ -1013,8 +1020,56 @@ Prisma code lives in `src/generated/prisma` and is gitignored, so a fresh
 checkout must install dependencies (or run `npm run db:generate`) before
 typechecking. The partial unique index is not expressible in `schema.prisma`;
 future migrations must preserve it. Database tests truncate only the conversation
-tables and refuse to run unless the test database name ends in `_test`.
+and knowledge tables and refuse to run unless the test database name ends in
+`_test`.
 Conversation history survives restarts, but carts, drafts, approvals, and orders
 still do not. Residual risks: long histories grow without compaction, and a
 database outage fails turns with a safe `INTERNAL_ERROR` rather than degrading to
 memory.
+
+---
+
+## 36. ADR-030 — Multi-restaurant knowledge management plane
+
+**Status.** Accepted by the human owner and implemented in Milestone 15.
+
+**Context.** The product needs restaurant profiles and a knowledge base that can
+later support retrieval, but the customer-facing agent must remain a
+single-restaurant waiter for the current mock menu. The owner required strict
+tenant isolation, repeatable seed data, and no RAG integration in this milestone.
+
+**Decision.** Add `Restaurant`, `RestaurantProfile`, `KnowledgeCategory`, and
+`KnowledgeDocument` to the existing PostgreSQL schema. `Restaurant.id` is a
+stable slug and is the tenant boundary. Categories are per-restaurant with a
+unique `(restaurantId, key)`. Documents carry `restaurantId`, a unique
+`(restaurantId, key)`, category, title, content, optional description/source/
+metadata, a `DRAFT | PUBLISHED | ARCHIVED` status, and timestamps. The document
+category relationship is a composite foreign key
+`(restaurantId, categoryId) -> KnowledgeCategory(restaurantId, id)` in addition to
+the direct restaurant foreign key, so PostgreSQL rejects cross-restaurant
+category assignment even if the service is bypassed. `RestaurantService` and
+`KnowledgeService` validate input with Zod and scope every operation by a
+mandatory `restaurantId` from trusted application context. A seed runner
+(`prisma/seed.ts`, `prisma/seed-data.ts`) upserts two independent demo
+restaurants by stable keys and is exposed as `npm run db:seed`. No knowledge
+tool, prompt, composition wiring, or retrieval path is added.
+
+**Alternatives considered.** A single global category table was rejected because
+categories must be tenant-owned and filterable per restaurant. A non-composite
+category foreign key was rejected because it would rely only on application
+checks. Storing knowledge in the static menu module was rejected because it is
+not persistent or multi-tenant. Embeddings, chunks, and vector search were
+deferred because they add provider calls, schema complexity, and a retrieval
+security surface that the owner has not approved. Wiring services into
+`src/composition.ts` was deferred until an admin interface or retrieval tool is
+approved.
+
+**Consequences.** The schema and seed are ready for future RAG work, but the agent
+cannot answer from knowledge documents yet. The customer-facing app remains
+single-restaurant and its menu is still static. Deleting a restaurant cascades
+its profile, categories, and documents; deleting a category cascades its
+documents. PostgreSQL test files now run serially because they share one test
+database, and the test truncation list includes the knowledge tables. Residual
+risks: no admin authorization layer exists yet, opening-hours and metadata JSON
+are validated at the service boundary rather than by the database, and future
+retrieval must remember to scope by `restaurantId` before similarity search.

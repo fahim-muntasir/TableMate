@@ -1,13 +1,14 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 01–13 complete through the interactive CLI, deterministic order approval, full MVP integration testing, and the Telegram bot adapter; PostgreSQL conversation persistence is implemented; payments remain unimplemented.**
+> **Status: Milestones 01–13 complete through the interactive CLI, deterministic order approval, full MVP integration testing, and the Telegram bot adapter; PostgreSQL conversation persistence and the multi-restaurant knowledge management base are implemented; knowledge retrieval and payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
 > approval state machine, interactive terminal UI, Telegram long-polling adapter,
-> Prisma/PostgreSQL customer conversation persistence, and their tests are
-> implemented. Payment processing remains unimplemented. Do not start later tasks
-> without explicit approval.
+> Prisma/PostgreSQL customer conversation persistence, and multi-restaurant
+> restaurant/knowledge persistence with a repeatable seed are implemented.
+> Knowledge retrieval is not wired into the agent. Payment processing remains
+> unimplemented. Do not start later tasks without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -50,34 +51,44 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after the PostgreSQL persistence integration (2026-12-02):
+Verified after the multi-restaurant knowledge management integration (2026-12-05):
 
 - `package.json` is ESM (`"type": "module"`) with scripts for `dev`,
   `dev:telegram`, `build`, `start`, `telegram`, `typecheck`, `test`,
   `test:watch`, `test:db`, `check`, `db:generate`, `db:migrate`,
-  `db:migrate:deploy`, and `postinstall`.
+  `db:migrate:deploy`, `db:seed`, and `postinstall`.
 - Installed: `ai@7.0.179`, `@ai-sdk/google@4.0.124`, `grammy@1.48.0`,
   `@prisma/client@7.10.1`, `@prisma/adapter-pg@7.10.1`, `pg@8.23.1`,
   `zod@4.6.7`, `dotenv@18.0.10`, `typescript@7.0.2`, `tsx`,
   `@types/node@^22.12.0`, `@types/pg@8.23.1`, `prisma@7.10.1`, and
   `vitest@5.1.1`. An npm override pins `effect@3.22.6` for a clean audit.
 - `prisma/schema.prisma` defines `Customer`, `ConversationSession`,
-  `ConversationMessage`, `SessionStatus`, and `MessageRole`.
+  `ConversationMessage`, `SessionStatus`, and `MessageRole`, plus
+  `Restaurant`, `RestaurantProfile`, `KnowledgeCategory`,
+  `KnowledgeDocument`, and `KnowledgeDocumentStatus`.
   `prisma/migrations/20261202000000_init/migration.sql` includes a hand-written
   partial unique index enforcing one `ACTIVE` session per customer.
-  `prisma7.config.ts` supplies the datasource URL to the Prisma CLI.
+  `prisma/migrations/20261205000000_add_restaurant_knowledge/migration.sql`
+  adds the knowledge tables, indexes, and the composite category foreign key.
+  `prisma7.config.ts` supplies the datasource URL and the `db:seed` command to
+  the Prisma CLI.
 - `src/` contains foundation modules (`config/log-level.ts`, `config/env.ts`,
   `logging/logger.ts`, `index.ts`), the shared composition factory
   (`composition.ts`), the database client and safe error mapping (`db/`),
   repositories (`repositories/`), the domain model (`domain/types.ts`), the
-  error taxonomy (`domain/errors.ts`), the validated mock menu (`data/menu.ts`),
-  the deterministic menu service (`services/menu.service.ts`), cart and order
-  services, a customer-session service, an order approval service/workflow, the
-  tool layer, PostgreSQL-backed conversation history
-  (`session/conversation-session-store.ts`), the interactive REPL and cart
-  renderer, and the Telegram adapter (`telegram/session-registry.ts`,
-  `telegram/message-handler.ts`, `telegram/bot.ts`, `telegram/main.ts`).
-  Payment processing is not implemented.
+  knowledge schemas (`domain/knowledge.ts`), the error taxonomy
+  (`domain/errors.ts`), the validated mock menu (`data/menu.ts`), the
+  deterministic menu service (`services/menu.service.ts`), cart and order
+  services, a customer-session service, an order approval service/workflow,
+  restaurant and knowledge services, the tool layer, PostgreSQL-backed
+  conversation history (`session/conversation-session-store.ts`), the
+  interactive REPL and cart renderer, and the Telegram adapter
+  (`telegram/session-registry.ts`, `telegram/message-handler.ts`,
+  `telegram/bot.ts`, `telegram/main.ts`). Payment processing and knowledge
+  retrieval are not implemented.
+- `prisma/seed.ts` and `prisma/seed-data.ts` define and upsert two independent
+  demo restaurants, their profiles, categories, and documents. Seeding is
+  idempotent and separate from prompts and production logic.
 - `tests/` contains foundation unit tests for configuration and logging, plus
   domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
   conversation-session, cart, order, and approval tests. CLI tests inject
@@ -89,9 +100,15 @@ Verified after the PostgreSQL persistence integration (2026-12-02):
   message-handler, bot-adapter, and mock-model continuity/isolation tests. The
   PostgreSQL suite adds connection, create/retrieve, restart persistence,
   ordering, multi-customer isolation, duplicate-session, clear, invalid/expired
-  session, concurrency, and connection-failure coverage.
-- `tsconfig.json` is the strict typecheck configuration with `noEmit`.
-  `tsconfig.build.json` emits `dist/` from `src/`.
+  session, concurrency, and connection-failure coverage. Knowledge management
+  adds domain validation, restaurant/knowledge service unit tests, and
+  PostgreSQL integration tests for profile lifecycle, document CRUD, listing,
+  category filtering, cross-restaurant rejection, composite-FK enforcement,
+  cascades, unique keys, and repeatable seeding. Database test files run
+  serially because they share one test database.
+- `tsconfig.json` is the strict typecheck configuration with `noEmit`. It
+  includes `src/`, `tests/`, `prisma/`, `prisma7.config.ts`, and
+  `vitest.config.ts`. `tsconfig.build.json` emits `dist/` from `src/`.
 - `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`,
   `DATABASE_URL`, `TEST_DATABASE_URL` (tests only), `TELEGRAM_BOT_TOKEN`
   (Telegram only), and `LOG_LEVEL`.
@@ -107,16 +124,22 @@ the repository or in the installed package's type definitions.
 
 ## 4. Non-negotiable architecture rules
 
-### 4.1 Single agent, single restaurant, single MVP
+### 4.1 Single agent, single customer-facing restaurant, single MVP
 
 - One agent: `TableMate Waiter`.
-- One fictional restaurant with mock menu data.
+- One fictional customer-facing restaurant with mock menu data. The menu is not
+  restaurant-scoped yet.
+- A separate multi-restaurant knowledge management plane exists for restaurant
+  profiles, categories, and documents. It is persisted in PostgreSQL and is not
+  exposed to the agent, Telegram, or an admin UI yet. Tenant isolation is
+  mandatory for every knowledge operation.
 - The terminal interface uses one customer session per process. The Telegram
   interface maps each Telegram user to an independent session in the same
   process. The store API must stay session-scoped so isolation can be tested.
 - Conversation sessions and messages are persisted in PostgreSQL through Prisma.
-  Customer identity, session metadata, and AI SDK message history may be stored
-  there. Cart, draft, approval, and order state remain in memory.
+  Customer identity, session metadata, AI SDK message history, restaurant
+  profiles, knowledge categories, and knowledge documents may be stored there.
+  Cart, draft, approval, and order state remain in memory.
 - No multi-agent orchestration, MCP servers, queues, containers, web frameworks,
   or payment processing in the MVP. Do not add another persistence technology
   without approval.
@@ -192,8 +215,10 @@ These invariants are mandatory and must be covered by tests:
 
 ```text
 prisma/
-  schema.prisma                Customer, ConversationSession, ConversationMessage
+  schema.prisma                Conversation + restaurant knowledge models
   migrations/                  Checked-in SQL, including the partial unique index
+  seed.ts                      Seed runner (DATABASE_URL only)
+  seed-data.ts                 Two-restaurant demo knowledge data
 
 src/
   index.ts                     Terminal entry point and wiring
@@ -206,10 +231,13 @@ src/
   repositories/
     customer.repository.ts
     conversation-session.repository.ts
+    restaurant.repository.ts   Restaurant and profile persistence
+    knowledge.repository.ts    Restaurant-scoped categories and documents
   domain/
     types.ts                   Shared domain types
     money.ts                   Integer minor-unit helpers and formatting
     errors.ts                  Domain error taxonomy
+    knowledge.ts               Restaurant/knowledge Zod schemas and types
   data/
     menu.ts                    Mock menu for the single restaurant
   services/
@@ -218,6 +246,8 @@ src/
     recommendation.service.ts
     cart.service.ts
     customer-session.service.ts Customer-to-active-session policy
+    restaurant.service.ts      Restaurant profile lifecycle
+    knowledge.service.ts       Restaurant-scoped knowledge lifecycle
     order-draft.service.ts
     confirmation.service.ts
     order.service.ts
@@ -274,6 +304,7 @@ agent -> domain, services, session, db (safe error types), Vercel AI SDK, Google
 domain -> Zod (validation only; no Node I/O, no SDK)
 data -> domain
 config -> Zod, dotenv
+prisma/seed.ts -> config, db, repositories, domain, seed-data
 index.ts, telegram/main.ts -> everything (composition roots)
 ```
 
@@ -286,7 +317,11 @@ Rules:
   `src/telegram`. It may import Zod to validate its own parameters and safe
   error types from `src/db/errors.ts`. It must not import the Prisma client.
 - `repositories/` must not import `src/agent`, `src/cli`, or `src/telegram`.
-  Prisma queries belong here, not in services or tools.
+  Prisma queries belong here, not in services or tools. Knowledge repository
+  reads, updates, and deletes must include `restaurantId` in the query.
+- Knowledge services receive `restaurantId` only from trusted application
+  context. No knowledge tool is registered in this milestone; a future tool must
+  not accept a restaurant, price, or authorization field from the model.
 - `agent/tools/` may import services and domain, but must not contain business
   rules.
 - Database access is application infrastructure. Do not read `process.env` or
@@ -356,8 +391,18 @@ servers, Docker, or multi-agent frameworks to the MVP.
 - Every tool contract needs a validation test and a happy-path execution test.
 - Database integration tests use `TEST_DATABASE_URL`, never `DATABASE_URL`, and
   must refuse to run unless the database name ends in `_test`. They may truncate
-  only the conversation tables. `npm test` fails fast when `TEST_DATABASE_URL` is
-  missing; do not silently skip database tests.
+  only the conversation and knowledge tables. `npm test` fails fast when
+  `TEST_DATABASE_URL` is missing; do not silently skip database tests.
+- PostgreSQL test files run serially because they share one test database. Do not
+  enable file parallelism without isolating each file's database.
+- Knowledge management needs tests for restaurant/profile creation and update,
+  document create/get/update/delete, listing, category and status filters,
+  missing records, invalid input, unique `(restaurantId, key)` keys, cascade
+  behavior, and repeatable seeding.
+- Every knowledge test must prove tenant isolation: a document or category owned
+  by another restaurant must behave as not found, and the composite database
+  foreign key must reject cross-restaurant category assignment even when the
+  service layer is bypassed.
 - Agent orchestration tests use `MockLanguageModelV4` from `ai/test`. They must
   not call a live model.
 - Tests must be deterministic. Use an injectable clock, fixed IDs, and explicit
@@ -556,6 +601,15 @@ These rules are mandatory:
   print, log, or commit connection strings. Use parameterized Prisma queries;
   raw SQL is allowed only for the session-row lock and must use tagged template
   parameters.
+- Knowledge operations must take `restaurantId` from trusted application context,
+  never from a model tool argument. Every read, update, and delete must be scoped
+  by that ID. A foreign document or category ID must behave as not found, not as
+  an authorization detail leak.
+- Keep the composite category foreign key in place. It is the database-level
+  defense against cross-restaurant category assignment if service validation is
+  bypassed.
+- The seed runner may use `DATABASE_URL`, but it must not require or log the
+  Gemini key, and it must not print connection strings or full row contents.
 - Keep Prisma access inside `src/repositories/` and `src/db/`. Never expose a
   Prisma error message, SQL fragment, or connection detail to a model or
   customer; map failures to safe `DatabaseError` values.
@@ -620,6 +674,7 @@ npm run check        # typecheck + test
 npm run db:generate  # prisma generate
 npm run db:migrate   # prisma migrate dev
 npm run db:migrate:deploy # prisma migrate deploy
+npm run db:seed      # prisma db seed (upserts demo knowledge data)
 ```
 
 Environment variables (documented in `.env.example`):
@@ -633,9 +688,9 @@ TELEGRAM_BOT_TOKEN=...       # optional; required only by the Telegram interface
 LOG_LEVEL=info               # debug | info | warn | error
 ```
 
-These scripts and variables are implemented and verified as of the PostgreSQL
-persistence integration. Do not add scripts, dependencies, or coverage tooling
-without approval.
+These scripts and variables are implemented and verified as of the
+multi-restaurant knowledge management integration. Do not add scripts,
+dependencies, or coverage tooling without approval.
 
 ---
 

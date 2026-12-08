@@ -1,9 +1,9 @@
 // TableMate persistence schema.
 //
-// The MVP persists customer conversation sessions and their AI SDK messages.
-// Menu, cart, order, and approval state remain application-owned and in memory.
-// Future restaurant/menu/knowledge/order tables can be added here without
-// changing the conversation-session relationships.
+// The MVP persists customer conversation sessions, their AI SDK messages, and
+// restaurant knowledge data. Menu, cart, order, and approval state remain
+// application-owned and in memory. Restaurant knowledge is a management-plane
+// concern: the customer-facing agent does not retrieve it yet.
 
 generator client {
   provider            = "prisma-client"
@@ -27,6 +27,12 @@ enum MessageRole {
   USER
   ASSISTANT
   TOOL
+}
+
+enum KnowledgeDocumentStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
 }
 
 model Customer {
@@ -65,4 +71,88 @@ model ConversationMessage {
   createdAt DateTime            @default(now())
 
   @@unique([sessionId, sequence])
+}
+
+// A restaurant is the tenant boundary for knowledge data. The customer-facing
+// app still serves one restaurant; this table exists for the management plane.
+model Restaurant {
+  id        String   @id
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  profile    RestaurantProfile?
+  categories KnowledgeCategory[]
+  documents  KnowledgeDocument[]
+}
+
+// One structured profile per restaurant. Free-form schedules are validated by
+// the service layer before they reach this JSON column.
+model RestaurantProfile {
+  id           String     @id @default(uuid())
+  restaurantId String     @unique
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  name         String
+  description  String?
+  introduction String?
+  addressLine1 String?
+  addressLine2 String?
+  city         String?
+  postalCode   String?
+  country      String?
+  phone        String?
+  email        String?
+  website      String?
+  timezone     String?
+  openingHours Json?
+  generalInfo  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Categories are per-restaurant so each restaurant can organize its own
+// knowledge. The composite unique key is also the target of the document
+// category foreign key, which prevents cross-restaurant category assignment.
+model KnowledgeCategory {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  key         String
+  name        String
+  description String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  documents KnowledgeDocument[]
+
+  @@unique([restaurantId, key])
+  @@unique([restaurantId, id])
+}
+
+// Original knowledge content. Future chunking and embedding tables will
+// reference this document rather than changing its content contract.
+model KnowledgeDocument {
+  id           String            @id @default(uuid())
+  restaurantId String
+  categoryId   String
+  restaurant   Restaurant        @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  category     KnowledgeCategory @relation(fields: [restaurantId, categoryId], references: [restaurantId, id], onDelete: Cascade)
+
+  key         String
+  title       String
+  content     String
+  description String?
+  source      String?
+  metadata    Json?
+  status      KnowledgeDocumentStatus @default(DRAFT)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([restaurantId, key])
+  @@index([restaurantId, status, updatedAt])
+  @@index([restaurantId, categoryId])
 }

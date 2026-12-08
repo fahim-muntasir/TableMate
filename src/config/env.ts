@@ -34,7 +34,7 @@ const modelName = z
   .min(1, { error: 'must not be empty' })
   .max(200, { error: 'must be at most 200 characters' });
 
-const databaseUrl = z
+const databaseUrlSchema = z
   .string({ error: 'is required' })
   .trim()
   .min(1, { error: 'must not be empty' })
@@ -44,6 +44,10 @@ const databaseUrl = z
     { error: 'must be a PostgreSQL connection URL' },
   );
 
+const databaseEnvSchema = z.object({
+  DATABASE_URL: databaseUrlSchema,
+});
+
 const envSchema = z.object({
   GOOGLE_GENERATIVE_AI_API_KEY: z
     .string({ error: 'is required' })
@@ -51,7 +55,7 @@ const envSchema = z.object({
     .min(1, { error: 'must not be empty' })
     .max(4096, { error: 'must be at most 4096 characters' }),
   GEMINI_MODEL: modelName,
-  DATABASE_URL: databaseUrl,
+  DATABASE_URL: databaseUrlSchema,
   TELEGRAM_BOT_TOKEN: z
     .string()
     .trim()
@@ -116,4 +120,24 @@ export function requireTelegramBotToken(config: AppConfig): string {
 export function loadConfig(): AppConfig {
   loadDotenv({ quiet: true });
   return parseEnv(process.env);
+}
+
+/**
+ * Database-only loader for operational scripts such as seeding. It validates
+ * the connection URL without requiring provider credentials.
+ */
+export function parseDatabaseUrl(
+  source: Readonly<Record<string, string | undefined>>,
+): string {
+  const result = databaseEnvSchema.safeParse(source);
+  if (!result.success) {
+    throw new ConfigError(formatIssues(result.error));
+  }
+
+  return result.data.DATABASE_URL;
+}
+
+export function loadDatabaseUrl(): string {
+  loadDotenv({ quiet: true });
+  return parseDatabaseUrl(process.env);
 }

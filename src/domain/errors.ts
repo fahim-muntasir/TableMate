@@ -30,6 +30,12 @@ export const TOOL_ERROR_CODES = [
   'ORDER_ID_COLLISION',
   'SESSION_NOT_FOUND',
   'UNAUTHORIZED_SESSION_ACCESS',
+  'RESTAURANT_NOT_FOUND',
+  'RESTAURANT_ALREADY_EXISTS',
+  'RESTAURANT_PROFILE_NOT_FOUND',
+  'KNOWLEDGE_CATEGORY_NOT_FOUND',
+  'KNOWLEDGE_DOCUMENT_NOT_FOUND',
+  'KNOWLEDGE_DOCUMENT_ALREADY_EXISTS',
   'INTERNAL_ERROR',
 ] as const;
 
@@ -68,6 +74,15 @@ const DEFAULT_SAFE_MESSAGES: Readonly<Record<ToolErrorCode, string>> = {
   ORDER_ID_COLLISION: 'An order could not be created. Please try again.',
   SESSION_NOT_FOUND: 'The session could not be found.',
   UNAUTHORIZED_SESSION_ACCESS: 'That session is not accessible.',
+  RESTAURANT_NOT_FOUND: 'That restaurant does not exist.',
+  RESTAURANT_ALREADY_EXISTS: 'That restaurant already exists.',
+  RESTAURANT_PROFILE_NOT_FOUND: 'That restaurant profile does not exist.',
+  KNOWLEDGE_CATEGORY_NOT_FOUND:
+    'That knowledge category does not exist for this restaurant.',
+  KNOWLEDGE_DOCUMENT_NOT_FOUND:
+    'That knowledge document does not exist for this restaurant.',
+  KNOWLEDGE_DOCUMENT_ALREADY_EXISTS:
+    'A knowledge document with that key already exists for this restaurant.',
   INTERNAL_ERROR: 'Something went wrong. Please try again.',
 };
 

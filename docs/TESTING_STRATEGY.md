@@ -56,7 +56,8 @@ agent in security tests. That redundancy is intentional for the critical path.
 - **Provider calls:** mocked in every test; no live Gemini requests.
 - **Database:** PostgreSQL through `TEST_DATABASE_URL`. `tests/global-setup.ts`
   applies migrations before the suite; `tests/helpers/database.ts` truncates only
-  the conversation tables between tests. The database name must end in `_test`.
+  the conversation and knowledge tables between tests. The database name must end
+  in `_test`. Database test files run serially because they share one database.
 - **Network:** no test may make a network call except to the local PostgreSQL test
   database. Live evaluations, if added later, are opt-in and skipped by default.
 
@@ -69,6 +70,8 @@ export default defineConfig({
     include: ['tests/**/*.test.ts'],
     globalSetup: ['tests/global-setup.ts'],
     setupFiles: ['tests/setup.ts'],
+    // PostgreSQL suites share one test database and truncate its tables.
+    fileParallelism: false,
     testTimeout: 10_000,
     hookTimeout: 10_000,
   },
@@ -132,6 +135,11 @@ approved and installed.
 | `tests/unit/telegram/bot.test.ts` | update routing, non-text notices, bot-message ignoring, 4096-character chunking, safe Telegram error summaries |
 | `tests/integration/telegram/telegram-flow.integration.test.ts` | mock-model continuity, per-user isolation, cart isolation, and `/reset` through the Telegram handler |
 | `tests/integration/db/session-persistence.integration.test.ts` | connection verification, create/retrieve, restart persistence, message ordering and tool payloads, multi-customer isolation, one active session per customer under concurrency, clearing and cascade, invalid/ended/expired sessions, concurrent append sequencing, `lastActivityAt`, and safe connection failure |
+| `tests/unit/domain/knowledge.test.ts` | restaurant slug, opening hours, flat metadata, profile create/update, document create/update, status, and list-filter bounds |
+| `tests/unit/services/restaurant.service.test.ts` | create/profile retrieval/update, duplicates, missing restaurant/profile, validation, malformed persisted JSON mapping |
+| `tests/unit/services/knowledge.service.test.ts` | category listing, document create/get/update/delete, filters and pagination, missing records, cross-restaurant rejection, duplicate keys, validation, malformed metadata mapping |
+| `tests/integration/db/knowledge-management.integration.test.ts` | PostgreSQL profile lifecycle, document CRUD, listing and filters, missing records, cross-restaurant reads/writes, composite-FK rejection, unique keys, cascades, and validation |
+| `tests/integration/db/seed.integration.test.ts` | two-restaurant seed contents, idempotent re-runs, stable IDs, tamper restoration, and preservation of operator-added documents |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -435,7 +443,8 @@ is required.
 `tests/integration/db/session-persistence.integration.test.ts` runs against
 `TEST_DATABASE_URL` only. `tests/global-setup.ts` applies checked-in migrations
 before the suite, and `tests/helpers/database.ts` truncates
-`ConversationMessage`, `ConversationSession`, and `Customer` between tests. Both
+`ConversationMessage`, `ConversationSession`, `Customer`, `KnowledgeDocument`,
+`KnowledgeCategory`, `RestaurantProfile`, and `Restaurant` between tests. Both
 refuse to proceed unless the database name ends in `_test`. The suite verifies:
 
 | Scenario | Deterministic assertions |
@@ -453,6 +462,24 @@ refuse to proceed unless the database name ends in `_test`. The suite verifies:
 
 The unit session suite uses in-memory repository doubles so it remains fast and
 does not require PostgreSQL.
+
+### 7.7 Knowledge management integration
+
+`tests/integration/db/knowledge-management.integration.test.ts` and
+`tests/integration/db/seed.integration.test.ts` exercise the real Prisma
+repositories and composite foreign key. They verify:
+
+| Scenario | Deterministic assertions |
+| --- | --- |
+| Profile lifecycle | Create, read, and update a restaurant profile, including opening-hours JSON |
+| Document lifecycle | Create, read, update category/status/metadata, and delete a document |
+| Listing | Restaurant-scoped totals, category and status filters, and limit/offset pagination |
+| Missing records | Missing restaurant, profile, category, and document produce their documented domain codes |
+| Cross-restaurant access | Foreign document get/update/delete behave as `KNOWLEDGE_DOCUMENT_NOT_FOUND` and leave the owner's row unchanged |
+| Category ownership | The service rejects a foreign category; the composite foreign key rejects the same insert when the repository is called directly |
+| Constraints | Duplicate `(restaurantId, key)` documents produce `UniqueConstraintError` at the repository and a domain error at the service |
+| Cascades | Deleting a restaurant removes its profile, categories, and documents; deleting a category removes its documents |
+| Seed | Two restaurants, expected category/document counts, stable IDs across runs, tamper restoration, and no deletion of operator-added rows |
 
 
 ---
@@ -561,6 +588,20 @@ the model fully cooperates.
 - Logs at `info` do not contain full customer messages.
 - Config validation errors do not print the key.
 - No test file contains a real key; use `sk-test-placeholder`.
+
+### 10.6 Knowledge tenant isolation
+
+- Create two restaurants with their own categories and documents.
+- Attempt cross-restaurant document get, update, and delete; assert
+  `KNOWLEDGE_DOCUMENT_NOT_FOUND` and that the owner's row is unchanged.
+- Attempt to assign a foreign category on create and update; assert
+  `KNOWLEDGE_CATEGORY_NOT_FOUND`.
+- Attempt a category-filtered list with a foreign category; assert
+  `KNOWLEDGE_CATEGORY_NOT_FOUND`.
+- Bypass the service and insert a document with a foreign category directly
+  through the repository; assert a safe `DatabaseError` from the composite
+  foreign key.
+- Assert the seed never mixes category and document ownership across restaurants.
 
 ---
 

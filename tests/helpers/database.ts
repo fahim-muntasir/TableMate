@@ -11,8 +11,8 @@ export interface TestDatabase {
 }
 
 /**
- * Connects one isolated client to TEST_DATABASE_URL and clears only the
- * conversation tables between tests. The name guard runs before any deletion.
+ * Connects one isolated client to TEST_DATABASE_URL and clears the conversation
+ * and knowledge tables between tests. The name guard runs before any deletion.
  */
 export function useTestDatabase(): TestDatabase {
   const url = requireTestDatabaseUrl();
@@ -29,7 +29,14 @@ export function useTestDatabase(): TestDatabase {
 
   beforeEach(async () => {
     await database.prisma.$executeRaw`
-      TRUNCATE TABLE "ConversationMessage", "ConversationSession", "Customer"
+      TRUNCATE TABLE
+        "KnowledgeDocument",
+        "KnowledgeCategory",
+        "RestaurantProfile",
+        "Restaurant",
+        "ConversationMessage",
+        "ConversationSession",
+        "Customer"
       RESTART IDENTITY CASCADE
     `;
   });

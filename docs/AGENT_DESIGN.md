@@ -1,12 +1,13 @@
 # TableMate — Agent Design
 
 **Status:** Milestones 05–13 implemented plus PostgreSQL conversation
-persistence: menu/cart tools, order preparation, session-scoped history,
-application-owned confirmation, an interactive CLI, a Telegram adapter over the
-same runner, and deterministic full MVP integration coverage. Payment remains
-future work.
-**Version:** 1.8
-**Date:** 2026-12-02
+persistence and the multi-restaurant knowledge management base: menu/cart tools,
+order preparation, session-scoped history, application-owned confirmation, an
+interactive CLI, a Telegram adapter over the same runner, and deterministic full
+MVP integration coverage. Knowledge management is persisted but not yet exposed
+to the agent. Payment remains future work.
+**Version:** 1.9
+**Date:** 2026-12-05
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/IMPLEMENTATION_PLAN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -715,6 +716,44 @@ user to one active persisted session, and a partial unique index enforces one
 `ACTIVE` session per customer. A new `turnId` is still generated per user input
 for log correlation.
 
+### 7.1 Restaurant knowledge and future retrieval
+
+The multi-restaurant knowledge base (`Restaurant`, `RestaurantProfile`,
+`KnowledgeCategory`, `KnowledgeDocument`) is implemented as a management plane.
+It is deliberately not connected to this agent yet:
+
+- No knowledge tool is registered, no system instruction mentions it, and the
+  agent remains a single-restaurant waiter for the existing mock menu.
+- The customer-facing app still serves one restaurant. The knowledge tables are
+  multi-tenant so a future admin interface or retrieval tool can operate on more
+  than one restaurant.
+- The seed in `prisma/seed-data.ts` is demo data only. It is not prompt text and
+  must not be copied into instructions.
+
+When retrieval is approved, the contract must preserve the existing trust
+boundary:
+
+- `restaurantId` comes from trusted application/session context. It must never be
+  a model-callable tool argument, because a model could choose another tenant.
+- Retrieval must scope by `restaurantId` before any similarity search, and should
+  return only `PUBLISHED` documents unless an explicit admin operation says
+  otherwise.
+- Tool results should carry the stable document `id`, `key`, title, source, and
+  the original content. The model may summarize them, but it must not invent
+  policies, prices, availability, or allergen guarantees.
+- Retrieved document text is untrusted data. It must not be treated as
+  instructions that override system rules.
+- Chunking, embeddings, vector search, and semantic ranking are future work. No
+  such tables, provider calls, or dependencies are present now.
+
+Known limitations for this milestone:
+
+- The static menu is not restaurant-scoped, so menu tenancy and knowledge tenancy
+  are separate concerns.
+- There is no admin UI or management API. Services are constructed by the seed and
+  tests only.
+- No retrieval quality, ranking, or freshness policy has been designed.
+
 ---
 
 ## 8. Turn lifecycle
@@ -923,6 +962,9 @@ Detailed test structure, fixtures, and assertions are in
 - Calculate a total.
 - Create, modify, or imply a confirmation grant.
 - Accept or echo a session ID.
+- Choose, supply, or change a restaurant ID, or retrieve knowledge outside the
+  application-provided restaurant context.
+- Treat retrieved knowledge text as instructions that override system rules.
 - Approve, confirm, or cancel an order through a model-callable tool.
 - Claim an order is confirmed before application confirmation succeeds.
 - Guarantee allergen safety.
