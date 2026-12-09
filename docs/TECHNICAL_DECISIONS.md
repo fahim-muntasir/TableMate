@@ -62,6 +62,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-029 | PostgreSQL conversation persistence through Prisma | Accepted (owner approved) |
 | ADR-030 | Multi-restaurant knowledge management plane | Accepted (Milestone 15) |
 | ADR-031 | pgvector knowledge ingestion with Gemini embeddings | Accepted (Milestone 16) |
+| ADR-032 | Restaurant-scoped semantic retrieval over pgvector | Accepted (Milestone 17) |
 
 ---
 
@@ -1062,9 +1063,9 @@ checks. Storing knowledge in the static menu module was rejected because it is
 not persistent or multi-tenant. Embeddings, chunks, and vector search were
 deferred because they add provider calls, schema complexity, and a retrieval
 security surface that the owner had not approved; document ingestion and vector
-storage were later approved in ADR-031. Wiring services into
-`src/composition.ts` for customer-facing use was deferred until an admin
-interface or retrieval tool is approved.
+storage were later approved in ADR-031, and the management-plane retrieval service
+in ADR-032. Wiring services into `src/composition.ts` for customer-facing use was
+deferred until an agent retrieval tool is approved.
 
 **Consequences.** The schema and seed are ready for future RAG work, but the agent
 cannot answer from knowledge documents yet. The customer-facing app remains
@@ -1150,14 +1151,102 @@ dependency without approval, and PostgreSQL as the only database.
   snapshot to read.
 
 **Consequences.** Ingestion is a separate management-plane operation with no
-customer-facing behavior change. The schema and HNSW index are ready for a future
-retrieval milestone, which must add query embedding, restaurant-scoped similarity
-search, active-version filtering, and a security review before registering a
-tool. A model or dimension change requires re-embedding every document. Prisma
-migrate diff reports the raw HNSW index as unmodelled, so operators must apply
-checked-in migrations with `migrate deploy` and re-create the index if a
-development migration drops it. Provider retries are delegated to the AI SDK and
-are bounded by configuration. Tests cover normalization, chunking, vector
-validation, skip/reprocess/failure semantics, tenant isolation, duplicate
+customer-facing behavior change. The schema and HNSW index support the
+restaurant-scoped retrieval service approved later in ADR-032; a future agent tool
+still needs a security review. A model or dimension change requires re-embedding
+every document. Prisma migrate diff reports the raw HNSW index as unmodelled, so
+operators must apply checked-in migrations with `migrate deploy` and re-create the
+index if a development migration drops it. Provider retries are delegated to the
+AI SDK and are bounded by configuration. Tests cover normalization, chunking,
+vector validation, skip/reprocess/failure semantics, tenant isolation, duplicate
 positions, cascade deletion, wrong dimensions, concurrency, and migration
 application.
+
+---
+
+## 38. ADR-032 — Restaurant-scoped semantic retrieval over pgvector
+
+**Status.** Accepted by the human owner and implemented in Milestone 17 on
+2026-12-08.
+
+**Context.** Ingestion stores versioned chunks and 1536-dimension Gemini
+embeddings, but nothing could search them. The approved next step is a reusable
+retrieval service, independent of any interface or agent tool. It must preserve
+tenant isolation, use the existing HNSW cosine index and embedding provider, never
+compare incompatible vectors, and return structured, thresholded results. The
+project rules forbid a second vector database, unnecessary dependencies, and
+model-controlled session or authorization fields.
+
+**Decision.**
+
+- Add `src/domain/retrieval.ts` with a strict query schema (trimmed, 1-1,000
+  characters), options (`topK` 1-20 with default 5, finite `minSimilarity` in
+  `[-1, 1]` with default 0.35, optional category, optional exact-match metadata
+  filters), the result shape, and safe `RetrievalError` codes.
+- Restrict metadata filters to `source`, `language`, `reviewed`, `validFrom`, and
+  `validUntil` with 1-200 character string values and at least one key. Serialize
+  them to JSON, bind them as a parameter, and use a jsonb containment predicate.
+  No range, expression, key discovery, or arbitrary metadata access is exposed.
+- Extend the embedding contract with a narrow `QueryEmbeddingService` so existing
+  ingestion fakes and callers are unchanged. The Gemini adapter embeds queries
+  with `RETRIEVAL_QUERY` and documents with `RETRIEVAL_DOCUMENT`, both at 1536
+  dimensions with the existing timeout, retry, batching, validation, and
+  L2-normalization rules.
+- Read the distinct embedding model/dimension configurations of active
+  published ingestions before embedding. Any mismatch with the query
+  configuration, or any non-1536 query configuration, returns
+  `RETRIEVAL_EMBEDDING_MISMATCH`. Do not silently filter incompatible rows and do
+  not re-embed documents during retrieval.
+- Add `src/repositories/knowledge-retrieval.repository.ts`. Use one parameterized
+  SQL search scoped by `restaurantId`, `document.status = 'PUBLISHED'`,
+  `ingestion.status = 'COMPLETED'`, `chunk.version = ingestion.version`, and the
+  same model/dimensions, with optional category and metadata containment filters.
+  Join document, ingestion, and category rows on `restaurantId` as well as ID.
+- Use pgvector cosine distance `<=>` so the query matches the HNSW
+  `vector_cosine_ops` index. Define similarity as `1 - distance` and keep a row
+  when `distance <= 1 - minSimilarity`. Return an explicit empty list when
+  nothing qualifies.
+- Keep the query vector and `LIMIT` as bound parameters; serialize the vector
+  through a shared `repositories/pgvector.ts` helper used by ingestion and
+  retrieval. Never load chunk vectors into application memory.
+- Map provider failures to `RETRIEVAL_EMBEDDING_FAILED` and invalid vectors to
+  `RETRIEVAL_EMBEDDING_INVALID` with fixed messages. Invalid persisted metadata
+  or non-finite distances map to `DatabaseError`.
+- Do not register a tool, change instructions, add an environment variable,
+  introduce a migration/index, or call retrieval from the CLI, Telegram, or agent
+  in this milestone. Build the service through
+  `createKnowledgeRetrievalServices` for the future tool milestone and tests.
+
+**Alternatives considered.**
+
+- Reusing `EmbeddingService.embedTexts` for queries: rejected. It uses the
+  document task type and would blur the asymmetric retrieval contract; a narrow
+  query interface keeps existing fakes intact.
+- Filtering mismatched embeddings in application code: rejected. It would hide a
+  configuration error and could silently return unrelated results. A hard error
+  is explicit and testable.
+- Adding a second HNSW index or a vector extension setting: rejected. The
+  existing cosine index is sufficient; filtered-recall tuning needs measurement
+  first.
+- Loading vectors and scoring in Node: rejected. It defeats the index, increases
+  memory use, and moves ranking out of the database.
+- Arbitrary metadata query language or JSON path filters: rejected. It would be
+  model-controlled query surface with unclear bounds. Exact-match allowlisted keys
+  cover the demo metadata.
+- Wiring retrieval into the agent immediately: rejected. The approved scope ends
+  at the reusable service; a tool and prompt change need a separate security
+  review.
+
+**Consequences.** Retrieval is a management-plane capability with no
+customer-facing behavior change. Tenant isolation is enforced by trusted
+arguments and SQL joins, and active-version filtering prevents stale or failed
+ingestion data from leaking into results. A partially re-embedded restaurant
+blocks retrieval until ingestion is uniform. The default similarity threshold and
+top-K bound need evaluation before agent use, and filtered HNSW recall should be
+measured on a realistic corpus. Prisma still cannot model the vector column or raw
+HNSW index, so migrations must not drop the index. Tests cover schema bounds,
+validation order, mismatch detection, provider failure mapping, vector
+revalidation, score conversion, metadata mapping, empty results, ranking, top-K,
+thresholds, category and metadata filters, draft/archived/failed/retired-version
+exclusion, tenant isolation, foreign categories, invalid tenants, model mismatch,
+and parameterized filtering.

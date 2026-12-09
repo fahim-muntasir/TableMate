@@ -182,4 +182,68 @@ describe('createGeminiEmbeddingService', () => {
       code: 'INGESTION_EMBEDDING_INVALID',
     });
   });
+
+  it('embeds a query with RETRIEVAL_QUERY and normalizes the vector', async () => {
+    const model = makeModel(async ({ values }) => ({
+      embeddings: values.map(() => [3, 4]),
+      warnings: [],
+    }));
+    const service = createGeminiEmbeddingService({
+      model,
+      modelId: 'gemini-embedding-001',
+      dimensions: 2,
+      maxRetries: 0,
+    });
+
+    await expect(service.embedQuery('late check-in')).resolves.toEqual([
+      0.6, 0.8,
+    ]);
+    expect(model.doEmbedCalls).toHaveLength(1);
+    expect(model.doEmbedCalls[0]?.values).toEqual(['late check-in']);
+    expect(model.doEmbedCalls[0]?.dimensions).toBe(2);
+    expect(model.doEmbedCalls[0]?.providerOptions).toEqual({
+      google: { taskType: 'RETRIEVAL_QUERY' },
+    });
+  });
+
+  it('maps a query provider failure without leaking provider text', async () => {
+    const model = makeModel(async () => {
+      throw new Error('provider secret api key abc123');
+    });
+    const service = createGeminiEmbeddingService({
+      model,
+      modelId: 'gemini-embedding-001',
+      dimensions: 2,
+      maxRetries: 0,
+    });
+
+    try {
+      await service.embedQuery('late check-in');
+      throw new Error('Expected the provider call to fail');
+    } catch (error) {
+      expect(error).toBeInstanceOf(IngestionError);
+      expect((error as IngestionError).code).toBe(
+        'INGESTION_EMBEDDING_FAILED',
+      );
+      expect((error as Error).message).not.toContain('secret');
+      expect((error as Error).message).not.toContain('abc123');
+    }
+  });
+
+  it('rejects an invalid query vector from the provider', async () => {
+    const model = makeModel(async () => ({
+      embeddings: [[1, 2, 3]],
+      warnings: [],
+    }));
+    const service = createGeminiEmbeddingService({
+      model,
+      modelId: 'gemini-embedding-001',
+      dimensions: 2,
+      maxRetries: 0,
+    });
+
+    await expect(service.embedQuery('late check-in')).rejects.toMatchObject({
+      code: 'INGESTION_EMBEDDING_INVALID',
+    });
+  });
 });

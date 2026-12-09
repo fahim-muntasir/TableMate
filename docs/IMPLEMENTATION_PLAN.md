@@ -1202,11 +1202,67 @@ payment processing.
 
 ---
 
-## 23. Recommended next milestone
+## 23. Milestone 17 — Restaurant-scoped semantic retrieval
 
-Design and approve a restaurant-scoped retrieval milestone before adding any
-agent tool. Chunk and embedding storage now exists. The design should define
-query embedding, retrieval scoping by trusted `restaurantId`, active-version and
-`PUBLISHED` filtering, result citation, freshness, ranking, and an evaluation
-set. Do not expose knowledge documents to the model until that design and its
-security review are approved.
+**Status:** Implemented and verified on 2026-12-08.
+
+**Goal:** Provide a reusable, restaurant-scoped semantic search service over the
+existing versioned pgvector chunks, without exposing retrieval to the agent or
+any interface.
+
+**Changes:**
+
+- Add `src/domain/retrieval.ts` for query/option schemas, defaults, the metadata
+  filter allowlist, the result shape, and safe retrieval errors.
+- Add the `QueryEmbeddingService` contract and the `RETRIEVAL_QUERY` query path
+  to the existing Gemini adapter, sharing validation, timeout, retry, batching,
+  and normalization with document embeddings.
+- Add `src/repositories/pgvector.ts` to share vector-literal serialization
+  between ingestion and retrieval.
+- Add `src/repositories/knowledge-retrieval.repository.ts` for active embedding
+  configuration reads and a parameterized, restaurant-scoped cosine search with
+  published/completed/active-version/model filters plus optional category and
+  metadata containment filters.
+- Add `src/services/knowledge-retrieval.service.ts` for validation order,
+  restaurant/category ownership, configuration mismatch refusal, query embedding,
+  score conversion, safe error mapping, and result assembly.
+- Add `createKnowledgeRetrievalServices` in `src/composition.ts`. No entry point
+  starts it, and no tool is registered.
+- Add schema/service/embedding unit tests and a PostgreSQL retrieval integration
+  suite covering ranking, thresholds, top-K, filters, visibility, versions,
+  failure, isolation, configuration mismatch, and parameterized queries.
+- Update architecture, agent design, testing strategy, technical decisions,
+  AGENTS.md, and README.
+
+**Acceptance criteria:**
+
+- A trusted restaurant ID and a validated query return only active published
+  chunks, ranked by cosine similarity and bounded by top-K and minimum similarity.
+- Draft, archived, failed-ingestion, retired-version, and foreign chunks are
+  excluded inside SQL.
+- Category and metadata filters are restaurant-scoped and parameterized; a
+  foreign category behaves as not found.
+- Query embeddings use `RETRIEVAL_QUERY`, 1536 dimensions, and L2 normalization;
+  document embeddings are never regenerated.
+- A model or dimension mismatch returns a clear error before embedding.
+- Provider failures and invalid vectors map to safe retrieval errors.
+- Retrieval is not called by the agent, Telegram, or terminal, and no tool or
+  instruction mentions it.
+- Existing suites remain green; `npm run typecheck`, `npm test`, and
+  `npm run build` pass.
+
+Deliberately out of scope: a retrieval agent tool, prompt or instruction changes,
+query rewriting/reranking, hybrid search, evaluation sets, restaurant-scoped
+menus, admin UI, and payment processing.
+
+---
+
+## 24. Recommended next milestone
+
+Design and approve the first knowledge-retrieval agent tool and its evaluation
+set. The service and index now exist. The next milestone must register a single
+read-only tool that takes only a query and optional bounded category/metadata
+hints, receives `restaurantId` from trusted session context, treats retrieved text
+as untrusted data, cites stable document IDs/keys, and does not claim allergen
+safety. It should also define evaluation queries and success criteria before the
+tool is enabled in customer conversations.

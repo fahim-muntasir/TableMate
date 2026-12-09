@@ -5,12 +5,17 @@ import type { Logger } from './logging/logger.js';
 import { createCustomerRepository } from './repositories/customer.repository.js';
 import { createConversationSessionRepository } from './repositories/conversation-session.repository.js';
 import { createKnowledgeIngestionRepository } from './repositories/knowledge-ingestion.repository.js';
+import { createKnowledgeRetrievalRepository } from './repositories/knowledge-retrieval.repository.js';
 import { createKnowledgeRepository } from './repositories/knowledge.repository.js';
 import { createRestaurantRepository } from './repositories/restaurant.repository.js';
 import { createMenuService } from './services/menu.service.js';
 import { createCartService, type CartService } from './services/cart.service.js';
 import { createCustomerSessionService, type CustomerSessionService } from './services/customer-session.service.js';
 import { createKnowledgeIngestionService } from './services/knowledge-ingestion.service.js';
+import {
+  createKnowledgeRetrievalService,
+  type KnowledgeRetrievalService,
+} from './services/knowledge-retrieval.service.js';
 import { createKnowledgeService } from './services/knowledge.service.js';
 import { createOrderApprovalService } from './services/order-approval.service.js';
 import { createOrderApprovalWorkflow } from './services/order-approval-workflow.js';
@@ -121,4 +126,37 @@ export function createKnowledgeIngestionServices({
   });
 
   return { database, knowledgeService, ingestionService };
+}
+
+export interface KnowledgeRetrievalServices {
+  readonly database: DatabaseClient;
+  readonly retrievalService: KnowledgeRetrievalService;
+}
+
+/**
+ * Wires the management-plane retrieval graph. Like ingestion, it is separate
+ * from the customer app: no agent, tool, CLI, or Telegram entry point uses it
+ * in this milestone, and the query embedding provider is constructed here.
+ */
+export function createKnowledgeRetrievalServices({
+  config,
+  logger,
+}: CreateKnowledgeIngestionServicesOptions): KnowledgeRetrievalServices {
+  const database = createDatabaseClient(config.databaseUrl);
+  const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
+  const queryEmbeddingService = createGeminiEmbeddingService({
+    model: google.embedding(config.embeddingModel),
+    modelId: config.embeddingModel,
+    maxRetries: config.embeddingMaxRetries,
+    timeoutMs: config.embeddingTimeoutMs,
+  });
+  const retrievalService = createKnowledgeRetrievalService({
+    restaurantRepository: createRestaurantRepository(database.prisma),
+    knowledgeRepository: createKnowledgeRepository(database.prisma),
+    retrievalRepository: createKnowledgeRetrievalRepository(database.prisma),
+    queryEmbeddingService,
+    logger,
+  });
+
+  return { database, retrievalService };
 }

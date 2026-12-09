@@ -14,6 +14,17 @@ export interface EmbeddingService {
 }
 
 /**
+ * Narrow contract for query embedding. It is separate from the document
+ * contract so ingestion fakes and callers are unaffected and the retrieval
+ * service cannot accidentally embed documents.
+ */
+export interface QueryEmbeddingService {
+  readonly model: string;
+  readonly dimensions: number;
+  embedQuery(text: string): Promise<readonly number[]>;
+}
+
+/**
  * Validates provider output and L2-normalizes every vector. Normalization is
  * required for `gemini-embedding-001` output below 3072 dimensions and keeps
  * cosine indexing consistent for every provider.

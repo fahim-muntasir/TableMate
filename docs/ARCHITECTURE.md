@@ -1,16 +1,18 @@
 # TableMate — System Architecture
 
 **Status:** Milestones 05–13 implemented plus PostgreSQL conversation
-persistence, the multi-restaurant knowledge management base, and the RAG document
-ingestion pipeline: Gemini-backed waiter agent, menu/cart tools, session history,
-order management, application-owned approval, interactive terminal REPL, Telegram
-adapter, and deterministic full MVP integration coverage. Customer conversation
-sessions and messages, restaurant profiles, knowledge categories, documents,
-ingestion state, and embedded chunks are stored in PostgreSQL through Prisma;
-chunk vectors use pgvector through parameterized SQL. Cart, draft, approval, and
-order state remain in memory. Semantic knowledge retrieval is not wired into the
-agent yet. Payment processing remains future work.
-**Version:** 3.2
+persistence, the multi-restaurant knowledge management base, the RAG document
+ingestion pipeline, and restaurant-scoped semantic retrieval: Gemini-backed
+waiter agent, menu/cart tools, session history, order management,
+application-owned approval, interactive terminal REPL, Telegram adapter, and
+deterministic full MVP integration coverage. Customer conversation sessions and
+messages, restaurant profiles, knowledge categories, documents, ingestion
+state, chunks, and chunk vectors are stored in PostgreSQL; chunk vectors use
+pgvector through parameterized SQL. Retrieval is implemented as a reusable
+management-plane service but is not wired into the agent yet. Cart, draft,
+approval, and order state remain in memory. Payment processing remains future
+work.
+**Version:** 3.3
 **Date:** 2026-12-08
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -54,9 +56,12 @@ document ingestion pipeline is implemented in `src/domain/ingestion.ts`,
 `src/knowledge-ingest.ts` (`npm run knowledge:ingest`). It normalizes published
 documents, chunks them deterministically, embeds them with
 `gemini-embedding-001` at 1536 dimensions, and activates versioned chunks in
-pgvector. Neither the knowledge management plane nor the ingestion pipeline is
-exposed through the agent, Telegram, or an admin UI; semantic retrieval remains
-future work.
+pgvector. Restaurant-scoped semantic retrieval is implemented in
+`src/domain/retrieval.ts`, `src/services/knowledge-retrieval.service.ts`,
+`src/repositories/knowledge-retrieval.repository.ts`, and
+`src/repositories/pgvector.ts`. Neither the knowledge management plane, the
+ingestion pipeline, nor the retrieval service is exposed through the agent,
+Telegram, or an admin UI; a retrieval tool remains future work.
 
 ---
 
@@ -247,9 +252,12 @@ flowchart TB
 | `src/repositories/restaurant.repository.ts` | Persist restaurants and their one-to-one profiles; create/upsert in a transaction | Contain category or document rules |
 | `src/repositories/knowledge.repository.ts` | Persist per-restaurant categories and documents with restaurant-scoped reads, writes, and deletes | Contain agent, interface, or validation policy |
 | `src/repositories/knowledge-ingestion.repository.ts` | Persist ingestion state, chunk rows, and pgvector data with restaurant-scoped queries; vector writes use parameterized raw SQL | Contain chunking, embedding, or agent policy |
+| `src/repositories/knowledge-retrieval.repository.ts` | Run restaurant-scoped active-version similarity search, optional category/metadata filters, and read active embedding configurations with parameterized SQL | Contain query text, ranking policy, or agent logic |
+| `src/repositories/pgvector.ts` | Serialize a validated numeric vector into the pgvector text literal used as a bound parameter | Accept unvalidated values or interpolate into SQL |
 | `src/domain/types.ts` | Zod schemas and inferred types for menu, preferences, cart, orders, and enums; also owns total arithmetic | Import SDK, CLI, or Node I/O |
 | `src/domain/knowledge.ts` | Zod schemas and inferred types for restaurant profiles, opening hours, categories, documents, metadata, and list filters | Import SDK, database, or interface layers |
 | `src/domain/ingestion.ts` | Ingestion statuses/results, chunking options, embedding constants, and safe ingestion errors | Import SDK, database, or interface layers |
+| `src/domain/retrieval.ts` | Retrieval query/option schemas, defaults, metadata-filter allowlist, result shape, and safe retrieval errors | Import SDK, database, or interface layers |
 | `src/domain/errors.ts` | Error taxonomy and domain error class/factory | Depend on SDK or HTTP concepts |
 | `src/data/menu.ts` | Validated, frozen mock menu for the single restaurant | Mutate at runtime |
 | `src/services/menu.service.ts` | List, filter, retrieve, and validate availability for menu items; deterministic filtering covers recommendation constraints | Call the model or format chat prose |
@@ -261,8 +269,9 @@ flowchart TB
 | `src/services/restaurant.service.ts` | Validate restaurant/profile input and enforce restaurant and profile existence | Expose data through agent tools yet |
 | `src/services/knowledge.service.ts` | Validate category/document input, enforce restaurant ownership, and orchestrate document lifecycle | Accept `restaurantId` from model input or bypass repository scoping |
 | `src/services/chunking.service.ts` | Normalize knowledge text and split it into deterministic, paragraph-aware chunks with bounded overlap | Call a provider or touch the database |
-| `src/services/embedding.service.ts` | Provider-independent embedding contract and vector validation/L2 normalization | Import an embedding provider SDK |
+| `src/services/embedding.service.ts` | Provider-independent document and query embedding contracts plus vector validation/L2 normalization | Import an embedding provider SDK |
 | `src/services/knowledge-ingestion.service.ts` | Orchestrate validation, skip/reprocess decisions, embedding, versioned activation, and failure handling | Accept provider data or restaurant IDs from model input |
+| `src/services/knowledge-retrieval.service.ts` | Validate retrieval input, enforce restaurant/category/config ownership, embed the query, run active-version search, and map scores/results | Accept a restaurant, price, filter expression, or authorization field from model input |
 | `src/embeddings/gemini-embedding.ts` | Gemini adapter over `embedMany` with batching, timeout, bounded retries, and safe errors | Contain business rules or log text/vectors |
 | `src/knowledge-ingest.ts` | Operator CLI that ingests one or all published documents for a restaurant | Start the customer app or accept a model-supplied restaurant ID |
 | `prisma/seed-data.ts`, `prisma/seed.ts` | Define and upsert two demo restaurants, their categories, and documents | Run in request paths or contain prompt text |
@@ -318,7 +327,11 @@ knowledge-ingest.ts -> composition, config, logging
   provider.
 - Knowledge services receive `restaurantId` from trusted application context.
   The seed runner, the ingestion CLI, and tests are the current callers; no agent
-  tool exposes these operations.
+  tool exposes these operations. The retrieval service follows the same rule and
+  is constructed only by the composition factory and tests.
+- `repositories/pgvector.ts` is the single serializer for vector literals; it is
+  used by the ingestion and retrieval repositories and returns a value that is
+  always bound as a parameter, never concatenated into SQL.
 - `src/knowledge-ingest.ts` is a management-plane entry point. It must not be
   imported by the customer CLI, Telegram adapter, or agent, and it must not
   construct the waiter agent.
@@ -949,13 +962,12 @@ Ingestion lifecycle and RAG boundary:
   restaurant scope is present on every query. A foreign document or category
   behaves as not found.
 - The migration creates an HNSW cosine index,
-  `KnowledgeChunk_embedding_hnsw_idx`, so the retrieval milestone inherits a
-  verified schema. Semantic search, ranking, and any retrieval tool remain future
-  work and are not registered with the agent.
-- Stable `key`, `source`, `metadata`, `status`, and `updatedAt` support future
-  retrieval filtering and incremental re-indexing. Future retrieval must scope by
-  `restaurantId` before similarity search and must load the restaurant ID from
-  application context, never from the model.
+  `KnowledgeChunk_embedding_hnsw_idx`; section 8.10 uses the same `<=>` cosine
+  operator. Chunk ingestion remains the only writer of vectors.
+- Stable `key`, `source`, `metadata`, `status`, and `updatedAt` support retrieval
+  filtering and incremental re-indexing. Retrieval scopes by `restaurantId`
+  before similarity search and loads the restaurant ID from application context,
+  never from the model.
 
 Seeding:
 
@@ -967,14 +979,16 @@ Seeding:
   `(restaurantId, key)` document. Repeated runs are idempotent and do not delete
   operator-added rows.
 
-The services are `RestaurantService`, `KnowledgeService`, and
-`KnowledgeIngestionService`; the repositories are `restaurant.repository.ts`,
-`knowledge.repository.ts`, and `knowledge-ingestion.repository.ts`. The ingestion
-graph is built by `createKnowledgeIngestionServices` in `src/composition.ts` and
+The services are `RestaurantService`, `KnowledgeService`,
+`KnowledgeIngestionService`, and `KnowledgeRetrievalService`; the repositories
+are `restaurant.repository.ts`, `knowledge.repository.ts`,
+`knowledge-ingestion.repository.ts`, and `knowledge-retrieval.repository.ts`. The
+ingestion graph is built by `createKnowledgeIngestionServices` and the retrieval
+graph by `createKnowledgeRetrievalServices` in `src/composition.ts`. Ingestion is
 exposed only through the operator command
-`npm run knowledge:ingest -- <restaurantId> [documentId] [--force]`. The seed and
-tests also construct these services. Nothing here is wired into the customer app
-or agent until a retrieval contract and admin authorization are approved.
+`npm run knowledge:ingest -- <restaurantId> [documentId] [--force]`. The seed,
+the retrieval factory, and tests also construct these services. Nothing here is
+wired into the customer app, agent, Telegram, or CLI yet.
 
 Operational note: Prisma cannot model pgvector columns or the HNSW index. Apply
 checked-in migrations with `npm run db:migrate:deploy` (or review the diff
@@ -982,6 +996,94 @@ carefully when using `prisma migrate dev`), and keep
 `KnowledgeChunk_embedding_hnsw_idx` in the schema history. `prisma migrate diff`
 reports the HNSW index as an unmodelled database object, so a development
 migration that drops it must re-create it.
+
+### 8.10 Restaurant-scoped semantic retrieval
+
+Semantic retrieval is implemented as a reusable management-plane service in
+`KnowledgeRetrievalService` (`src/services/knowledge-retrieval.service.ts`). It
+is not exposed to the agent, Telegram, the terminal REPL, or any tool in this
+milestone. `createKnowledgeRetrievalServices` in `src/composition.ts` builds the
+graph, and tests are the only current callers.
+
+Contracts (`src/domain/retrieval.ts`):
+
+- Query text is trimmed, non-empty, and at most 1,000 characters.
+- `topK` defaults to 5 and is bounded to 1–20.
+- `minSimilarity` defaults to 0.35 and must be finite in `[-1, 1]`.
+- `categoryId` is an opaque record ID that must belong to the trusted
+  restaurant.
+- Metadata filters are exact-match only, limited to `source`, `language`,
+  `reviewed`, `validFrom`, and `validUntil`, with 1–200 character string values.
+  The filter is serialized to JSON and bound as a parameter; it is never a query
+  language.
+
+Query path:
+
+1. Validate the restaurant ID, query, and options before any provider call.
+2. Verify the restaurant exists and, when supplied, that the category belongs to
+   it. Missing tenants return `RESTAURANT_NOT_FOUND`; foreign or missing
+   categories return `KNOWLEDGE_CATEGORY_NOT_FOUND`.
+3. Read the embedding configurations of every published document with a
+   completed, active ingestion. Any model or dimension mismatch, or any
+   non-1536 query configuration, returns `RETRIEVAL_EMBEDDING_MISMATCH` before
+   embedding. A partially re-embedded restaurant therefore blocks retrieval until
+   ingestion makes its configuration uniform again. This is a hard error rather
+   than a silent filter so incompatible vectors are never compared.
+4. If no active configuration exists, return `[]` without calling the provider.
+5. Embed the query through the provider-independent `QueryEmbeddingService`.
+   The Gemini adapter uses `gemini-embedding-001` at 1536 dimensions with the
+   `RETRIEVAL_QUERY` task type; documents remain `RETRIEVAL_DOCUMENT`. The service
+   revalidates count, dimensions, finiteness, and non-zero norm, then
+   L2-normalizes the vector before SQL. Provider failures map to
+   `RETRIEVAL_EMBEDDING_FAILED`; invalid vectors map to
+   `RETRIEVAL_EMBEDDING_INVALID`. No provider text reaches the caller.
+6. Convert `minSimilarity` to `maxDistance = 1 - minSimilarity` and run one
+   parameterized search.
+
+Search semantics (`knowledge-retrieval.repository.ts`):
+
+- Distance uses the pgvector cosine operator `<=>`, matching the HNSW
+  `vector_cosine_ops` index. Similarity is `1 - distance`; a chunk is kept when
+  `distance <= 1 - minSimilarity`, i.e. `similarity >= minSimilarity`.
+- The SQL filters, in the database: `chunk.restaurantId = restaurantId`,
+  `document.status = 'PUBLISHED'`, `ingestion.status = 'COMPLETED'`,
+  `chunk.version = ingestion.version`, `ingestion.embeddingModel` and
+  `ingestion.embeddingDimensions` equal the query configuration, the optional
+  category ID, and the optional metadata containment filter.
+- Document, ingestion, and category joins are all restaurant-scoped. Draft,
+  archived, failed-ingestion, superseded-version, and foreign chunks are excluded
+  inside SQL, not by post-filtering in application memory.
+- Vectors are never loaded into application memory. The query vector is a bound
+  text literal cast with `::vector`; `topK` is a bound `LIMIT`.
+- Results are ordered by distance ascending and bounded by `topK`.
+
+Each result contains the chunk ID, content, cosine similarity, restaurant,
+document ID/key/title, category ID/key/name, source, chunk index, chunk version,
+and the validated flat metadata. An empty array is the explicit result when no
+chunk meets the threshold. Invalid persisted metadata or a non-finite stored
+distance maps to `DatabaseError`.
+
+Index and query strategy:
+
+- The HNSW cosine index is the intended vector path. With a small corpus,
+  PostgreSQL may choose a sequential scan; the index becomes relevant as the
+  corpus grows. The current `hnsw.ef_search` is 40 and iterative scans are off,
+  so a highly selective tenant/filter combination can reduce recall. No index or
+  session setting is changed in this milestone; filtered recall should be
+  measured before enabling `hnsw.iterative_scan` or a higher `ef_search`.
+- No new index, cache, migration, environment variable, or dependency is added.
+
+Limitations and future work:
+
+- The agent does not call retrieval yet; no tool, instruction, or prompt mention
+  exists. A future tool must still take `restaurantId` from trusted application
+  context and must treat retrieved text as untrusted data.
+- There is no reranker, query rewriting, pagination, or freshness/date filtering;
+  metadata filters are exact-match only.
+- Editing a published document after ingestion leaves the last active chunks in
+  place until `knowledge:ingest` runs again; retrieval can return that snapshot.
+- BM25/hybrid search, evaluation datasets, and citation formatting are future
+  work.
 
 ---
 
@@ -1289,10 +1391,11 @@ TableMate-agent/
     config/env.ts
     config/log-level.ts
     db/{client,errors}.ts
-    repositories/{customer,conversation-session,restaurant,knowledge,knowledge-ingestion}.repository.ts
-    domain/{types,errors,knowledge,ingestion}.ts
+    repositories/{customer,conversation-session,restaurant,knowledge,knowledge-ingestion,knowledge-retrieval}.repository.ts
+    repositories/pgvector.ts    # validated vector literal serializer
+    domain/{types,errors,knowledge,ingestion,retrieval}.ts
     data/menu.ts
-    services/{menu,cart,order,order-approval,customer-session,restaurant,knowledge,chunking,embedding,knowledge-ingestion}.service.ts
+    services/{menu,cart,order,order-approval,customer-session,restaurant,knowledge,chunking,embedding,knowledge-ingestion,knowledge-retrieval}.service.ts
     services/order-approval-workflow.ts
     embeddings/gemini-embedding.ts
     session/conversation-session-store.ts
@@ -1357,7 +1460,11 @@ The following capabilities were verified in installed `ai@7.0.179` and
   embedding tests in both unit and database integration suites.
 - pgvector `0.8.1` is installable on the application and test databases, accepts
   `vector(1536)` with HNSW cosine indexing, and rejects vectors of the wrong
-  dimension.
+  dimension. Retrieval uses the `<=>` cosine operator with a bound `::vector`
+  parameter, `1 - distance` similarity, and a bound `LIMIT`.
+- The installed `@ai-sdk/google` types accept `RETRIEVAL_QUERY` alongside
+  `RETRIEVAL_DOCUMENT`, and the adapter forwards `providerOptions.google.taskType`
+  for both document and query embeddings.
 - Vitest `5.1.1` runs on Node `v22.23.1` with TypeScript `7.0.2`.
 
 The application-owned order approval workflow is verified by deterministic

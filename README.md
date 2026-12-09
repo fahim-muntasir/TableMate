@@ -16,9 +16,10 @@ an application-owned order approval flow, an interactive terminal experience, a
 Telegram long-polling adapter with per-user sessions, and end-to-end MVP
 integration coverage. Restaurant profiles, categories, documents, ingestion
 state, and embedded chunks are stored in PostgreSQL with tenant isolation and a
-repeatable seed. Semantic knowledge retrieval is not wired into the agent. Cart,
-draft, approval, and order state remain in memory. Payment processing is not
-implemented.
+repeatable seed. A restaurant-scoped semantic retrieval service over those
+vectors is also implemented, but it is not exposed to the agent or any interface
+yet. Cart, draft, approval, and order state remain in memory. Payment processing
+is not implemented.
 
 Implemented; automated test coverage is in place:
 
@@ -40,6 +41,12 @@ Implemented; automated test coverage is in place:
 - versioned ingestion state with skip-on-unchanged-content, forced reprocessing,
   bounded retries and timeouts, safe failure codes, stale-run takeover, and
   tenant-scoped chunk reads,
+- a reusable, restaurant-scoped semantic retrieval service that validates a
+  query and options, embeds the query with the `RETRIEVAL_QUERY` task type,
+  searches active published chunks with pgvector cosine distance, applies
+  bounded top-K and a minimum similarity, supports category and allowlisted
+  exact-match metadata filters, and returns structured cited results without
+  exposing retrieval to the agent,
 - a structured JSON-lines logger with redaction,
 - a terminal REPL with a generated customer session, `/help` and `/exit`,
   Ctrl+C/EOF handling, and safe model-error messages,
@@ -143,7 +150,8 @@ Ingestion calls the embedding provider and may incur cost. Without a document
 ID it processes every `PUBLISHED` document for the restaurant. Unchanged content
 and pipeline settings are skipped. A failed attempt keeps the previous chunks
 active and is reported with a safe error code; rerun the command to retry.
-Semantic search is not exposed yet.
+Semantic retrieval is implemented as a service but is not exposed to the agent or
+any interface yet.
 
 For the test suite, create a dedicated database whose name ends in `_test` and
 set `TEST_DATABASE_URL` in `.env`. The suite applies migrations to it
@@ -264,11 +272,14 @@ src/
   repositories/restaurant.repository.ts Restaurant and profile persistence
   repositories/knowledge.repository.ts Restaurant-scoped category/document persistence
   repositories/knowledge-ingestion.repository.ts Ingestion state, chunks, and pgvector writes
+  repositories/knowledge-retrieval.repository.ts Restaurant-scoped active-version vector search
+  repositories/pgvector.ts Validated vector-literal serialization
   data/menu.ts        Validated, frozen BDT mock menu
   domain/types.ts     Zod schemas and inferred domain types
   domain/errors.ts    Domain error taxonomy and safe messages
   domain/knowledge.ts Restaurant, profile, category, and document schemas
   domain/ingestion.ts Ingestion statuses, chunking options, and safe errors
+  domain/retrieval.ts Retrieval query/options, metadata allowlist, and safe errors
   services/menu.service.ts Deterministic menu reads and filtering
   services/cart.service.ts Deterministic session-scoped cart operations
   services/customer-session.service.ts Customer-to-active-session policy
@@ -277,6 +288,7 @@ src/
   services/chunking.service.ts Deterministic normalization and chunking
   services/embedding.service.ts Provider-independent embedding contract
   services/knowledge-ingestion.service.ts Ingestion lifecycle and versioning
+  services/knowledge-retrieval.service.ts Restaurant-scoped semantic query and ranking
   embeddings/gemini-embedding.ts Gemini embedding adapter
   services/order.service.ts Order snapshots, validation, confirmation, cancellation
   services/order-approval.service.ts One-use application grants
@@ -313,7 +325,7 @@ tests/
   unit/data/          Mock menu tests
   unit/domain/        Domain validation and error tests
   unit/logging/       Logger tests
-  unit/services/      Service and ingestion orchestration tests
+  unit/services/      Service, ingestion, and retrieval orchestration tests
   unit/embeddings/    Gemini embedding adapter tests with mock models
   unit/session/       Conversation-session isolation tests
   unit/agent/tools/   Tool contract and envelope tests
@@ -321,7 +333,7 @@ tests/
   cli/                CLI rendering and REPL tests
   integration/agent/  Mock-model tool execution tests
   integration/cli/    Mock-model customer workflows through the REPL
-  integration/db/     PostgreSQL persistence, knowledge, ingestion, seed, concurrency, and failure tests
+  integration/db/     PostgreSQL persistence, knowledge, ingestion, retrieval, seed, concurrency, and failure tests
   integration/telegram/ Mock-model Telegram continuity and isolation tests
 ```
 

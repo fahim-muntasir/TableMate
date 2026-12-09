@@ -1,15 +1,17 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 01–13 complete through the interactive CLI, deterministic order approval, full MVP integration testing, and the Telegram bot adapter; PostgreSQL conversation persistence, the multi-restaurant knowledge management base, and the RAG document ingestion pipeline are implemented; semantic knowledge retrieval and payments remain unimplemented.**
+> **Status: Milestones 01–13 complete through the interactive CLI, deterministic order approval, full MVP integration testing, and the Telegram bot adapter; PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, and restaurant-scoped semantic retrieval are implemented; the retrieval agent tool and payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
 > approval state machine, interactive terminal UI, Telegram long-polling adapter,
 > Prisma/PostgreSQL customer conversation persistence, multi-restaurant
-> restaurant/knowledge persistence with a repeatable seed, and chunk/embedding
-> ingestion into pgvector are implemented.
-> Semantic knowledge retrieval is not wired into the agent. Payment processing
-> remains unimplemented. Do not start later tasks without explicit approval.
+> restaurant/knowledge persistence with a repeatable seed, chunk/embedding
+> ingestion into pgvector, and a reusable restaurant-scoped semantic retrieval
+> service are implemented.
+> Semantic retrieval is not wired into the agent or any interface. Payment
+> processing remains unimplemented. Do not start later tasks without explicit
+> approval.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -52,7 +54,7 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after the knowledge ingestion integration (2026-12-08):
+Verified after the semantic retrieval integration (2026-12-08):
 
 - `package.json` is ESM (`"type": "module"`) with scripts for `dev`,
   `dev:telegram`, `build`, `start`, `telegram`, `typecheck`, `test`,
@@ -89,12 +91,16 @@ Verified after the knowledge ingestion integration (2026-12-08):
   (`domain/ingestion.ts`, `services/chunking.service.ts`,
   `services/embedding.service.ts`, `services/knowledge-ingestion.service.ts`,
   `repositories/knowledge-ingestion.repository.ts`,
-  `embeddings/gemini-embedding.ts`), the management-plane entry point
+  `embeddings/gemini-embedding.ts`), the retrieval contracts and graph
+  (`domain/retrieval.ts`, `services/knowledge-retrieval.service.ts`,
+  `repositories/knowledge-retrieval.repository.ts`,
+  `repositories/pgvector.ts`), the management-plane entry point
   (`knowledge-ingest.ts`), the tool layer, PostgreSQL-backed conversation
   history (`session/conversation-session-store.ts`), the interactive REPL and
   cart renderer, and the Telegram adapter (`telegram/session-registry.ts`,
   `telegram/message-handler.ts`, `telegram/bot.ts`, `telegram/main.ts`).
-  Payment processing and semantic knowledge retrieval are not implemented.
+  Payment processing is not implemented. Semantic retrieval is implemented as a
+  management-plane service and is not wired into the agent, Telegram, or CLI.
 - `prisma/seed.ts` and `prisma/seed-data.ts` define and upsert two independent
   demo restaurants, their profiles, categories, and documents. Seeding is
   idempotent and separate from prompts and production logic.
@@ -118,8 +124,13 @@ Verified after the knowledge ingestion integration (2026-12-08):
   PostgreSQL integration tests for vector dimensions, HNSW index presence,
   skip/reprocess behavior, failure preservation, duplicate positions, invalid
   dimensions, tenant isolation, concurrent runs, stale activation, cascade
-  deletion, and the ingestion status. Database test files run serially because
-  they share one test database.
+  deletion, and the ingestion status. Retrieval adds strict query/option schema
+  tests, service validation/error-mapping tests, query task-type adapter tests,
+  and PostgreSQL integration tests for ranking, thresholds, top-K, category and
+  metadata filters, published-only visibility, draft/archive exclusion, failed
+  ingestion, active versions, empty knowledge bases, tenant isolation, foreign
+  categories, model mismatch, and query failure. Database test files run serially
+  because they share one test database.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`. It
   includes `src/`, `tests/`, `prisma/`, `prisma7.config.ts`, and
   `vitest.config.ts`. `tsconfig.build.json` emits `dist/` from `src/`.
@@ -145,11 +156,12 @@ the repository or in the installed package's type definitions.
 - One fictional customer-facing restaurant with mock menu data. The menu is not
   restaurant-scoped yet.
 - A separate multi-restaurant knowledge management plane exists for restaurant
-  profiles, categories, documents, ingestion state, and embedded chunks. It is
-  persisted in PostgreSQL (chunk vectors in pgvector) and is not exposed to the
-  agent, Telegram, or an admin UI yet. Ingestion runs only through the operator
-  command. Tenant isolation is mandatory for every knowledge and ingestion
-  operation.
+  profiles, categories, documents, ingestion state, embedded chunks, and
+  semantic retrieval. It is persisted in PostgreSQL (chunk vectors in pgvector)
+  and is not exposed to the agent, Telegram, CLI, or an admin UI yet. Ingestion
+  runs only through the operator command, and retrieval is constructed only by
+  composition/tests. Tenant isolation is mandatory for every knowledge, ingestion,
+  and retrieval operation.
 - The terminal interface uses one customer session per process. The Telegram
   interface maps each Telegram user to an independent session in the same
   process. The store API must stay session-scoped so isolation can be tested.
@@ -253,12 +265,15 @@ src/
     restaurant.repository.ts   Restaurant and profile persistence
     knowledge.repository.ts    Restaurant-scoped categories and documents
     knowledge-ingestion.repository.ts Ingestion state, chunks, and pgvector writes
+    knowledge-retrieval.repository.ts Active-version similarity search
+    pgvector.ts                Validated vector-literal serialization
   domain/
     types.ts                   Shared domain types
     money.ts                   Integer minor-unit helpers and formatting
     errors.ts                  Domain error taxonomy
     knowledge.ts               Restaurant/knowledge Zod schemas and types
     ingestion.ts               Ingestion status, chunking, and embedding contracts
+    retrieval.ts               Retrieval query/options, filters, and safe errors
   data/
     menu.ts                    Mock menu for the single restaurant
   services/
@@ -272,6 +287,7 @@ src/
     chunking.service.ts        Normalization and deterministic chunking
     embedding.service.ts       Provider-independent embedding contract
     knowledge-ingestion.service.ts Ingestion lifecycle and version activation
+    knowledge-retrieval.service.ts Restaurant-scoped semantic query and ranking
     order-draft.service.ts
     confirmation.service.ts
     order.service.ts
@@ -325,6 +341,7 @@ composition -> agent, services, session, repositories, db, config
 services -> domain, data, session, repositories (types), db (safe errors), Zod
 session -> repositories (types), Vercel AI SDK (ModelMessage only)
 repositories -> db, generated Prisma client, domain types
+repositories/pgvector.ts -> no application layer (validated serializer only)
 db -> generated Prisma client, @prisma/adapter-pg
 agent -> domain, services, session, db (safe error types), Vercel AI SDK, Google provider, Zod
 embeddings -> services (embedding contract), domain, Vercel AI SDK, Google provider
@@ -350,14 +367,13 @@ Rules:
   imported by the customer CLI, Telegram, or agent, and it must not construct
   the waiter agent.
 - `repositories/` must not import `src/agent`, `src/cli`, or `src/telegram`.
-  Prisma queries belong here, not in services or tools. Knowledge and ingestion
-  repository reads, updates, and deletes must include `restaurantId` in the
-  query. Raw SQL is allowed only for the pgvector column and ingestion row locks,
-  and must use parameterized statements.
-- Knowledge and ingestion services receive `restaurantId` only from trusted
-  application context. No knowledge tool is registered in this milestone; a
-  future tool must not accept a restaurant, price, or authorization field from
-  the model.
+  Prisma queries belong here, not in services or tools. Knowledge, ingestion, and
+  retrieval repository reads, updates, and deletes must include `restaurantId` in
+  the query. Raw SQL is allowed only for the pgvector column/vectors, similarity
+  search, and ingestion row locks, and must use parameterized statements.
+- Knowledge, ingestion, and retrieval services receive `restaurantId` only from
+  trusted application context. A retrieval tool must not accept a restaurant,
+  price, total, filter expression, or authorization field from the model.
 - `agent/tools/` may import services and domain, but must not contain business
   rules.
 - Database access is application infrastructure. Do not read `process.env` or
@@ -445,11 +461,23 @@ servers, Docker, or multi-agent frameworks to the MVP.
   persistence and dimensions, HNSW index presence, tenant-scoped chunk reads,
   duplicate chunk positions, invalid dimensions, cascade deletion, concurrent
   runs, and stale activation.
+- Retrieval needs unit tests for query/option/filter validation, validation order,
+  missing restaurant and foreign category handling, model/dimension mismatch,
+  query-vector validation, score conversion, empty results, and safe provider
+  failure mapping. It needs PostgreSQL tests for relevant and irrelevant ranking,
+  top-K, thresholds, category and metadata filters, published-only visibility,
+  draft/archived/failed-ingestion exclusion, active-version-only results, empty
+  knowledge bases, tenant isolation, foreign categories, configuration mismatch,
+  and parameterized query behavior.
+- Every retrieval test that touches PostgreSQL must prove tenant isolation with
+  identical vectors in two restaurants and must prove that filtering happens in
+  SQL rather than in application memory.
 - Embedding tests use `MockEmbeddingModelV4` from `ai/test` and must not call a
   live provider. They must prove batch ordering, dimension/task-type forwarding,
-  vector validation, and that provider error text never escapes. Retry and
-  timeout behavior is delegated to the AI SDK; verify the options against the
-  installed types rather than simulating network timing.
+  vector validation, query `RETRIEVAL_QUERY` forwarding, and that provider error
+  text never escapes. Retry and timeout behavior is delegated to the AI SDK;
+  verify the options against the installed types rather than simulating network
+  timing.
 - Agent orchestration tests use `MockLanguageModelV4` from `ai/test`. They must
   not call a live model.
 - Tests must be deterministic. Use an injectable clock, fixed IDs, and explicit

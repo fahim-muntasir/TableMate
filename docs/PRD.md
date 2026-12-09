@@ -2,10 +2,12 @@
 
 **Status:** Approved scope; Milestones 01–13 implemented, with deterministic
 menu, cart, order, approval, CLI, Telegram adapter, full MVP integration
-coverage, and PostgreSQL conversation persistence complete. Payment processing
+coverage, PostgreSQL conversation persistence, the multi-restaurant knowledge
+management base, RAG ingestion, and a restaurant-scoped semantic retrieval
+service complete. The agent has no retrieval tool yet. Payment processing
 remains out of scope.
-**Version:** 1.5
-**Date:** 2026-12-02
+**Version:** 1.6
+**Date:** 2026-12-09
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -110,11 +112,13 @@ administrators are not users of the MVP.
 - N-08: No production-scale infrastructure (cache, queue, container). PostgreSQL
   is used for customer conversation persistence and the restaurant knowledge
   management base.
-- N-09: No recommendation model training or vector search.
+- N-09: No recommendation model training. Vector search is limited to the
+  management-plane knowledge retrieval service; the agent does not call it.
 - N-10: No nutritional or medical guarantees.
 - N-11: The multi-restaurant knowledge management plane has no admin UI or
-  authentication layer. Document ingestion and vector storage exist, but the MVP
-  has no semantic search or agent retrieval integration.
+  authentication layer. Document ingestion, vector storage, and restaurant-scoped
+  semantic retrieval exist, but the MVP has no agent retrieval integration or
+  retrieval tool.
 
 ---
 
@@ -136,7 +140,9 @@ administrators are not users of the MVP.
 - A management-plane knowledge base for restaurant profiles, categories, and
   documents with multi-restaurant tenant isolation and repeatable seed data,
   plus an operator-run ingestion pipeline that chunks and embeds published
-  documents into pgvector. Retrieval is not exposed to the agent in the MVP.
+  documents into pgvector and a management-plane semantic retrieval service with
+  tenant-scoped ranking and filters. Retrieval is not exposed to the agent in the
+  MVP.
 - Explicit human confirmation through an application-owned terminal or Telegram
   prompt.
 - Structured logging to stderr and chat output to stdout.

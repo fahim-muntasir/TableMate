@@ -6,6 +6,7 @@ import {
   IngestionError,
   type KnowledgeIngestionStatus,
 } from '../domain/ingestion.js';
+import { toVectorLiteral } from './pgvector.js';
 
 export interface KnowledgeDocumentIngestionRecord {
   readonly id: string;
@@ -198,14 +199,7 @@ function toChunkRecord(row: ChunkRow): KnowledgeChunkRecord {
   return { ...row };
 }
 
-/**
- * pgvector accepts a bracketed list. Values were validated and normalized
- * before this point; the cast is applied in SQL, never interpolated.
- */
-function toVectorLiteral(vector: readonly number[]): string {
-  return `[${vector.map((value) => String(value)).join(',')}]`;
-}
-
+/** JSONB parameters are pre-serialized; `null` stays SQL NULL. */
 function metadataParameter(value: unknown): string | null {
   return value === null || value === undefined ? null : JSON.stringify(value);
 }

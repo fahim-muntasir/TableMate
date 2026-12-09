@@ -1,9 +1,10 @@
 # TableMate — Testing Strategy
 
 **Status:** Approved; Milestones 05–13 agent, session, cart, order approval,
-interactive CLI, Telegram, and PostgreSQL persistence tests are implemented.
-**Version:** 1.7
-**Date:** 2026-12-02
+interactive CLI, Telegram, and PostgreSQL persistence tests are implemented,
+along with knowledge management, ingestion, and semantic retrieval tests.
+**Version:** 1.8
+**Date:** 2026-12-08
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TECHNICAL_DECISIONS.md`
@@ -145,8 +146,11 @@ approved and installed.
 | `tests/integration/db/seed.integration.test.ts` | two-restaurant seed contents, idempotent re-runs, stable IDs, tamper restoration, and preservation of operator-added documents |
 | `tests/unit/services/chunking.test.ts` | normalization, deterministic paragraph/sentence/hard split, overlap, headings, short/empty documents, and maximum bounds |
 | `tests/unit/services/knowledge-ingestion.service.test.ts` | skip on unchanged content, reprocessing on change/force/config change, failed-attempt preservation and retry, concurrent-run rejection, version conflict, validation, status, and chunk listing |
-| `tests/unit/embeddings/gemini-embedding.test.ts` | provider-independent vector validation and L2 normalization, batch ordering, dimensions/task-type forwarding, empty input, invalid vectors, and safe provider failures |
+| `tests/unit/embeddings/gemini-embedding.test.ts` | provider-independent vector validation and L2 normalization, batch ordering, dimensions/task-type forwarding, empty input, invalid vectors, safe provider failures, and query embedding with `RETRIEVAL_QUERY` |
 | `tests/integration/db/knowledge-ingestion.integration.test.ts` | pgvector persistence and 1536 dimensions, scientific-notation components, HNSW index presence, the `NOT NULL` vector column, skip/reprocess versions, failure preservation, tenant isolation, duplicate positions, wrong dimensions, cascade deletion, concurrent runs, and stale activation |
+| `tests/unit/domain/retrieval.test.ts` | strict query/option/metadata schemas, query and top-K bounds, finite similarity range, unknown keys, empty filters, defaults, and safe error messages |
+| `tests/unit/services/knowledge-retrieval.service.test.ts` | validation order, no provider call on invalid input/missing tenant/foreign category, model/dimension mismatch, defaults, normalized vector forwarding, provider/invalid-vector mapping, score conversion, metadata mapping, empty results, and database-error passthrough |
+| `tests/integration/db/knowledge-retrieval.integration.test.ts` | real pgvector ranking and similarity, empty KB, top-K, thresholds, category and metadata filters, published-only visibility, draft/archive exclusion, failed-ingestion hide/retry, active-version-only, tenant isolation, missing/malformed tenants, foreign categories, model mismatch, provider failure, and repository-level scoping |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -508,6 +512,25 @@ embedding service against PostgreSQL with pgvector. It verifies:
 | Concurrency | A second run while the first is embedding returns `INGESTION_ALREADY_RUNNING`; the first completes |
 | Stale activation | Activation with an outdated expected version fails with `INGESTION_VERSION_CONFLICT` and leaves no partial chunks |
 | Cascades | Deleting a document removes its ingestion row and chunks |
+
+### 7.9 Knowledge retrieval integration
+
+`tests/integration/db/knowledge-retrieval.integration.test.ts` uses the real
+PostgreSQL repositories, the retrieval service, the ingestion service, and a
+deterministic fake embedding service with exact basis vectors. It verifies:
+
+| Scenario | Deterministic assertions |
+| --- | --- |
+| Ranking | A cosine-identical chunk ranks first with similarity near 1; a 0.6-similarity chunk ranks second; all structured fields and metadata are returned |
+| Empty results | An unrelated query above the default threshold returns `[]`; an empty knowledge base returns `[]` without a provider call |
+| Top-K and threshold | `minSimilarity` includes/excludes chunks at known cosine values; `topK` bounds the result count |
+| Category filter | The requested category is validated and only its chunks are returned |
+| Metadata filter | Exact-match containment returns only matching chunks; a quote/`OR 1=1` value returns `[]` without a SQL error |
+| Visibility | Draft and archived documents are excluded although their chunks remain; a failed ingestion hides the document and a successful retry restores it |
+| Active version | After reprocessing, only version 2 is returned; a manually inserted stale version is excluded by the SQL version join |
+| Tenant isolation | Identical vectors in two restaurants return only the caller's document; repository config/search reads stay scoped |
+| Errors | Missing/malformed tenants, foreign categories, model/dimension mismatch, and provider failure map to their documented safe codes |
+| Parameterization | The query vector, category, metadata JSON, and `LIMIT` are bound parameters; the search uses `<=>` cosine distance |
 
 ---
 
