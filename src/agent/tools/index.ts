@@ -26,6 +26,14 @@ export {
   type OrderToolSet,
 } from './order.tools.js';
 export {
+  createKnowledgeTools,
+  searchRestaurantKnowledgeParameters,
+  type KnowledgeSearchData,
+  type KnowledgeSearchResult,
+  type KnowledgeToolOptions,
+  type KnowledgeToolSet,
+} from './knowledge.tools.js';
+export {
   internalToolError,
   runTool,
   toolSuccess,

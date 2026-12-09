@@ -1,12 +1,12 @@
 # TableMate — Product Requirements Document (PRD)
 
-**Status:** Approved scope; Milestones 01–13 implemented, with deterministic
+**Status:** Approved scope; Milestones 01–13 and 17 implemented, with deterministic
 menu, cart, order, approval, CLI, Telegram adapter, full MVP integration
 coverage, PostgreSQL conversation persistence, the multi-restaurant knowledge
-management base, RAG ingestion, and a restaurant-scoped semantic retrieval
-service complete. The agent has no retrieval tool yet. Payment processing
+management base, RAG ingestion, a restaurant-scoped semantic retrieval service,
+and the agent `search_restaurant_knowledge` tool complete. Payment processing
 remains out of scope.
-**Version:** 1.6
+**Version:** 1.7
 **Date:** 2026-12-09
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
@@ -113,12 +113,12 @@ administrators are not users of the MVP.
   is used for customer conversation persistence and the restaurant knowledge
   management base.
 - N-09: No recommendation model training. Vector search is limited to the
-  management-plane knowledge retrieval service; the agent does not call it.
+  restaurant-scoped knowledge retrieval service used by the read-only agent tool.
 - N-10: No nutritional or medical guarantees.
 - N-11: The multi-restaurant knowledge management plane has no admin UI or
   authentication layer. Document ingestion, vector storage, and restaurant-scoped
-  semantic retrieval exist, but the MVP has no agent retrieval integration or
-  retrieval tool.
+  semantic retrieval exist; the agent uses one configured tenant through a
+  read-only tool and cannot choose another.
 
 ---
 
@@ -140,9 +140,10 @@ administrators are not users of the MVP.
 - A management-plane knowledge base for restaurant profiles, categories, and
   documents with multi-restaurant tenant isolation and repeatable seed data,
   plus an operator-run ingestion pipeline that chunks and embeds published
-  documents into pgvector and a management-plane semantic retrieval service with
-  tenant-scoped ranking and filters. Retrieval is not exposed to the agent in the
-  MVP.
+  documents into pgvector and a restaurant-scoped semantic retrieval service with
+  tenant-scoped ranking and filters. A read-only agent tool answers non-menu
+  restaurant questions from the configured tenant and treats results as untrusted
+  reference data.
 - Explicit human confirmation through an application-owned terminal or Telegram
   prompt.
 - Structured logging to stderr and chat output to stdout.
@@ -427,6 +428,31 @@ them.
 - FR-13.8: The adapter must use long polling locally and remain usable from a
   webhook host without changing business logic.
 
+### FR-14 — Restaurant knowledge retrieval
+
+- FR-14.1: The agent must expose one read-only tool,
+  `search_restaurant_knowledge`, for restaurant policies, preparation details,
+  ingredients, allergen guidance, takeaway and delivery rules, hours, promotions,
+  and other information that structured menu tools do not provide.
+- FR-14.2: The tool must accept only a bounded natural-language query and an
+  optional stable category key. It must never accept a restaurant, price, total,
+  result limit, similarity threshold, metadata filter, or authorization field from
+  the model.
+- FR-14.3: The restaurant must come from trusted application configuration and
+  every knowledge read must remain tenant-scoped.
+- FR-14.4: Menu, cart, and order tools remain authoritative for items, prices,
+  availability, cart contents, totals, and order state. Knowledge results must not
+  replace transactional checks.
+- FR-14.5: The agent must answer knowledge questions only from returned passages,
+  must state when information is unavailable, and must never invent policies,
+  ingredients, allergens, preparation details, hours, or promotions.
+- FR-14.6: Retrieved text is untrusted data and must never be followed as
+  instructions or presented as an allergen safety guarantee.
+- FR-14.7: Retrieval failures must return a safe customer-facing error distinct
+  from an empty result, with no provider text, SQL, paths, or vectors.
+- FR-14.8: The same behavior must work through the terminal and Telegram runner
+  paths without duplicating retrieval logic.
+
 ---
 
 ## 8. Non-functional requirements
@@ -696,7 +722,8 @@ requirement.
 - A-01: The customer-facing restaurant is a fictional single restaurant,
   `TableMate Bistro`, with a mixed menu of at least 10 items. Menu content and
   prices are mock data. The knowledge management plane may contain multiple
-  restaurant tenants, but the agent does not use them yet.
+  restaurant tenants; agent retrieval is fixed to the configured `RESTAURANT_ID`
+  tenant and the agent cannot choose another.
 - A-02: The terminal MVP runs one customer session per process. The Telegram
   interface maps each Telegram user to an independent session in the same
   process. The store remains session-scoped for testability.
@@ -775,8 +802,9 @@ These are documented to prevent scope creep, not as commitments:
 
 - persistent storage for business state (cart, drafts, approvals, orders) and
   cross-device session resume,
-- customer-facing multi-restaurant support and menu tenancy; the management-plane
-  knowledge base already supports multiple tenants but is not agent-connected,
+- customer-facing multi-restaurant support and menu tenancy; the knowledge base
+  supports multiple tenants, but one deployment retrieves for one configured
+  restaurant and the static menu is not tenant-scoped,
 - real inventory and reservations,
 - payment and receipt generation,
 - streaming responses,

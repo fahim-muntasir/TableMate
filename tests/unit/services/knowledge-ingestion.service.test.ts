@@ -68,6 +68,7 @@ function makeKnowledgeRepository(
 
   return {
     findCategory: async () => null,
+    findCategoryByKey: async () => null,
     listCategories: async () => [],
     upsertCategory: unused,
     createDocument: unused,

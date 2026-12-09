@@ -1,4 +1,5 @@
 import { DomainError, type ToolErrorCode } from '../../domain/errors.js';
+import { RetrievalError } from '../../domain/retrieval.js';
 import type { Logger } from '../../logging/logger.js';
 
 /**
@@ -43,6 +44,20 @@ export function internalToolError(): ToolResult<never> {
   };
 }
 
+const KNOWLEDGE_RETRIEVAL_FAILED_MESSAGE =
+  'Restaurant knowledge is unavailable right now.';
+
+function retrievalFailure(error: RetrievalError): ToolResult<never> {
+  return {
+    ok: false,
+    error: {
+      code: 'KNOWLEDGE_RETRIEVAL_FAILED',
+      message: KNOWLEDGE_RETRIEVAL_FAILED_MESSAGE,
+      retryable: error.retryable,
+    },
+  };
+}
+
 /**
  * Runs one service call and maps its outcome to the envelope. Domain errors are
  * expected failures and keep their safe message; anything else is logged by
@@ -58,6 +73,41 @@ export function runTool<T>(
   } catch (error) {
     if (error instanceof DomainError) {
       return toolFailure(error);
+    }
+
+    logger?.error('tool.unexpected_error', {
+      tool: toolName,
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+
+    return internalToolError();
+  }
+}
+
+/**
+ * Async counterpart to `runTool` for services that call the database or a
+ * provider. Retrieval failures keep their safe code instead of collapsing into
+ * an internal error, so the model can tell the customer the knowledge base is
+ * unavailable rather than claiming a failed search found nothing.
+ */
+export async function runToolAsync<T>(
+  toolName: string,
+  logger: Logger | undefined,
+  operation: () => Promise<T>,
+): Promise<ToolResult<T>> {
+  try {
+    return toolSuccess(await operation());
+  } catch (error) {
+    if (error instanceof DomainError) {
+      return toolFailure(error);
+    }
+    if (error instanceof RetrievalError) {
+      logger?.warn('tool.retrieval_error', {
+        tool: toolName,
+        code: error.code,
+        retryable: error.retryable,
+      });
+      return retrievalFailure(error);
     }
 
     logger?.error('tool.unexpected_error', {

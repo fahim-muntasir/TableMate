@@ -119,10 +119,20 @@ export function createKnowledgeRetrievalService({
         throw new DomainError('RESTAURANT_NOT_FOUND');
       }
 
-      if (parsedOptions.categoryId !== undefined) {
+      let resolvedCategoryId = parsedOptions.categoryId;
+      if (parsedOptions.categoryKey !== undefined) {
+        const category = await knowledgeRepository.findCategoryByKey(
+          id,
+          parsedOptions.categoryKey,
+        );
+        if (category === null) {
+          throw new DomainError('KNOWLEDGE_CATEGORY_NOT_FOUND');
+        }
+        resolvedCategoryId = category.id;
+      } else if (resolvedCategoryId !== undefined) {
         const category = await knowledgeRepository.findCategory(
           id,
-          parsedOptions.categoryId,
+          resolvedCategoryId,
         );
         if (category === null) {
           throw new DomainError('KNOWLEDGE_CATEGORY_NOT_FOUND');
@@ -195,8 +205,8 @@ export function createKnowledgeRetrievalService({
         // Similarity = 1 - cosine distance, so "at least minSimilarity"
         // becomes "at most 1 - minSimilarity" distance in SQL.
         maxDistance: 1 - minSimilarity,
-        ...(parsedOptions.categoryId !== undefined
-          ? { categoryId: parsedOptions.categoryId }
+        ...(resolvedCategoryId !== undefined
+          ? { categoryId: resolvedCategoryId }
           : {}),
         ...(metadataFilters !== undefined ? { metadataFilters } : {}),
       });

@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DomainError, validationError } from '../../../../src/domain/errors.js';
+import { RetrievalError } from '../../../../src/domain/retrieval.js';
 import {
   internalToolError,
   runTool,
+  runToolAsync,
   toolSuccess,
 } from '../../../../src/agent/tools/result.js';
 import type { Logger } from '../../../../src/logging/logger.js';
@@ -122,6 +124,92 @@ describe('runTool', () => {
         message: expect.any(String),
         retryable: true,
       },
+    });
+  });
+});
+
+describe('runToolAsync', () => {
+  it('awaits the operation and returns the success envelope', async () => {
+    await expect(
+      runToolAsync('search_restaurant_knowledge', undefined, async () => ['a']),
+    ).resolves.toEqual({ ok: true, data: ['a'] });
+  });
+
+  it('maps a DomainError to its safe code and message', async () => {
+    await expect(
+      runToolAsync('search_restaurant_knowledge', undefined, async () => {
+        throw new DomainError('KNOWLEDGE_CATEGORY_NOT_FOUND');
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      error: {
+        code: 'KNOWLEDGE_CATEGORY_NOT_FOUND',
+        message: 'That knowledge category does not exist for this restaurant.',
+        retryable: false,
+      },
+    });
+  });
+
+  it('maps a retrieval provider failure to a retryable knowledge error', async () => {
+    const logger = createTestLogger();
+
+    const result = await runToolAsync(
+      'search_restaurant_knowledge',
+      logger,
+      async () => {
+        throw new RetrievalError('RETRIEVAL_EMBEDDING_FAILED');
+      },
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: 'KNOWLEDGE_RETRIEVAL_FAILED',
+        message: 'Restaurant knowledge is unavailable right now.',
+        retryable: true,
+      },
+    });
+    expect(logger.warn).toHaveBeenCalledWith('tool.retrieval_error', {
+      tool: 'search_restaurant_knowledge',
+      code: 'RETRIEVAL_EMBEDDING_FAILED',
+      retryable: true,
+    });
+  });
+
+  it('keeps a retrieval mismatch non-retryable', async () => {
+    const result = await runToolAsync(
+      'search_restaurant_knowledge',
+      undefined,
+      async () => {
+        throw new RetrievalError('RETRIEVAL_EMBEDDING_MISMATCH');
+      },
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: 'KNOWLEDGE_RETRIEVAL_FAILED', retryable: false },
+    });
+  });
+
+  it('hides unexpected error details and logs only the error name', async () => {
+    const logger = createTestLogger();
+
+    const result = await runToolAsync(
+      'search_restaurant_knowledge',
+      logger,
+      async () => {
+        throw new Error('postgres://secret failed at C:\\src\\db.ts');
+      },
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: 'INTERNAL_ERROR', retryable: true },
+    });
+    expect(JSON.stringify(result)).not.toContain('secret');
+    expect(logger.error).toHaveBeenCalledWith('tool.unexpected_error', {
+      tool: 'search_restaurant_knowledge',
+      errorName: 'Error',
     });
   });
 });

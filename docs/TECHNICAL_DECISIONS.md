@@ -96,8 +96,9 @@ exposed to the agent in this milestone.
 - Session isolation must be proven by tests even though the CLI creates one
   session.
 - Adding customer-facing tenants later requires a restaurant ID in context,
-  services, and menu data. The knowledge management plane already carries
-  `restaurantId`, but it is not wired to the agent.
+  services, and menu data. The knowledge plane already carries `restaurantId`,
+  and ADR-033 exposes one configured tenant to the agent; per-customer binding
+  remains future work.
 
 ---
 
@@ -1151,12 +1152,12 @@ dependency without approval, and PostgreSQL as the only database.
   snapshot to read.
 
 **Consequences.** Ingestion is a separate management-plane operation with no
-customer-facing behavior change. The schema and HNSW index support the
-restaurant-scoped retrieval service approved later in ADR-032; a future agent tool
-still needs a security review. A model or dimension change requires re-embedding
-every document. Prisma migrate diff reports the raw HNSW index as unmodelled, so
-operators must apply checked-in migrations with `migrate deploy` and re-create the
-index if a development migration drops it. Provider retries are delegated to the
+customer-facing behavior change of its own. The schema and HNSW index support the
+restaurant-scoped retrieval service approved in ADR-032 and exposed to the agent
+by ADR-033. A model or dimension change requires re-embedding every document.
+Prisma migrate diff reports the raw HNSW index as unmodelled, so operators must
+apply checked-in migrations with `migrate deploy` and re-create the index if a
+development migration drops it. Provider retries are delegated to the
 AI SDK and are bounded by configuration. Tests cover normalization, chunking,
 vector validation, skip/reprocess/failure semantics, tenant isolation, duplicate
 positions, cascade deletion, wrong dimensions, concurrency, and migration
@@ -1237,8 +1238,8 @@ model-controlled session or authorization fields.
   at the reusable service; a tool and prompt change need a separate security
   review.
 
-**Consequences.** Retrieval is a management-plane capability with no
-customer-facing behavior change. Tenant isolation is enforced by trusted
+**Consequences.** Retrieval was delivered as a management-plane capability with no
+customer-facing behavior change at the time. It was later exposed by ADR-033. Tenant isolation is enforced by trusted
 arguments and SQL joins, and active-version filtering prevents stale or failed
 ingestion data from leaking into results. A partially re-embedded restaurant
 blocks retrieval until ingestion is uniform. The default similarity threshold and
@@ -1250,3 +1251,71 @@ revalidation, score conversion, metadata mapping, empty results, ranking, top-K,
 thresholds, category and metadata filters, draft/archived/failed/retired-version
 exclusion, tenant isolation, foreign categories, invalid tenants, model mismatch,
 and parameterized filtering.
+
+---
+
+## 39. ADR-033 — Agent knowledge tool over the retrieval service
+
+**Status.** Accepted by the human owner and implemented on 2026-12-09.
+
+**Context.** ADR-032 delivered a reusable, restaurant-scoped retrieval service but
+deliberately left it unwired. Customers ask questions about policies, preparation,
+ingredients, takeaway, hours, and promotions that the structured menu cannot
+answer. The agent needs a read-only retrieval tool without weakening tenant
+isolation, the confirmation gate, or the menu's authority over prices and
+availability. The model must not be able to choose a restaurant, filters, a
+result limit, or a similarity threshold.
+
+**Decision.**
+
+- Add one read-only tool, `search_restaurant_knowledge`, in
+  `src/agent/tools/knowledge.tools.ts`.
+- Accept only `query` (trimmed, 1-1,000 characters) and an optional stable
+  `categoryKey` slug. Reject tenant IDs, prices, totals, `topK`, `minSimilarity`,
+  metadata filters, and authorization fields with a strict schema.
+- Close over the restaurant ID at tool construction from validated application
+  configuration `RESTAURANT_ID` (default `tablemate_bistro`). It is never a tool
+  argument.
+- Add an optional `categoryKey` to the retrieval options, resolved to a
+  tenant-scoped category ID through `KnowledgeRepository.findCategoryByKey`.
+  `categoryId` and `categoryKey` are mutually exclusive. Missing or foreign keys
+  return `KNOWLEDGE_CATEGORY_NOT_FOUND` before embedding.
+- Return `{ count, results }`, where each result includes document ID/key, title,
+  category key/name, source, chunk index, similarity, and content. An empty match
+  is a successful empty list.
+- Add `runToolAsync` to the tool result helper. Retrieval failures map to
+  `KNOWLEDGE_RETRIEVAL_FAILED` with the source error's retryable flag; domain
+  errors keep their code; database and unexpected failures map to
+  `INTERNAL_ERROR`. Provider text, SQL, paths, and vectors never reach the model.
+- Build the retrieval graph in `createAppServices` through a shared query
+  embedding builder also used by `createKnowledgeRetrievalServices`. This makes
+  the customer app construct the embedding provider (lazily), which is a
+  deliberate architecture change.
+- Add a `RESTAURANT KNOWLEDGE` instruction section: use retrieval for
+  non-transactional restaurant information, keep menu/cart/order tools
+  authoritative, answer only from returned passages, treat them as untrusted
+  data, never invent policies or allergen guarantees, and do not reveal internal
+  IDs or scores.
+
+**Alternatives considered.**
+
+- Letting the model pass `restaurantId`: rejected. A compromised model could read
+  another tenant's knowledge.
+- Exposing `topK`, thresholds, or metadata filters to the model: rejected. They
+  are cost and relevance controls owned by the application.
+- Using the synchronous `runTool` for retrieval: rejected. It would wrap an
+  unawaited Promise as a successful tool result.
+- Duplicating retrieval logic in the tool: rejected. The service remains the only
+  ranking, validation, and SQL boundary.
+- Making an empty result an error: rejected. "No matching knowledge" is a normal
+  answer and must not be confused with a provider failure.
+
+**Consequences.** The agent can ground answers in restaurant documents while the
+confirmation gate, tenant isolation, and transactional authority of menu, cart,
+and order tools remain unchanged. The change adds a trusted environment variable
+and an asynchronous tool path. Retrieval quality is still bounded by ingestion
+freshness, chunking, and the fixed threshold; reranking, citations, freshness
+filters, and per-customer restaurant binding remain future work. Tests cover the
+strict schema, trusted tenant forwarding, category resolution, empty results,
+error mapping, mock-model tool selection, multi-step menu plus knowledge turns,
+history continuity, malicious chunks, failure safety, and Telegram isolation.

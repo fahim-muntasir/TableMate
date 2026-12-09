@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import type { KnowledgeMetadata } from './knowledge.js';
-import { knowledgeRecordIdSchema } from './knowledge.js';
+import {
+  knowledgeKeySchema,
+  knowledgeRecordIdSchema,
+} from './knowledge.js';
 
 /**
  * Semantic retrieval contracts. Retrieval is a management-plane capability in
@@ -71,16 +74,25 @@ export const retrievalQuerySchema = z
     error: `must be at most ${MAX_RETRIEVAL_QUERY_LENGTH} characters`,
   });
 
-export const retrievalOptionsSchema = z.strictObject({
-  topK: z.int().min(1).max(MAX_RETRIEVAL_TOP_K).optional(),
-  /**
-   * Cosine similarity threshold. It is compared against
-   * `1 - (embedding <=> query)`, not against raw cosine distance.
-   */
-  minSimilarity: z.number().finite().min(-1).max(1).optional(),
-  categoryId: knowledgeRecordIdSchema.optional(),
-  metadataFilters: retrievalMetadataFiltersSchema.optional(),
-});
+export const retrievalOptionsSchema = z
+  .strictObject({
+    topK: z.int().min(1).max(MAX_RETRIEVAL_TOP_K).optional(),
+    /**
+     * Cosine similarity threshold. It is compared against
+     * `1 - (embedding <=> query)`, not against raw cosine distance.
+     */
+    minSimilarity: z.number().finite().min(-1).max(1).optional(),
+    /** Opaque internal category record ID, scoped to the restaurant. */
+    categoryId: knowledgeRecordIdSchema.optional(),
+    /** Stable, human-readable category key resolved to an ID by the service. */
+    categoryKey: knowledgeKeySchema.optional(),
+    metadataFilters: retrievalMetadataFiltersSchema.optional(),
+  })
+  .refine(
+    (value) =>
+      value.categoryId === undefined || value.categoryKey === undefined,
+    { error: 'categoryId and categoryKey cannot be used together' },
+  );
 
 export type RetrievalOptions = z.infer<typeof retrievalOptionsSchema>;
 

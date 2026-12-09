@@ -1,11 +1,13 @@
 # TableMate — Implementation Plan
 
-**Status:** Approved. Milestones 05–12 are implemented, including the Gemini
-provider, order approval workflow, interactive terminal, and full MVP
-integration tests. Historical tasks below describe the original plan and may be
-superseded by approved milestone decisions.
-**Version:** 1.4
-**Date:** 2026-11-24
+**Status:** Approved. Milestones 05–13 and 17–18 are implemented, including the
+Gemini provider, order approval workflow, interactive terminal, Telegram adapter,
+PostgreSQL persistence, multi-restaurant knowledge management, ingestion,
+restaurant-scoped semantic retrieval, and the agent knowledge tool. Historical
+tasks below describe the original plan and may be superseded by approved
+milestone decisions.
+**Version:** 1.5
+**Date:** 2026-12-09
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -1251,18 +1253,68 @@ any interface.
 - Existing suites remain green; `npm run typecheck`, `npm test`, and
   `npm run build` pass.
 
-Deliberately out of scope: a retrieval agent tool, prompt or instruction changes,
-query rewriting/reranking, hybrid search, evaluation sets, restaurant-scoped
-menus, admin UI, and payment processing.
+Deliberately out of scope for Milestone 17 (the agent tool arrived in Milestone
+18): a retrieval agent tool, prompt or instruction changes, query
+rewriting/reranking, hybrid search, evaluation sets, restaurant-scoped menus,
+admin UI, and payment processing.
 
 ---
 
-## 24. Recommended next milestone
+## 24. Milestone 18 — Agent knowledge retrieval tool
 
-Design and approve the first knowledge-retrieval agent tool and its evaluation
-set. The service and index now exist. The next milestone must register a single
-read-only tool that takes only a query and optional bounded category/metadata
-hints, receives `restaurantId` from trusted session context, treats retrieved text
-as untrusted data, cites stable document IDs/keys, and does not claim allergen
-safety. It should also define evaluation queries and success criteria before the
-tool is enabled in customer conversations.
+**Status:** Implemented and verified on 2026-12-09.
+
+**Goal:** Connect the existing restaurant-scoped retrieval service to the agent
+through a single read-only tool, with grounding instructions and no weakening of
+tenant isolation or transactional authority.
+
+**Changes:**
+
+- Add `src/agent/tools/knowledge.tools.ts` with
+  `search_restaurant_knowledge`. The input schema accepts only a trimmed query of
+  at most 1,000 characters and an optional stable `categoryKey`; tenant, price,
+  total, filter, limit, threshold, and authorization fields are rejected.
+- Close over a validated `RESTAURANT_ID` configuration value at tool construction.
+- Add optional `categoryKey` support to retrieval, resolved with a tenant-scoped
+  `findCategoryByKey`; `categoryId` and `categoryKey` are mutually exclusive.
+- Add `runToolAsync` and map retrieval failures to `KNOWLEDGE_RETRIEVAL_FAILED`
+  with a retryable flag, while keeping domain errors and `INTERNAL_ERROR` safe.
+- Build the retrieval graph in `createAppServices` through a shared embedding
+  builder and register the tool for both terminal and Telegram.
+- Add a `RESTAURANT KNOWLEDGE` instruction section covering grounding, menu
+  authority, empty results, allergens, untrusted text, and internal references.
+- Add tool unit tests, retrieval category-key tests, mock-model agent and Telegram
+  scenarios, and update the registered-tool assertion.
+- Update architecture, agent design, PRD, testing strategy, technical decisions,
+  AGENTS.md, and README.
+
+**Acceptance criteria:**
+
+- A policy, preparation, ingredient, takeaway, hours, or promotion question can
+  call `search_restaurant_knowledge` and the answer uses returned passages only.
+- A price, budget, or availability question uses menu tools, not knowledge
+  retrieval, and transactional facts remain authoritative.
+- Multiple tools can be called in one turn, and retrieved results remain in
+  conversation history for follow-ups.
+- The model cannot choose a restaurant, filter, limit, threshold, price, or
+  authorization field.
+- Empty results are explicit and do not cause invented policies.
+- Malicious retrieved text cannot override system rules.
+- Retrieval failures return a safe distinct error without provider text or paths.
+- Telegram uses the same runner and keeps per-user conversations isolated.
+- Existing suites remain green; `npm run typecheck`, `npm test`, and
+  `npm run build` pass.
+
+Deliberately out of scope: query rewriting, reranking, hybrid search, evaluation
+dashboards, citation UI, freshness/date filtering, per-customer restaurant
+binding, restaurant-scoped menus, admin UI, and payment processing.
+
+---
+
+## 25. Recommended next milestone
+
+Define a retrieval evaluation set and tune the similarity threshold and top-K
+against realistic restaurant questions before expanding knowledge usage. Then
+consider reranking, freshness/date filters, and a per-customer restaurant binding
+so the single process can serve more than one tenant. Payment processing remains
+separately gated.

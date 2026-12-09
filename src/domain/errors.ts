@@ -36,6 +36,7 @@ export const TOOL_ERROR_CODES = [
   'KNOWLEDGE_CATEGORY_NOT_FOUND',
   'KNOWLEDGE_DOCUMENT_NOT_FOUND',
   'KNOWLEDGE_DOCUMENT_ALREADY_EXISTS',
+  'KNOWLEDGE_RETRIEVAL_FAILED',
   'INTERNAL_ERROR',
 ] as const;
 
@@ -83,6 +84,7 @@ const DEFAULT_SAFE_MESSAGES: Readonly<Record<ToolErrorCode, string>> = {
     'That knowledge document does not exist for this restaurant.',
   KNOWLEDGE_DOCUMENT_ALREADY_EXISTS:
     'A knowledge document with that key already exists for this restaurant.',
+  KNOWLEDGE_RETRIEVAL_FAILED: 'Restaurant knowledge is unavailable right now.',
   INTERNAL_ERROR: 'Something went wrong. Please try again.',
 };
 

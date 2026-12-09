@@ -77,6 +77,10 @@ export interface KnowledgeRepository {
     restaurantId: string,
     categoryId: string,
   ): Promise<KnowledgeCategoryRecord | null>;
+  findCategoryByKey(
+    restaurantId: string,
+    key: string,
+  ): Promise<KnowledgeCategoryRecord | null>;
   listCategories(restaurantId: string): Promise<readonly KnowledgeCategoryRecord[]>;
   upsertCategory(
     input: UpsertKnowledgeCategoryData,
@@ -239,6 +243,19 @@ export function createKnowledgeRepository(
       try {
         const row = await prisma.knowledgeCategory.findFirst({
           where: { id: categoryId, restaurantId },
+          select: categorySelect,
+        });
+
+        return row === null ? null : toCategoryRecord(row);
+      } catch (error) {
+        throw asDatabaseError(error) ?? error;
+      }
+    },
+
+    async findCategoryByKey(restaurantId, key) {
+      try {
+        const row = await prisma.knowledgeCategory.findFirst({
+          where: { restaurantId, key },
           select: categorySelect,
         });
 

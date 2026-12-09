@@ -60,6 +60,28 @@ describe('retrievalOptionsSchema', () => {
     });
   });
 
+  it('accepts a stable category key as an alternative to an ID', () => {
+    expect(
+      retrievalOptionsSchema.parse({ categoryKey: 'ingredients_allergens' }),
+    ).toEqual({ categoryKey: 'ingredients_allergens' });
+  });
+
+  it('rejects a category ID and key together', () => {
+    expect(
+      retrievalOptionsSchema.safeParse({
+        categoryId: 'category_policies',
+        categoryKey: 'policies',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects an invalid category key', () => {
+    expect(
+      retrievalOptionsSchema.safeParse({ categoryKey: 'Ingredients Allergens' })
+        .success,
+    ).toBe(false);
+  });
+
   it('rejects an unknown option key', () => {
     expect(
       retrievalOptionsSchema.safeParse({ restaurantId: 'other_tenant' })

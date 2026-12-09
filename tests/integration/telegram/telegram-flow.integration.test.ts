@@ -1,7 +1,7 @@
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import { createWaiterRunner } from '../../../src/agent/runner.js';
-import { createCartTools, createMenuTools, createOrderTools } from '../../../src/agent/tools/index.js';
+import { createCartTools, createKnowledgeTools, createMenuTools, createOrderTools } from '../../../src/agent/tools/index.js';
 import { createCartService } from '../../../src/services/cart.service.js';
 import { createCustomerSessionService } from '../../../src/services/customer-session.service.js';
 import { createMenuService } from '../../../src/services/menu.service.js';
@@ -11,12 +11,53 @@ import { createOrderService } from '../../../src/services/order.service.js';
 import { createConversationSessionStore } from '../../../src/session/conversation-session-store.js';
 import { createTelegramMessageHandler } from '../../../src/telegram/message-handler.js';
 import { createTelegramSessionRegistry } from '../../../src/telegram/session-registry.js';
+import type { RetrievedKnowledgeChunk } from '../../../src/domain/retrieval.js';
+import type { KnowledgeRetrievalService } from '../../../src/services/knowledge-retrieval.service.js';
 import {
   createInMemoryCustomerRepository,
   createInMemorySessionRepository,
 } from '../../helpers/in-memory-repositories.js';
 
 type MockResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
+
+const RESTAURANT = 'tablemate_bistro';
+
+const POLICY_CHUNK: RetrievedKnowledgeChunk = {
+  chunkId: 'chunk_takeaway',
+  content:
+    'Takeaway orders are allowed for most menu items, but packaging fees may apply.',
+  similarity: 0.87,
+  restaurantId: RESTAURANT,
+  documentId: 'doc_takeaway',
+  documentKey: 'takeaway_policy',
+  documentTitle: 'Takeaway policy',
+  categoryId: 'category_delivery',
+  categoryKey: 'delivery_takeaway',
+  categoryName: 'Delivery and Takeaway',
+  source: 'restaurant-handbook',
+  chunkIndex: 0,
+  version: 1,
+  metadata: { source: 'restaurant-handbook' },
+};
+
+interface RetrievalStub extends KnowledgeRetrievalService {
+  readonly calls: ReadonlyArray<{ restaurantId: string; query: string }>;
+}
+
+function createRetrievalStub(
+  resolve: () => Promise<readonly RetrievedKnowledgeChunk[]> = async () => [
+    POLICY_CHUNK,
+  ],
+): RetrievalStub {
+  const calls: Array<{ restaurantId: string; query: string }> = [];
+  return {
+    calls,
+    async search(restaurantId, query) {
+      calls.push({ restaurantId, query });
+      return resolve();
+    },
+  };
+}
 
 function response(text: string): MockResult {
   return {
@@ -30,7 +71,22 @@ function response(text: string): MockResult {
   };
 }
 
-function createHarness(model: MockLanguageModelV4) {
+function toolCall(toolName: string, input: string): MockResult {
+  return {
+    content: [{ type: 'tool-call' as const, toolCallId: 'call_1', toolName, input }],
+    finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+    usage: {
+      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 2, text: 0, reasoning: 0 },
+    },
+    warnings: [],
+  };
+}
+
+function createHarness(
+  model: MockLanguageModelV4,
+  retrievalService: KnowledgeRetrievalService = createRetrievalStub(),
+) {
   let nextId = 1;
   const menuService = createMenuService();
   const cartService = createCartService(menuService);
@@ -50,6 +106,10 @@ function createHarness(model: MockLanguageModelV4) {
     ...createMenuTools({ menuService }),
     ...createCartTools({ cartService }),
     ...createOrderTools({ orderService }),
+    ...createKnowledgeTools({
+      retrievalService,
+      restaurantId: RESTAURANT,
+    }),
   };
   const sessionRepository = createInMemorySessionRepository();
   const customerRepository = createInMemoryCustomerRepository();
@@ -152,5 +212,44 @@ describe('Telegram flow integration', () => {
       ),
     ).toEqual(['user', 'assistant']);
     await expect(sessionStore.getSession(oldSessionId)).rejects.toThrow();
+  });
+
+  it('answers a Telegram knowledge question and keeps the user session isolated', async () => {
+    const retrieval = createRetrievalStub();
+    const model = new MockLanguageModelV4({
+      doGenerate: [
+        toolCall(
+          'search_restaurant_knowledge',
+          JSON.stringify({ query: 'takeaway policy' }),
+        ),
+        response('Takeaway is allowed for most items; packaging fees may apply.'),
+        response('Hello from the second guest.'),
+      ],
+    });
+    const { handler, sessionStore, sessionRegistry } = createHarness(model, retrieval);
+
+    const reply = await handler.handle(
+      message('Do you allow takeaway orders?', 1001),
+    );
+
+    expect(reply).toContain('Takeaway is allowed');
+    expect(retrieval.calls).toEqual([
+      { restaurantId: RESTAURANT, query: 'takeaway policy' },
+    ]);
+
+    const firstSession = await sessionStore.getSession(
+      await sessionRegistry.getSessionId(1001),
+    );
+    expect(JSON.stringify(firstSession.messages)).toContain(
+      'Takeaway orders are allowed',
+    );
+
+    await handler.handle(message('Hello', 1002));
+    const secondSession = await sessionStore.getSession(
+      await sessionRegistry.getSessionId(1002),
+    );
+    expect(JSON.stringify(secondSession.messages)).not.toContain(
+      'Do you allow takeaway orders?',
+    );
   });
 });

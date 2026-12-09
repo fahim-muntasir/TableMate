@@ -38,6 +38,7 @@ describe('DomainError', () => {
       'KNOWLEDGE_CATEGORY_NOT_FOUND',
       'KNOWLEDGE_DOCUMENT_NOT_FOUND',
       'KNOWLEDGE_DOCUMENT_ALREADY_EXISTS',
+      'KNOWLEDGE_RETRIEVAL_FAILED',
       'INTERNAL_ERROR',
     ]);
   });

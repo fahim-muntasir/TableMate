@@ -1,19 +1,19 @@
 # TableMate — System Architecture
 
-**Status:** Milestones 05–13 implemented plus PostgreSQL conversation
+**Status:** Milestones 05–13 and 17–18 implemented plus PostgreSQL conversation
 persistence, the multi-restaurant knowledge management base, the RAG document
-ingestion pipeline, and restaurant-scoped semantic retrieval: Gemini-backed
-waiter agent, menu/cart tools, session history, order management,
-application-owned approval, interactive terminal REPL, Telegram adapter, and
-deterministic full MVP integration coverage. Customer conversation sessions and
-messages, restaurant profiles, knowledge categories, documents, ingestion
-state, chunks, and chunk vectors are stored in PostgreSQL; chunk vectors use
-pgvector through parameterized SQL. Retrieval is implemented as a reusable
-management-plane service but is not wired into the agent yet. Cart, draft,
-approval, and order state remain in memory. Payment processing remains future
-work.
-**Version:** 3.3
-**Date:** 2026-12-08
+ingestion pipeline, restaurant-scoped semantic retrieval, and the read-only agent
+knowledge tool: Gemini-backed waiter agent, menu/cart tools, session history,
+order management, application-owned approval, interactive terminal REPL,
+Telegram adapter, and deterministic full MVP integration coverage. Customer
+conversation sessions and messages, restaurant profiles, knowledge categories,
+documents, ingestion state, chunks, and chunk vectors are stored in PostgreSQL;
+chunk vectors use pgvector through parameterized SQL. Retrieval is exposed to the
+agent through `search_restaurant_knowledge` with a trusted configured restaurant
+ID. Cart, draft, approval, and order state remain in memory. Payment processing
+remains future work.
+**Version:** 3.4
+**Date:** 2026-12-09
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -26,9 +26,10 @@ is implemented in `src/domain/types.ts` (Zod schemas with inferred types),
 `src/domain/errors.ts` (error taxonomy), and `src/data/menu.ts` (a validated,
 frozen BDT mock menu). `src/services/menu.service.ts` implements deterministic
 menu reads and filtering. The read-only tool layer is implemented in
-`src/agent/tools/result.ts` (shared envelope and error mapping),
+`src/agent/tools/result.ts` (shared envelope, sync/async error mapping),
 `src/agent/tools/menu.tools.ts` (`get_menu`, `get_menu_item`, `filter_menu`,
-`check_availability`), and `src/agent/tools/index.ts` (exports). The Gemini
+`check_availability`), `src/agent/tools/knowledge.tools.ts`
+(`search_restaurant_knowledge`), and `src/agent/tools/index.ts` (exports). The Gemini
 agent runtime is implemented in `src/agent/waiter-agent.ts` and
 `src/agent/runner.ts`. `src/session/conversation-session-store.ts` manages
 session-scoped `ModelMessage[]` history through a Prisma repository backed by
@@ -59,9 +60,11 @@ documents, chunks them deterministically, embeds them with
 pgvector. Restaurant-scoped semantic retrieval is implemented in
 `src/domain/retrieval.ts`, `src/services/knowledge-retrieval.service.ts`,
 `src/repositories/knowledge-retrieval.repository.ts`, and
-`src/repositories/pgvector.ts`. Neither the knowledge management plane, the
-ingestion pipeline, nor the retrieval service is exposed through the agent,
-Telegram, or an admin UI; a retrieval tool remains future work.
+`src/repositories/pgvector.ts`, and is exposed to the agent through the
+`search_restaurant_knowledge` tool in `src/agent/tools/knowledge.tools.ts`. The
+tool receives its restaurant ID from trusted application configuration, never
+from model input. The knowledge management plane and ingestion pipeline remain
+operator-only; there is no admin UI.
 
 ---
 
@@ -280,6 +283,7 @@ flowchart TB
 | `src/agent/waiter-agent.ts` | Construct the single `Agent` with tools and model config | Contain business rules |
 | `src/agent/runner.ts` | Run AI SDK turns, render backend order summaries, and route direct yes/no input to the approval workflow while pending | Decide order validity or choose a session ID |
 | `src/agent/tools/*` | Validate tool input, call one service, map result to the envelope | Calculate totals or mutate state directly |
+| `src/agent/tools/knowledge.tools.ts` | Expose one tenant-scoped semantic search; forward a bounded query and optional category key; map chunks to a source-bearing envelope | Accept a restaurant ID, filters, limits, thresholds, or authorization fields from the model |
 | `src/cli/repl.ts` | Read input, handle `/help`, `/exit`, EOF, and interrupts; call the runner and render cart changes | Trust agent prose for prices or authorize orders independently |
 | `src/cli/render.ts` | Format authoritative cart lines and BDT totals | Ask the model for numbers |
 | `src/telegram/session-registry.ts` | Thin Telegram adapter over `CustomerSessionService`; it owns no database access | Contain conversation or business rules |
@@ -326,9 +330,10 @@ knowledge-ingest.ts -> composition, config, logging
   contract and vector validation so ingestion logic stays testable without a
   provider.
 - Knowledge services receive `restaurantId` from trusted application context.
-  The seed runner, the ingestion CLI, and tests are the current callers; no agent
-  tool exposes these operations. The retrieval service follows the same rule and
-  is constructed only by the composition factory and tests.
+  The seed runner, the ingestion CLI, tests, and the agent knowledge tool are the
+  callers. The agent tool closes over a validated `RESTAURANT_ID`; it never accepts
+  a tenant from model input. The retrieval service follows the same rule and is
+  constructed by the shared composition factory.
 - `repositories/pgvector.ts` is the single serializer for vector literals; it is
   used by the ingestion and retrieval repositories and returns a value that is
   always bound as a parameter, never concatenated into SQL.
@@ -592,8 +597,9 @@ For each tool call:
 
 1. The SDK validates the model's JSON arguments against the tool's Zod schema.
 2. The tool's `execute` receives parsed input and AI SDK tool execution options.
-3. Any future session-aware tool must resolve session identity from
-   application-controlled context; it never accepts a session ID from input.
+3. Session identity comes from application-controlled context. The knowledge
+   tool's restaurant identity is closed over at construction from trusted
+   configuration. Neither value is accepted from tool input.
 4. The tool calls exactly one service method.
 5. The tool maps success or a domain error into the standard envelope.
 6. The SDK sends the envelope back to the model.
@@ -675,6 +681,8 @@ type ToolErrorCode =
   | 'ORDER_ID_COLLISION'
   | 'SESSION_NOT_FOUND'
   | 'UNAUTHORIZED_SESSION_ACCESS'
+  | 'KNOWLEDGE_CATEGORY_NOT_FOUND'
+  | 'KNOWLEDGE_RETRIEVAL_FAILED'
   | 'INTERNAL_ERROR';
 
 type ToolResult<T> =
@@ -712,6 +720,32 @@ The four read-only tools are thin adapters over `MenuService`:
 | `get_menu_item` | `getMenuItem(id)` | Full details, including an out-of-stock item |
 | `filter_menu` | `listMenu({ availableOnly: true, maxPriceCents?, spicy?, vegetarian?, excludedIngredients? })` | Backend filters; echoes parsed filters |
 | `check_availability` | `getMenuItem(id)` | Returns `available`, `stockQuantity`, and price |
+
+### 7.3 Knowledge retrieval tool
+
+`search_restaurant_knowledge` is a read-only adapter over
+`KnowledgeRetrievalService` (`src/agent/tools/knowledge.tools.ts`):
+
+| Input | Notes |
+| --- | --- |
+| `query` | Trimmed, non-empty, at most 1,000 characters |
+| `categoryKey` | Optional stable category slug; omitted unless the customer names it |
+
+The restaurant ID is closed over at tool construction from validated
+application configuration (`.env` `RESTAURANT_ID`, default `tablemate_bistro`).
+The model cannot supply it. `topK`, `minSimilarity`, metadata filters, and
+category record IDs are also application-owned and are not in the schema.
+
+The result is `{ count, results: [{ documentId, documentKey, title, categoryKey,
+categoryName, source, chunkIndex, similarity, content }] }`. An empty match is a
+successful `count: 0` result, not an error. Domain errors keep their safe code;
+retrieval failures map to `KNOWLEDGE_RETRIEVAL_FAILED` with a retryable flag for
+provider failures. Database and unexpected failures return `INTERNAL_ERROR`
+without provider text, SQL, paths, or stack traces.
+
+Knowledge retrieval is asynchronous, so the tool uses `runToolAsync` rather than
+the synchronous `runTool`. This matters because the synchronous helper would wrap
+an unawaited Promise as a successful result.
 
 Input validation runs twice: the SDK's strict schema rejects malformed
 arguments before `execute`, and the service validates the values it receives.
@@ -881,10 +915,11 @@ timestamps. A new order draft is a new snapshot.
 ### 8.9 Restaurant knowledge management and ingestion
 
 The knowledge base and its ingestion pipeline are management-plane features. They
-are persisted in PostgreSQL and are not yet retrieved by the customer-facing
-agent. The customer app continues to serve one restaurant with its static menu;
-the knowledge and chunk tables are multi-tenant so a future admin surface or
-retrieval tool can operate on more than one restaurant.
+are persisted in PostgreSQL. The customer-facing agent can retrieve published
+knowledge for one configured tenant through a read-only tool. The customer app
+continues to serve one restaurant with its static menu; the knowledge and chunk
+tables are multi-tenant so a future admin surface or per-customer restaurant
+binding can operate on more than one restaurant.
 
 Entities:
 
@@ -999,11 +1034,15 @@ migration that drops it must re-create it.
 
 ### 8.10 Restaurant-scoped semantic retrieval
 
-Semantic retrieval is implemented as a reusable management-plane service in
-`KnowledgeRetrievalService` (`src/services/knowledge-retrieval.service.ts`). It
-is not exposed to the agent, Telegram, the terminal REPL, or any tool in this
-milestone. `createKnowledgeRetrievalServices` in `src/composition.ts` builds the
-graph, and tests are the only current callers.
+Semantic retrieval is implemented as a reusable service in
+`KnowledgeRetrievalService` (`src/services/knowledge-retrieval.service.ts`) and
+is exposed to the agent through the `search_restaurant_knowledge` tool. The tool
+is a thin adapter: it forwards a bounded query and optional category key to the
+service and maps the chunks into the shared envelope. It never receives a
+restaurant ID, filters, a result limit, or a similarity threshold from the
+model. `createAppServices` in `src/composition.ts` builds the retrieval graph for
+the customer interfaces, and `createKnowledgeRetrievalServices` reuses the same
+builder for management-plane use.
 
 Contracts (`src/domain/retrieval.ts`):
 
@@ -1012,6 +1051,10 @@ Contracts (`src/domain/retrieval.ts`):
 - `minSimilarity` defaults to 0.35 and must be finite in `[-1, 1]`.
 - `categoryId` is an opaque record ID that must belong to the trusted
   restaurant.
+- `categoryKey` is a stable, human-readable category slug resolved to an ID
+  within the trusted restaurant. `categoryKey` and `categoryId` are mutually
+  exclusive; supplying both is a validation error. The agent tool exposes only
+  `categoryKey`.
 - Metadata filters are exact-match only, limited to `source`, `language`,
   `reviewed`, `validFrom`, and `validUntil`, with 1–200 character string values.
   The filter is serialized to JSON and bound as a parameter; it is never a query
@@ -1022,7 +1065,8 @@ Query path:
 1. Validate the restaurant ID, query, and options before any provider call.
 2. Verify the restaurant exists and, when supplied, that the category belongs to
    it. Missing tenants return `RESTAURANT_NOT_FOUND`; foreign or missing
-   categories return `KNOWLEDGE_CATEGORY_NOT_FOUND`.
+   categories return `KNOWLEDGE_CATEGORY_NOT_FOUND`. A category key is resolved
+   with a restaurant-scoped lookup, so another tenant's key behaves as not found.
 3. Read the embedding configurations of every published document with a
    completed, active ingestion. Any model or dimension mismatch, or any
    non-1536 query configuration, returns `RETRIEVAL_EMBEDDING_MISMATCH` before
@@ -1075,11 +1119,12 @@ Index and query strategy:
 
 Limitations and future work:
 
-- The agent does not call retrieval yet; no tool, instruction, or prompt mention
-  exists. A future tool must still take `restaurantId` from trusted application
-  context and must treat retrieved text as untrusted data.
+- The agent tool treats retrieved text as untrusted reference data and answers
+  only from returned passages. The tool does not yet rewrite or rerank queries,
+  and there is no citation UI; source metadata stays in the tool result and the
+  persisted conversation history.
 - There is no reranker, query rewriting, pagination, or freshness/date filtering;
-  metadata filters are exact-match only.
+  metadata filters are exact-match only and are not exposed to the model.
 - Editing a published document after ingestion leaves the last active chunks in
   place until `knowledge:ingest` runs again; retrieval can return that snapshot.
 - BM25/hybrid search, evaluation datasets, and citation formatting are future
@@ -1325,6 +1370,7 @@ Configuration is loaded once at startup and validated with Zod.
 | `EMBEDDING_MAX_RETRIES` | No | `2` | Bounded SDK retries per embedding batch (0–5) |
 | `EMBEDDING_TIMEOUT_MS` | No | `60000` | Timeout for one embedding batch request |
 | `DATABASE_URL` | Yes | none | PostgreSQL connection URL for application persistence |
+| `RESTAURANT_ID` | No | `tablemate_bistro` | Trusted knowledge tenant for agent retrieval; never model supplied |
 | `TEST_DATABASE_URL` | Tests only | none | Dedicated test database; its name must end in `_test` |
 | `TELEGRAM_BOT_TOKEN` | Telegram only | none | Bot token; validated as optional and required by the Telegram entry point |
 | `LOG_LEVEL` | No | `info` | Log verbosity |
@@ -1347,8 +1393,8 @@ existing boundaries:
 | Future extension | Where it fits | Required change |
 | --- | --- | --- |
 | Persistent store | `SessionStore` interface + adapter | Async transaction/lock for order placement |
-| Multiple restaurants | Restaurant ID in trusted session context, menu service, and knowledge services | Tenant-scoped menu data and session binding; knowledge tables already multi-tenant |
-| Semantic knowledge retrieval (RAG) | A new approved read-only agent tool over the existing chunk store | Ingestion, storage, and the pgvector index are implemented; restaurant-scoped search, ranking, and a security review remain |
+| Semantic knowledge retrieval (RAG) | `search_restaurant_knowledge` tool over the existing retrieval service | Implemented; further work is reranking, citations, and freshness filtering |
+| Multiple restaurants | Restaurant ID in trusted session context, menu service, and knowledge services | Replace the process-wide `RESTAURANT_ID` with a per-customer binding; knowledge tables are already multi-tenant |
 | Real inventory | Availability service + reservation service | Reservation semantics and expiry |
 | Payment | New service behind a new approved tool | New security review |
 | Web/mobile client | New interface layer over the same runner/services | Do not move business rules into the client |
@@ -1400,7 +1446,7 @@ TableMate-agent/
     embeddings/gemini-embedding.ts
     session/conversation-session-store.ts
     agent/{waiter-agent,instructions,runner}.ts
-    agent/tools/{menu,cart,order,result,index}.ts
+    agent/tools/{menu,cart,order,knowledge,result,index}.ts
     telegram/{session-registry,message-handler,bot,main}.ts
     cli/{repl,render}.ts
     logging/logger.ts

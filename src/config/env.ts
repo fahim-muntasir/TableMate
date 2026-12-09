@@ -13,6 +13,8 @@ export interface AppConfig {
   readonly embeddingTimeoutMs: number;
   readonly databaseUrl: string;
   readonly logLevel: LogLevel;
+  /** Trusted tenant used for agent knowledge retrieval; never model supplied. */
+  readonly restaurantId: string;
   /** Optional so the terminal interface can run without a Telegram bot. */
   readonly telegramBotToken: string | undefined;
 }
@@ -53,6 +55,17 @@ const databaseUrlSchema = z
     { error: 'must be a PostgreSQL connection URL' },
   );
 
+/** Matches the knowledge tenant slug contract without importing domain code. */
+const restaurantIdSchema = z
+  .string()
+  .trim()
+  .min(1, { error: 'must not be empty' })
+  .max(64, { error: 'must be at most 64 characters' })
+  .regex(/^[a-z0-9][a-z0-9_-]*$/, {
+    error: 'must use lowercase letters, digits, underscores, or hyphens',
+  })
+  .default('tablemate_bistro');
+
 const databaseEnvSchema = z.object({
   DATABASE_URL: databaseUrlSchema,
 });
@@ -85,6 +98,7 @@ const envSchema = z.object({
   EMBEDDING_MAX_RETRIES: optionalInteger(0, 5, 2),
   EMBEDDING_TIMEOUT_MS: optionalInteger(1_000, 300_000, 60_000),
   DATABASE_URL: databaseUrlSchema,
+  RESTAURANT_ID: restaurantIdSchema,
   TELEGRAM_BOT_TOKEN: z
     .string()
     .trim()
@@ -131,6 +145,7 @@ export function parseEnv(
     embeddingTimeoutMs: env.EMBEDDING_TIMEOUT_MS,
     databaseUrl: env.DATABASE_URL,
     logLevel: env.LOG_LEVEL,
+    restaurantId: env.RESTAURANT_ID,
     telegramBotToken,
   };
 }

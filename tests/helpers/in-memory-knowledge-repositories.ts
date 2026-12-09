@@ -247,6 +247,15 @@ export function createInMemoryKnowledgeRepository(): InMemoryKnowledgeRepository
       return findCategory(restaurantId, categoryId);
     },
 
+    async findCategoryByKey(restaurantId, key) {
+      return (
+        [...categories.values()].find(
+          (category) =>
+            category.restaurantId === restaurantId && category.key === key,
+        ) ?? null
+      );
+    },
+
     async listCategories(restaurantId) {
       return [...categories.values()]
         .filter((category) => category.restaurantId === restaurantId)

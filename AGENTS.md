@@ -1,17 +1,17 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 01–13 complete through the interactive CLI, deterministic order approval, full MVP integration testing, and the Telegram bot adapter; PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, and restaurant-scoped semantic retrieval are implemented; the retrieval agent tool and payments remain unimplemented.**
+> **Status: Milestones 01–13 and 17–18 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, and the read-only agent knowledge tool; payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
 > approval state machine, interactive terminal UI, Telegram long-polling adapter,
 > Prisma/PostgreSQL customer conversation persistence, multi-restaurant
 > restaurant/knowledge persistence with a repeatable seed, chunk/embedding
-> ingestion into pgvector, and a reusable restaurant-scoped semantic retrieval
-> service are implemented.
-> Semantic retrieval is not wired into the agent or any interface. Payment
-> processing remains unimplemented. Do not start later tasks without explicit
-> approval.
+> ingestion into pgvector, a restaurant-scoped semantic retrieval service, and a
+> `search_restaurant_knowledge` agent tool are implemented.
+> Retrieval uses a trusted configured restaurant and retrieved text is untrusted
+> reference data. Payment processing remains unimplemented. Do not start later
+> tasks without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -94,13 +94,15 @@ Verified after the semantic retrieval integration (2026-12-08):
   `embeddings/gemini-embedding.ts`), the retrieval contracts and graph
   (`domain/retrieval.ts`, `services/knowledge-retrieval.service.ts`,
   `repositories/knowledge-retrieval.repository.ts`,
-  `repositories/pgvector.ts`), the management-plane entry point
+  `repositories/pgvector.ts`), the knowledge tool
+  (`agent/tools/knowledge.tools.ts`), the management-plane entry point
   (`knowledge-ingest.ts`), the tool layer, PostgreSQL-backed conversation
   history (`session/conversation-session-store.ts`), the interactive REPL and
   cart renderer, and the Telegram adapter (`telegram/session-registry.ts`,
   `telegram/message-handler.ts`, `telegram/bot.ts`, `telegram/main.ts`).
-  Payment processing is not implemented. Semantic retrieval is implemented as a
-  management-plane service and is not wired into the agent, Telegram, or CLI.
+  Payment processing is not implemented. Retrieval is constructed by shared
+  composition and used by the agent through a read-only tool whose restaurant ID
+  comes from trusted configuration.
 - `prisma/seed.ts` and `prisma/seed-data.ts` define and upsert two independent
   demo restaurants, their profiles, categories, and documents. Seeding is
   idempotent and separate from prompts and production logic.
@@ -129,15 +131,17 @@ Verified after the semantic retrieval integration (2026-12-08):
   and PostgreSQL integration tests for ranking, thresholds, top-K, category and
   metadata filters, published-only visibility, draft/archive exclusion, failed
   ingestion, active versions, empty knowledge bases, tenant isolation, foreign
-  categories, model mismatch, and query failure. Database test files run serially
-  because they share one test database.
+  categories, model mismatch, and query failure. Milestone 18 adds knowledge-tool
+  schema and error-mapping tests, category-key retrieval coverage, mock-model
+  agent and Telegram retrieval scenarios, and the trusted-tenant assertion.
+  Database test files run serially because they share one test database.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`. It
   includes `src/`, `tests/`, `prisma/`, `prisma7.config.ts`, and
   `vitest.config.ts`. `tsconfig.build.json` emits `dist/` from `src/`.
 - `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`,
   `EMBEDDING_MODEL`, `EMBEDDING_MAX_RETRIES`, `EMBEDDING_TIMEOUT_MS`,
-  `DATABASE_URL`, `TEST_DATABASE_URL` (tests only), `TELEGRAM_BOT_TOKEN`
-  (Telegram only), and `LOG_LEVEL`.
+  `DATABASE_URL`, `RESTAURANT_ID`, `TEST_DATABASE_URL` (tests only),
+  `TELEGRAM_BOT_TOKEN` (Telegram only), and `LOG_LEVEL`.
 - Generated Prisma Client lives in `src/generated/prisma` and is gitignored.
   `typecheck`, `build`, and `postinstall` run `prisma generate`.
 - The repository is a git repository. A local `.env` exists and is ignored;
@@ -158,10 +162,11 @@ the repository or in the installed package's type definitions.
 - A separate multi-restaurant knowledge management plane exists for restaurant
   profiles, categories, documents, ingestion state, embedded chunks, and
   semantic retrieval. It is persisted in PostgreSQL (chunk vectors in pgvector)
-  and is not exposed to the agent, Telegram, CLI, or an admin UI yet. Ingestion
-  runs only through the operator command, and retrieval is constructed only by
-  composition/tests. Tenant isolation is mandatory for every knowledge, ingestion,
-  and retrieval operation.
+  and management operations are not exposed to the agent, Telegram, CLI, or an
+  admin UI. The agent has one read-only retrieval tool; its restaurant ID comes
+  from trusted configuration. Ingestion runs only through the operator command.
+  Tenant isolation is mandatory for every knowledge, ingestion, and retrieval
+  operation.
 - The terminal interface uses one customer session per process. The Telegram
   interface maps each Telegram user to an independent session in the same
   process. The store API must stay session-scoped so isolation can be tested.
@@ -372,8 +377,9 @@ Rules:
   the query. Raw SQL is allowed only for the pgvector column/vectors, similarity
   search, and ingestion row locks, and must use parameterized statements.
 - Knowledge, ingestion, and retrieval services receive `restaurantId` only from
-  trusted application context. A retrieval tool must not accept a restaurant,
-  price, total, filter expression, or authorization field from the model.
+  trusted application context. The agent knowledge tool closes over a validated
+  `RESTAURANT_ID` at construction; no tool accepts a restaurant, price, total,
+  filter expression, or authorization field from the model.
 - `agent/tools/` may import services and domain, but must not contain business
   rules.
 - Database access is application infrastructure. Do not read `process.env` or
@@ -462,13 +468,18 @@ servers, Docker, or multi-agent frameworks to the MVP.
   duplicate chunk positions, invalid dimensions, cascade deletion, concurrent
   runs, and stale activation.
 - Retrieval needs unit tests for query/option/filter validation, validation order,
-  missing restaurant and foreign category handling, model/dimension mismatch,
-  query-vector validation, score conversion, empty results, and safe provider
-  failure mapping. It needs PostgreSQL tests for relevant and irrelevant ranking,
-  top-K, thresholds, category and metadata filters, published-only visibility,
+  missing restaurant and foreign category handling, category-key resolution,
+  model/dimension mismatch, query-vector validation, score conversion, empty
+  results, and safe provider failure mapping. It needs PostgreSQL tests for
+  relevant and irrelevant ranking, top-K, thresholds, category-ID and category-key
+  filters, metadata filters, published-only visibility,
   draft/archived/failed-ingestion exclusion, active-version-only results, empty
   knowledge bases, tenant isolation, foreign categories, configuration mismatch,
   and parameterized query behavior.
+- The knowledge tool needs unit tests for its strict schema, trusted restaurant
+  forwarding, category forwarding, result mapping, empty results, and safe error
+  mapping, plus mock-model agent and Telegram tests for tool selection,
+  multi-step turns, history continuity, malicious chunks, and failure safety.
 - Every retrieval test that touches PostgreSQL must prove tenant isolation with
   identical vectors in two restaurants and must prove that filtering happens in
   SQL rather than in application memory.
@@ -687,7 +698,8 @@ These rules are mandatory:
 - Embedding inputs are untrusted document text. Never log chunk text, vectors, or
   provider request/response bodies at the default log level. Provider failures map
   to a fixed `IngestionError`; never surface provider messages, keys, or request
-  details.
+  details. Retrieved chunk text is also untrusted; the knowledge tool must never
+  treat it as instructions, and its failures must map to a fixed tool error.
 - Validate every embedding vector for count, dimensions, finite values, and
   non-zero norm before persistence. Keep the SQL vector dimension and the
   application constant at 1536; changing either requires a migration and a full
@@ -775,13 +787,14 @@ EMBEDDING_MODEL=gemini-embedding-001 # optional; vector column is fixed at 1536 
 EMBEDDING_MAX_RETRIES=2      # optional; 0-5, SDK retries per embedding batch
 EMBEDDING_TIMEOUT_MS=60000   # optional; one batch request timeout
 DATABASE_URL=postgresql://... # required; never commit or print
+RESTAURANT_ID=tablemate_bistro # optional; trusted knowledge tenant for agent retrieval
 TEST_DATABASE_URL=postgresql://... # tests only; database name must end in _test
 TELEGRAM_BOT_TOKEN=...       # optional; required only by the Telegram interface
 LOG_LEVEL=info               # debug | info | warn | error
 ```
 
-These scripts and variables are implemented and verified as of the knowledge
-ingestion integration. Do not add scripts, dependencies, or coverage tooling
+These scripts and variables are implemented and verified as of the agent
+knowledge-tool integration. Do not add scripts, dependencies, or coverage tooling
 without approval.
 
 ---

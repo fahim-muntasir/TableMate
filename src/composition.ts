@@ -24,7 +24,7 @@ import {
   createConversationSessionStore,
   type ConversationSessionStore,
 } from './session/conversation-session-store.js';
-import { createCartTools, createMenuTools, createOrderTools } from './agent/tools/index.js';
+import { createCartTools, createKnowledgeTools, createMenuTools, createOrderTools } from './agent/tools/index.js';
 import { createWaiterRunner, type WaiterRunner } from './agent/runner.js';
 import { createGeminiEmbeddingService } from './embeddings/gemini-embedding.js';
 import type { KnowledgeIngestionService } from './services/knowledge-ingestion.service.js';
@@ -41,6 +41,20 @@ export interface AppServices {
 export interface CreateAppServicesOptions {
   readonly config: AppConfig;
   readonly logger: Logger;
+}
+
+/**
+ * Query embeddings use the same provider and configuration as ingestion. The
+ * provider is lazy, so constructing it does not make a network call.
+ */
+function createQueryEmbeddingService(config: AppConfig) {
+  const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
+  return createGeminiEmbeddingService({
+    model: google.embedding(config.embeddingModel),
+    modelId: config.embeddingModel,
+    maxRetries: config.embeddingMaxRetries,
+    timeoutMs: config.embeddingTimeoutMs,
+  });
 }
 
 /**
@@ -66,10 +80,22 @@ export function createAppServices({
     sessionStore,
     cartService,
   });
+  const retrievalService = createKnowledgeRetrievalService({
+    restaurantRepository: createRestaurantRepository(database.prisma),
+    knowledgeRepository: createKnowledgeRepository(database.prisma),
+    retrievalRepository: createKnowledgeRetrievalRepository(database.prisma),
+    queryEmbeddingService: createQueryEmbeddingService(config),
+    logger,
+  });
   const tools = {
     ...createMenuTools({ menuService, logger }),
     ...createCartTools({ cartService, logger }),
     ...createOrderTools({ orderService, logger }),
+    ...createKnowledgeTools({
+      retrievalService,
+      restaurantId: config.restaurantId,
+      logger,
+    }),
   };
   const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
   const runner = createWaiterRunner({
@@ -143,18 +169,11 @@ export function createKnowledgeRetrievalServices({
   logger,
 }: CreateKnowledgeIngestionServicesOptions): KnowledgeRetrievalServices {
   const database = createDatabaseClient(config.databaseUrl);
-  const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
-  const queryEmbeddingService = createGeminiEmbeddingService({
-    model: google.embedding(config.embeddingModel),
-    modelId: config.embeddingModel,
-    maxRetries: config.embeddingMaxRetries,
-    timeoutMs: config.embeddingTimeoutMs,
-  });
   const retrievalService = createKnowledgeRetrievalService({
     restaurantRepository: createRestaurantRepository(database.prisma),
     knowledgeRepository: createKnowledgeRepository(database.prisma),
     retrievalRepository: createKnowledgeRetrievalRepository(database.prisma),
-    queryEmbeddingService,
+    queryEmbeddingService: createQueryEmbeddingService(config),
     logger,
   });
 

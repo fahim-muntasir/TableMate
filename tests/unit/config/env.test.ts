@@ -22,6 +22,7 @@ describe('parseEnv', () => {
       embeddingTimeoutMs: 60_000,
       databaseUrl: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
       logLevel: 'debug',
+      restaurantId: 'tablemate_bistro',
       telegramBotToken: undefined,
     });
   });
@@ -39,6 +40,7 @@ describe('parseEnv', () => {
       embeddingTimeoutMs: 60_000,
       databaseUrl: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
       logLevel: 'info',
+      restaurantId: 'tablemate_bistro',
       telegramBotToken: undefined,
     });
   });
@@ -77,6 +79,21 @@ describe('parseEnv', () => {
     [{ EMBEDDING_TIMEOUT_MS: 'abc' }, 'EMBEDDING_TIMEOUT_MS'],
   ])('rejects invalid embedding settings', (overrides, message) => {
     expect(() => parseEnv({ ...validEnv, ...overrides })).toThrow(message);
+  });
+
+  it('defaults the knowledge restaurant and accepts a slug override', () => {
+    expect(parseEnv(validEnv).restaurantId).toBe('tablemate_bistro');
+    expect(
+      parseEnv({ ...validEnv, RESTAURANT_ID: '  spice_garden  ' }).restaurantId,
+    ).toBe('spice_garden');
+  });
+
+  it.each([
+    ['', 'RESTAURANT_ID must not be empty'],
+    ['Spice Garden', 'RESTAURANT_ID must use lowercase letters'],
+    ['-leading', 'RESTAURANT_ID must use lowercase letters'],
+  ])('rejects an invalid restaurant ID', (value, message) => {
+    expect(() => parseEnv({ ...validEnv, RESTAURANT_ID: value })).toThrow(message);
   });
 
   it('parses and trims an optional Telegram bot token', () => {

@@ -334,6 +334,42 @@ describe('semantic knowledge retrieval', () => {
     expect(results.map((result) => result.documentId)).toEqual([dress.id]);
   });
 
+  it('resolves a stable category key within the tenant and rejects foreign keys', async () => {
+    const harness = createHarness();
+    const { policies, faqs } = await seedRestaurant(harness);
+    await seedRestaurant(harness, GARDEN);
+    await harness.knowledgeRepository.upsertCategory({
+      restaurantId: GARDEN,
+      key: 'garden_only',
+      name: 'Garden only',
+    });
+    const dress = await seedIngestedDocument(harness, {
+      key: 'dress_code',
+      categoryId: policies.id,
+      title: 'Dress code',
+      content: DRESS_CONTENT,
+    });
+    await seedIngestedDocument(harness, {
+      key: 'pets',
+      categoryId: faqs.id,
+      title: 'Pets',
+      content: PETS_CONTENT,
+    });
+
+    const results = await harness.retrievalService.search(
+      BISTRO,
+      'dress code and pets',
+      { categoryKey: 'policies', minSimilarity: 0 },
+    );
+    expect(results.map((result) => result.documentId)).toEqual([dress.id]);
+
+    await expect(
+      harness.retrievalService.search(BISTRO, 'dress code', {
+        categoryKey: 'garden_only',
+      }),
+    ).rejects.toMatchObject({ code: 'KNOWLEDGE_CATEGORY_NOT_FOUND' });
+  });
+
   it('applies exact-match metadata filters as bound parameters', async () => {
     const harness = createHarness();
     const { policies } = await seedRestaurant(harness);

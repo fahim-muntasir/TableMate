@@ -7,8 +7,8 @@ explicit confirmation through either the terminal or a Telegram bot.
 
 ## Development status
 
-**Milestones 01–13 are implemented, customer conversation sessions and message
-history are persisted in PostgreSQL through Prisma, the multi-restaurant
+**Milestones 01–13 and 17–18 are implemented, customer conversation sessions and
+message history are persisted in PostgreSQL through Prisma, the multi-restaurant
 knowledge management base is implemented, and published documents can be
 ingested into pgvector:** the Gemini-backed TableMate waiter has session-scoped
 conversation history, deterministic cart and order services, session-bound tools,
@@ -17,9 +17,10 @@ Telegram long-polling adapter with per-user sessions, and end-to-end MVP
 integration coverage. Restaurant profiles, categories, documents, ingestion
 state, and embedded chunks are stored in PostgreSQL with tenant isolation and a
 repeatable seed. A restaurant-scoped semantic retrieval service over those
-vectors is also implemented, but it is not exposed to the agent or any interface
-yet. Cart, draft, approval, and order state remain in memory. Payment processing
-is not implemented.
+vectors is exposed to the agent through the read-only
+`search_restaurant_knowledge` tool, with the restaurant fixed by trusted
+configuration. Cart, draft, approval, and order state remain in memory. Payment
+processing is not implemented.
 
 Implemented; automated test coverage is in place:
 
@@ -45,8 +46,11 @@ Implemented; automated test coverage is in place:
   query and options, embeds the query with the `RETRIEVAL_QUERY` task type,
   searches active published chunks with pgvector cosine distance, applies
   bounded top-K and a minimum similarity, supports category and allowlisted
-  exact-match metadata filters, and returns structured cited results without
-  exposing retrieval to the agent,
+  exact-match metadata filters, and returns structured cited results,
+- a read-only `search_restaurant_knowledge` agent tool that accepts only a
+  bounded query and optional category key, uses a trusted configured restaurant
+  ID, treats retrieved text as untrusted reference data, and maps retrieval
+  failures to safe tool errors,
 - a structured JSON-lines logger with redaction,
 - a terminal REPL with a generated customer session, `/help` and `/exit`,
   Ctrl+C/EOF handling, and safe model-error messages,
@@ -150,8 +154,9 @@ Ingestion calls the embedding provider and may incur cost. Without a document
 ID it processes every `PUBLISHED` document for the restaurant. Unchanged content
 and pipeline settings are skipped. A failed attempt keeps the previous chunks
 active and is reported with a safe error code; rerun the command to retry.
-Semantic retrieval is implemented as a service but is not exposed to the agent or
-any interface yet.
+After ingestion, the agent answers knowledge questions through the read-only
+`search_restaurant_knowledge` tool for the restaurant selected by
+`RESTAURANT_ID` (default `tablemate_bistro`).
 
 For the test suite, create a dedicated database whose name ends in `_test` and
 set `TEST_DATABASE_URL` in `.env`. The suite applies migrations to it
@@ -169,6 +174,7 @@ silently skipping database tests.
 | `EMBEDDING_MAX_RETRIES` | No | `2` | Bounded SDK retries per embedding batch (0–5). |
 | `EMBEDDING_TIMEOUT_MS` | No | `60000` | Timeout for one embedding batch request in milliseconds. |
 | `DATABASE_URL` | Yes | none | PostgreSQL connection URL used by the app and Prisma CLI. Never commit or log it. |
+| `RESTAURANT_ID` | No | `tablemate_bistro` | Trusted knowledge tenant used by the agent tool. The model cannot choose it. |
 | `TEST_DATABASE_URL` | Tests only | none | Dedicated test database; its name must end in `_test`. |
 | `TELEGRAM_BOT_TOKEN` | Telegram only | none | Bot token from BotFather. Never commit or log it. |
 | `LOG_LEVEL` | No | `info` | One of `debug`, `info`, `warn`, `error`. |
@@ -298,6 +304,7 @@ src/
   agent/tools/menu.tools.ts Menu and availability tools
   agent/tools/cart.tools.ts Cart tools
   agent/tools/order.tools.ts Order preparation tools
+  agent/tools/knowledge.tools.ts Read-only restaurant knowledge search tool
   agent/tools/index.ts     Tool-layer exports
   agent/instructions.ts    Waiter, cart, and order instructions
   agent/waiter-agent.ts    Single agent definition

@@ -126,6 +126,11 @@ async function createHarness(
     key: 'policies',
     name: 'Policies',
   });
+  const gardenOnly = await knowledgeRepository.upsertCategory({
+    restaurantId: GARDEN,
+    key: 'garden_only',
+    name: 'Garden only',
+  });
 
   const { repository, state } = createRetrievalRepository(
     options.repositoryOverrides,
@@ -158,7 +163,7 @@ async function createHarness(
     service,
     state,
     embedQuery,
-    categories: { bistroPolicies, gardenPolicies },
+    categories: { bistroPolicies, gardenPolicies, gardenOnly },
   };
 }
 
@@ -308,6 +313,39 @@ describe('KnowledgeRetrievalService', () => {
     await expectCode(
       service.search(BISTRO, 'dress code', { categoryId: 'missing_category' }),
       'KNOWLEDGE_CATEGORY_NOT_FOUND',
+    );
+    expect(embedQuery).not.toHaveBeenCalled();
+  });
+
+  it('resolves a stable category key to the tenant category before searching', async () => {
+    const { service, state, categories } = await createHarness({
+      results: [match()],
+    });
+
+    await service.search(BISTRO, 'dress code', { categoryKey: 'policies' });
+
+    expect(state.inputs[0]?.categoryId).toBe(categories.bistroPolicies.id);
+  });
+
+  it('rejects a category key that belongs only to another restaurant', async () => {
+    const { service, embedQuery } = await createHarness();
+
+    await expectCode(
+      service.search(BISTRO, 'dress code', { categoryKey: 'garden_only' }),
+      'KNOWLEDGE_CATEGORY_NOT_FOUND',
+    );
+    expect(embedQuery).not.toHaveBeenCalled();
+  });
+
+  it('rejects using a category ID and key together', async () => {
+    const { service, embedQuery, categories } = await createHarness();
+
+    await expectCode(
+      service.search(BISTRO, 'dress code', {
+        categoryId: categories.bistroPolicies.id,
+        categoryKey: 'policies',
+      }),
+      'VALIDATION_ERROR',
     );
     expect(embedQuery).not.toHaveBeenCalled();
   });
