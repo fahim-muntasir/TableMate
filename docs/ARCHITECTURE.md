@@ -1127,8 +1127,65 @@ Limitations and future work:
   metadata filters are exact-match only and are not exposed to the model.
 - Editing a published document after ingestion leaves the last active chunks in
   place until `knowledge:ingest` runs again; retrieval can return that snapshot.
-- BM25/hybrid search, evaluation datasets, and citation formatting are future
-  work.
+- BM25/hybrid search and citation formatting are future work. A repeatable
+  retrieval and answer evaluation harness exists separately (section 8.11).
+
+### 8.11 RAG evaluation harness
+
+Milestone 19 adds an isolated, repeatable evaluation plane under `evaluation/`.
+Production code never imports it, and it is not part of the agent, CLI, Telegram,
+or ingestion graphs. It measures retrieval quality and grounded-answer behavior
+rather than API success.
+
+Components:
+
+- `evaluation/domain.ts` defines strict Zod schemas for the dataset, metrics,
+  judge scores, failures, samples, configuration, and reports.
+- `evaluation/data/rag-eval.v1.json` is the versioned dataset. Every question
+  names a tenant, scenario, topics, expected document keys (and optional chunk
+  indexes), exact expected facts, forbidden claims, answer kind, and whether
+  uncertainty is expected. Expected facts must appear verbatim in the seeded
+  documents; aliases are accepted paraphrases only for answer matching.
+- `evaluation/dataset.ts` loads and hashes the dataset with SHA-256, computes
+  coverage counts, and validates facts and document keys against
+  `prisma/seed-data.ts` using the production chunker. This catches dataset drift
+  without a database or provider call.
+- `evaluation/metrics.ts` scores Precision@K, Recall@K, reciprocal rank, hit
+  rate, tenant violations, invalid results, empty results, and false positives.
+  Relevance is document-level by default and chunk-level when an expected chunk
+  index is supplied.
+- `evaluation/checks.ts` performs deterministic answer checks: expected-fact
+  matching, forbidden-claim detection, context support for each matched fact,
+  completeness, correctness, faithfulness, groundedness, hallucination, relevance,
+  appropriate uncertainty, and an advisory list of unsupported numeric claims.
+- `evaluation/retrieval-evaluator.ts` and `evaluation/agent-evaluator.ts` run an
+  injected search or answer function. One failing question becomes a safe failed
+  case; it never aborts the run. A mock-model integration test runs the real
+  waiter runner and knowledge tool, so tool selection and grounded-answer scoring
+  are exercised without a live provider.
+- `evaluation/judge.ts` is an optional advisory LLM judge. It requires an explicit
+  `--judge` flag and never changes deterministic results. Failed judge calls are
+  reported as errors rather than scored as perfect answers.
+- `evaluation/report.ts` emits a comparable JSON report and a Markdown report with
+  dataset size and hash, configuration, retrieval and answer metrics by tenant,
+  scenario, and topic, latency, failed cases, and bounded samples.
+- `evaluation/adapters.ts` records retrieval calls for observation and provides an
+  in-memory session store so agent evaluation never writes customer
+  conversations to PostgreSQL.
+- `evaluation/run.ts` is the `npm run eval:rag` entry point. `--dry-run` validates
+  the dataset and seed grounding without provider calls. A live run requires
+  `--allow-live`; `--agent` additionally runs the waiter agent, and `--judge`
+  adds the advisory judge. Reports are written to `evaluation/reports/`, which is
+  gitignored.
+
+Failure coverage is deterministic and synthetic where the demo corpus lacks the
+case: unavailable information, wrong-document retrieval, conflicting and outdated
+knowledge, cross-restaurant attempts, ambiguous questions, multi-document
+questions, invalid retrieval results, embedding failures, model failures, and
+advisory judge failures. Conflicting/outdated cases live only in
+`tests/evaluation/failure-cases.test.ts`; they never enter the production seed or
+the evaluation dataset. Running live evaluation requires a seeded and ingested
+database plus paid provider calls; `npm test` never requires either.
 
 ---
 
@@ -1430,6 +1487,21 @@ TableMate-agent/
     IMPLEMENTATION_PLAN.md
     TECHNICAL_DECISIONS.md
     TESTING_STRATEGY.md
+  evaluation/                    # isolated, not imported by src/
+    domain.ts                    # dataset, metric, report schemas
+    dataset.ts                   # load, hash, seed-grounding validation
+    text.ts                      # deterministic matching helpers
+    metrics.ts                   # retrieval scoring and summaries
+    checks.ts                    # deterministic answer checks
+    answer-metrics.ts            # answer summaries
+    retrieval-evaluator.ts
+    agent-evaluator.ts
+    judge.ts                     # optional advisory LLM judge
+    report.ts
+    adapters.ts                  # recording retrieval and in-memory sessions
+    run.ts                       # npm run eval:rag entry point
+    data/rag-eval.v1.json        # versioned evaluation dataset
+    reports/                     # generated, gitignored
   src/
     index.ts
     knowledge-ingest.ts         # management-plane ingestion CLI
@@ -1454,6 +1526,7 @@ TableMate-agent/
     unit/{agent,config,data,domain,logging,services,session,telegram}/
     integration/{agent,cli,mvp,telegram,db}/
     cli/
+    evaluation/                  # deterministic evaluation tests
 ```
 
 Implemented terminal modules are `src/cli/repl.ts` and `src/cli/render.ts`.
@@ -1511,6 +1584,11 @@ The following capabilities were verified in installed `ai@7.0.179` and
 - The installed `@ai-sdk/google` types accept `RETRIEVAL_QUERY` alongside
   `RETRIEVAL_DOCUMENT`, and the adapter forwards `providerOptions.google.taskType`
   for both document and query embeddings.
+- `generateObject` in `ai@7.0.179` accepts a language model, strict record schema,
+  system prompt, temperature, retry limit, and prompt; it returns a parsed
+  `object`. It emits a deprecation warning in favor of `generateText` output but
+  remains functional. Evaluation tests use `MockLanguageModelV4`; no live judge
+  call is required.
 - Vitest `5.1.1` runs on Node `v22.23.1` with TypeScript `7.0.2`.
 
 The application-owned order approval workflow is verified by deterministic

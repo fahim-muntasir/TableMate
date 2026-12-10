@@ -109,6 +109,9 @@ npm run test:watch             # watch mode
 npx vitest run tests/unit      # one layer
 npx vitest run tests/unit/services/order.service.test.ts
 npm run typecheck              # types only
+npm run eval:rag -- --dry-run  # validate the evaluation dataset; no provider calls
+npm run eval:rag -- --allow-live            # live retrieval evaluation (paid)
+npm run eval:rag -- --allow-live --agent    # optional live agent evaluation
 ```
 
 Coverage commands are intentionally omitted until `@vitest/coverage-v8` is
@@ -153,6 +156,17 @@ approved and installed.
 | `tests/unit/domain/retrieval.test.ts` | strict query/option/metadata schemas, query and top-K bounds, finite similarity range, unknown keys, empty filters, category-key acceptance and ID/key exclusion, defaults, and safe error messages |
 | `tests/unit/services/knowledge-retrieval.service.test.ts` | validation order, no provider call on invalid input/missing tenant/foreign category, category-key resolution and tenant scoping, model/dimension mismatch, defaults, normalized vector forwarding, provider/invalid-vector mapping, score conversion, metadata mapping, empty results, and database-error passthrough |
 | `tests/integration/db/knowledge-retrieval.integration.test.ts` | real pgvector ranking and similarity, empty KB, top-K, thresholds, category-ID and category-key filters, metadata filters, published-only visibility, draft/archive exclusion, failed-ingestion hide/retry, active-version-only, tenant isolation, missing/malformed tenants, foreign categories, model mismatch, provider failure, and repository-level scoping |
+| `tests/evaluation/dataset.test.ts` | versioned dataset size, SHA-256, two-tenant coverage, required scenarios/topics, seed grounding of facts and chunk indexes, duplicate rejection, cross-restaurant invariants, and drift detection |
+| `tests/evaluation/text.test.ts` | normalization, phrase matching, deduplication, snippets, metric rounding, percentiles, and means |
+| `tests/evaluation/metrics.test.ts` | document/chunk relevance, precision, recall, MRR, hit rate, empty/false-positive handling, tenant violations, invalid results, error isolation, answerable/unanswerable buckets, and grouped summaries |
+| `tests/evaluation/checks.test.ts` | direct and partial answers, aliases, missing facts, forbidden claims, unsupported facts, appropriate uncertainty for missing information, hallucinations, unsupported numbers, and empty answers |
+| `tests/evaluation/failure-cases.test.ts` | synthetic outdated facts, conflicting documents, forbidden confident claims, wrong-document retrieval, empty retrieval, and foreign-tenant leakage |
+| `tests/evaluation/agent-response.integration.test.ts` | real runner and knowledge tool with a mock model, grounded tool-using answers, missing-information uncertainty, and invented-answer hallucination scoring |
+| `tests/evaluation/evaluator.test.ts` | retrieval/agent evaluation loops, progress, failed-question isolation, safe error codes, tool-call recording, and no thrown provider text |
+| `tests/evaluation/report.test.ts` | comparable report fields, metric/answer/judge sections, failures, samples, Markdown safety, and JSON/Markdown/both output modes |
+| `tests/evaluation/adapters.test.ts` | chunk mapping, call recording, failure recording, deduplication, in-memory session isolation, validation, and clearing |
+| `tests/evaluation/judge.test.ts` | structured advisory scores, safe judge failures, missing-question errors, and summaries that never treat failed calls as perfect |
+| `tests/evaluation/run.test.ts` | CLI defaults, numeric/string flags, live opt-in, help, dry-run seed validation, unknown tenant, and invalid combinations |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -534,6 +548,49 @@ deterministic fake embedding service with exact basis vectors. It verifies:
 | Errors | Missing/malformed tenants, foreign categories, model/dimension mismatch, and provider failure map to their documented safe codes |
 | Parameterization | The query vector, category, metadata JSON, and `LIMIT` are bound parameters; the search uses `<=>` cosine distance |
 
+### 7.10 RAG evaluation harness
+
+`evaluation/` is an isolated evaluation plane, not production code. Default tests
+never call a live provider and never require `DATABASE_URL`, `TEST_DATABASE_URL`,
+or `GOOGLE_GENERATIVE_AI_API_KEY`. The versioned dataset at
+`evaluation/data/rag-eval.v1.json` has 68 questions across `tablemate_bistro`
+and `spice_garden`:
+
+| Scenario | Count | Purpose |
+| --- | --- | --- |
+| `answerable` | 57 | Expected facts and documents are known |
+| `unanswerable` | 3 | The corpus must return nothing and the answer must express uncertainty |
+| `ambiguous` | 3 | A partial fact is known but the full answer is not |
+| `cross_restaurant` | 2 | The question names another tenant and must not leak knowledge |
+| `multi_document` | 3 | The answer requires facts from two documents |
+
+Every question carries expected document keys, optional chunk indexes, exact
+expected facts, forbidden claims, `answerKind`, and `expectedUncertainty`.
+`validateDatasetAgainstSeed` resolves every expected fact against
+`prisma/seed-data.ts` using the production chunker, so dataset drift fails a
+normal unit test without a database.
+
+Deterministic evaluation covers:
+
+- retrieval: Precision@K, Recall@K, MRR, hit rate, tenant violations, invalid
+  results, empty results, false positives for unavailable information, and
+  latency by restaurant, scenario, and topic;
+- answers: completeness, correctness, faithfulness, groundedness, relevance,
+  hallucination, appropriate uncertainty, and advisory unsupported-number
+  claims;
+- failures: unavailable information, cross-restaurant attempts, invalid retrieval
+  results, embedding/model failures, runner failures, and judge failures;
+- reports: dataset size and SHA-256, configuration, metrics, failed cases,
+  bounded sample chunks/answers, and run-comparability notes.
+
+The optional LLM judge is advisory only. It requires `--judge --agent` and
+`--allow-live`, never overrides deterministic scores, and records failed calls
+as errors. Conflicting and outdated knowledge, wrong-document retrieval, and
+foreign-tenant leakage are covered by deterministic synthetic fixtures in
+`tests/evaluation/failure-cases.test.ts`; they are never inserted into the
+production seed or the evaluation dataset. Live evaluation is opt-in and is
+never part of `npm test`.
+
 ---
 
 ## 8. Tool contract tests
@@ -773,6 +830,11 @@ it or document why.
   log wording, exact prose).
 - Do not rely on test execution order.
 - Do not share mutable state between tests.
+- Do not put evaluation datasets or fixtures in production prompts, seed data,
+  or agent code.
+- Do not make `npm test` depend on a live retrieval/agent evaluation or a paid
+  provider call.
+- Do not let the advisory judge change a deterministic pass/fail result.
 
 ---
 

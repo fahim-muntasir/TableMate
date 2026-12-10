@@ -23,6 +23,7 @@
   "include": [
     "src/**/*.ts",
     "tests/**/*.ts",
+    "evaluation/**/*.ts",
     "prisma/**/*.ts",
     "prisma7.config.ts",
     "vitest.config.ts"

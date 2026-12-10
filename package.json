@@ -24,6 +24,7 @@
     "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
     "knowledge:ingest": "tsx src/knowledge-ingest.ts",
+    "eval:rag": "tsx evaluation/run.ts",
     "postinstall": "prisma generate"
   },
   "keywords": [],

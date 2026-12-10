@@ -1108,6 +1108,45 @@ Milestone 17 retrieval scenarios covered:
 8. Telegram forwards a knowledge question through the shared runner and keeps
    per-user history isolated.
 
+Milestone 19 evaluation is separate from these behavior tests. It uses the
+`evaluation/` harness and the versioned dataset to measure retrieval and answer
+quality across both demo restaurants:
+
+- Retrieval metrics are deterministic: Precision@K, Recall@K, MRR, hit rate,
+  tenant violations, false positives for unavailable information, empty-result
+  behavior, and latency.
+- Answer metrics are deterministic: expected-fact completeness, correctness,
+  faithfulness to retrieved context, groundedness, relevance, hallucination,
+  appropriate uncertainty, and an advisory unsupported-number check.
+- `answerKind` distinguishes direct answers, partial answers that must state a
+  limit, and not-found answers that must express uncertainty. Cross-restaurant
+  questions always expect not-found, so a leaked tenant answer is a failure.
+- The optional LLM judge is advisory only. It never overrides deterministic
+  checks, and a failed judge call is recorded as an error rather than a passing
+  score.
+- Unit tests under `tests/evaluation/` run without a database, provider key, or
+  paid call. They include a real runner plus knowledge tool driven by a mock
+  model, so tool selection and deterministic answer scoring are covered. Live
+  retrieval and agent runs require `--allow-live` and a seeded, ingested database.
+  This keeps model-dependent evaluation out of `npm test`.
+
+The dataset lives in `evaluation/data/rag-eval.v1.json` and is validated against
+`prisma/seed-data.ts`, so an expected fact that no longer appears in the seed is a
+test failure. It currently covers 57 answerable, 3 unanswerable, 3 ambiguous, 2
+cross-restaurant, and 3 multi-document questions across `tablemate_bistro` and
+`spice_garden`. Conflicting and outdated knowledge, wrong-document retrieval, and
+foreign-tenant leakage are covered by deterministic synthetic fixtures under
+`tests/evaluation/`, not by the production seed. Limitations: deterministic
+matching is conservative and can miss valid paraphrases; the demo corpus is
+small; conflicting, outdated, and item-level incomplete knowledge are represented
+only synthetically; and retrieval/answer quality depends on ingestion freshness
+and the configured model.
+
+Instructions to the evaluation agent are unchanged. The harness scores the same
+production instructions and tools; it does not add evaluation-only prompts to the
+agent, change production behavior, or expose restaurant, price, total, filter, or
+authorization fields.
+
 Order scenarios covered:
 
 1. Empty cart order attempt → `create_order_draft` → `CART_EMPTY` → asks for items.

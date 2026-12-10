@@ -1,17 +1,17 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 01–13 and 17–18 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, and the read-only agent knowledge tool; payments remain unimplemented.**
+> **Status: Milestones 01–13 and 17–19 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, the read-only agent knowledge tool, and an isolated RAG evaluation harness; payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
 > approval state machine, interactive terminal UI, Telegram long-polling adapter,
 > Prisma/PostgreSQL customer conversation persistence, multi-restaurant
 > restaurant/knowledge persistence with a repeatable seed, chunk/embedding
-> ingestion into pgvector, a restaurant-scoped semantic retrieval service, and a
-> `search_restaurant_knowledge` agent tool are implemented.
-> Retrieval uses a trusted configured restaurant and retrieved text is untrusted
-> reference data. Payment processing remains unimplemented. Do not start later
-> tasks without explicit approval.
+> ingestion into pgvector, a restaurant-scoped semantic retrieval service, a
+> `search_restaurant_knowledge` agent tool, and a repeatable RAG evaluation
+> harness are implemented. Retrieval uses a trusted configured restaurant and
+> retrieved text is untrusted reference data. Payment processing remains
+> unimplemented. Do not start later tasks without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -54,12 +54,13 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after the semantic retrieval integration (2026-12-08):
+Verified after the RAG evaluation integration (2026-12-10):
 
 - `package.json` is ESM (`"type": "module"`) with scripts for `dev`,
   `dev:telegram`, `build`, `start`, `telegram`, `typecheck`, `test`,
   `test:watch`, `test:db`, `check`, `db:generate`, `db:migrate`,
-  `db:migrate:deploy`, `db:seed`, `knowledge:ingest`, and `postinstall`.
+  `db:migrate:deploy`, `db:seed`, `knowledge:ingest`, `eval:rag`, and
+  `postinstall`.
 - Installed: `ai@7.0.179`, `@ai-sdk/google@4.0.124`, `grammy@1.48.0`,
   `@prisma/client@7.10.1`, `@prisma/adapter-pg@7.10.1`, `pg@8.23.1`,
   `zod@4.6.7`, `dotenv@18.0.10`, `typescript@7.0.2`, `tsx`,
@@ -103,6 +104,17 @@ Verified after the semantic retrieval integration (2026-12-08):
   Payment processing is not implemented. Retrieval is constructed by shared
   composition and used by the agent through a read-only tool whose restaurant ID
   comes from trusted configuration.
+- `evaluation/` is an isolated, repeatable RAG evaluation plane. Production
+  `src/` code never imports it. It contains strict dataset/metric/report
+  schemas (`domain.ts`), the versioned dataset (`data/rag-eval.v1.json`),
+  seed-grounding validation (`dataset.ts`), deterministic text and answer checks
+  (`text.ts`, `checks.ts`), retrieval and answer metrics/summaries (`metrics.ts`,
+  `answer-metrics.ts`), retrieval and agent evaluators, an optional advisory
+  judge (`judge.ts`), report generation (`report.ts`), evaluation-only adapters
+  (`adapters.ts`), and the `npm run eval:rag` entry point (`run.ts`). Generated
+  reports under `evaluation/reports/` are gitignored. Live evaluation requires
+  `--allow-live`, a seeded and ingested database, and paid provider calls; it is
+  never part of `npm test`.
 - `prisma/seed.ts` and `prisma/seed-data.ts` define and upsert two independent
   demo restaurants, their profiles, categories, and documents. Seeding is
   idempotent and separate from prompts and production logic.
@@ -134,9 +146,13 @@ Verified after the semantic retrieval integration (2026-12-08):
   categories, model mismatch, and query failure. Milestone 18 adds knowledge-tool
   schema and error-mapping tests, category-key retrieval coverage, mock-model
   agent and Telegram retrieval scenarios, and the trusted-tenant assertion.
+  Milestone 19 adds deterministic tests under `tests/evaluation/` for the dataset
+  (size, tenants, scenarios, topics, seed grounding, drift, invariants), text
+  helpers, retrieval and answer metrics, answer checks, evaluators, adapters,
+  advisory-judge summaries, report rendering/writing, and CLI parsing/dry-run.
   Database test files run serially because they share one test database.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`. It
-  includes `src/`, `tests/`, `prisma/`, `prisma7.config.ts`, and
+  includes `src/`, `tests/`, `evaluation/`, `prisma/`, `prisma7.config.ts`, and
   `vitest.config.ts`. `tsconfig.build.json` emits `dist/` from `src/`.
 - `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`,
   `EMBEDDING_MODEL`, `EMBEDDING_MAX_RETRIES`, `EMBEDDING_TIMEOUT_MS`,
@@ -325,6 +341,22 @@ src/
   logging/
     logger.ts                  Small structured logger with redaction
 
+evaluation/                    Isolated RAG evaluation plane; never imported by src/
+  domain.ts                    Dataset, metric, judge, and report schemas/types
+  dataset.ts                   Load, hash, counts, and seed-grounding validation
+  text.ts                      Deterministic normalization and formatting helpers
+  metrics.ts                   Retrieval scoring and summaries
+  checks.ts                    Deterministic answer checks
+  answer-metrics.ts            Answer summaries
+  retrieval-evaluator.ts       Retrieval run over an injected search function
+  agent-evaluator.ts           Answer run over an injected agent function
+  judge.ts                     Optional advisory LLM judge
+  report.ts                    JSON/Markdown report building and writing
+  adapters.ts                  Recording retrieval and in-memory sessions
+  run.ts                       npm run eval:rag entry point
+  data/rag-eval.v1.json        Versioned evaluation dataset
+  reports/                     Generated reports (gitignored)
+
 tests/
   unit/
   integration/
@@ -333,6 +365,7 @@ tests/
   security/
   cli/
   telegram/
+  evaluation/                  Deterministic evaluation tests
 ```
 
 Dependency direction:
@@ -355,6 +388,7 @@ data -> domain
 config -> Zod, dotenv
 prisma/seed.ts -> config, db, repositories, domain, seed-data
 index.ts, telegram/main.ts, knowledge-ingest.ts -> composition and interface wiring
+evaluation -> src services/domain/session/agent (read-only), prisma/seed-data; never src -> evaluation
 ```
 
 Rules:
@@ -382,6 +416,13 @@ Rules:
   filter expression, or authorization field from the model.
 - `agent/tools/` may import services and domain, but must not contain business
   rules.
+- `evaluation/` is isolated. `src/` must never import it, and evaluation code must
+  not be wired into the agent, CLI, Telegram, ingestion, or composition graphs.
+  It may read production services, domain types, the in-memory session store, and
+  `prisma/seed-data.ts` to measure them. It must not change production prompts,
+  thresholds, tools, or behavior to improve a score, and it must not write
+  evaluation fixtures into the production seed. Live evaluation is opt-in; the
+  default test suite must remain provider-free and database-test-free.
 - Database access is application infrastructure. Do not read `process.env` or
   create Prisma clients outside `src/config/env.ts`, `src/db/client.ts`, and
   `prisma7.config.ts`.
@@ -483,6 +524,15 @@ servers, Docker, or multi-agent frameworks to the MVP.
 - Every retrieval test that touches PostgreSQL must prove tenant isolation with
   identical vectors in two restaurants and must prove that filtering happens in
   SQL rather than in application memory.
+- The evaluation harness needs deterministic tests for dataset size, tenant and
+  scenario/topic coverage, seed grounding and drift, exact/alias fact matching,
+  expected and forbidden claims, completeness/correctness/faithfulness/
+  groundedness, appropriate uncertainty, hallucination, retrieval metrics,
+  tenant violations, invalid and empty results, failure isolation, report
+  rendering/writing, adapters, CLI parsing, and advisory-judge failure safety.
+  These tests must not require a database, provider key, or live call. Live
+  retrieval/agent/judge runs stay behind explicit flags and are never part of
+  `npm test`.
 - Embedding tests use `MockEmbeddingModelV4` from `ai/test` and must not call a
   live provider. They must prove batch ordering, dimension/task-type forwarding,
   vector validation, query `RETRIEVAL_QUERY` forwarding, and that provider error
@@ -505,6 +555,12 @@ Required commands before claiming completion:
 ```bash
 npm run typecheck
 npm test
+```
+
+For evaluation changes, also run:
+
+```bash
+npm run eval:rag -- --dry-run
 ```
 
 If a build script exists, also run:
@@ -776,6 +832,9 @@ npm run db:migrate:deploy # prisma migrate deploy
 npm run db:seed      # prisma db seed (upserts demo knowledge data)
 npm run knowledge:ingest -- <restaurantId> [documentId] [--force]
                      # chunk, embed, and activate published documents
+npm run eval:rag -- --dry-run  # validate the evaluation dataset; no provider calls
+npm run eval:rag -- --allow-live [--agent] [--judge] [--limit n]
+                     # opt-in live retrieval/agent evaluation (paid calls)
 ```
 
 Environment variables (documented in `.env.example`):
@@ -793,9 +852,11 @@ TELEGRAM_BOT_TOKEN=...       # optional; required only by the Telegram interface
 LOG_LEVEL=info               # debug | info | warn | error
 ```
 
-These scripts and variables are implemented and verified as of the agent
-knowledge-tool integration. Do not add scripts, dependencies, or coverage tooling
-without approval.
+These scripts and variables are implemented and verified as of the RAG
+evaluation integration. Live evaluation reuses `DATABASE_URL`,
+`GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`, and `EMBEDDING_MODEL`; it adds no
+new variable or dependency. Do not add scripts, dependencies, or coverage
+tooling without approval.
 
 ---
 

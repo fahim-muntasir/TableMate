@@ -6,6 +6,7 @@ src/generated/
 !.env.example
 .env.local
 coverage/
+evaluation/reports/
 *.log
 *.tsbuildinfo
 .DS_Store

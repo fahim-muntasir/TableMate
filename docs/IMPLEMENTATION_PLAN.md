@@ -1311,10 +1311,76 @@ binding, restaurant-scoped menus, admin UI, and payment processing.
 
 ---
 
-## 25. Recommended next milestone
+## 25. Milestone 19 — Repeatable RAG evaluation
 
-Define a retrieval evaluation set and tune the similarity threshold and top-K
-against realistic restaurant questions before expanding knowledge usage. Then
-consider reranking, freshness/date filters, and a per-customer restaurant binding
-so the single process can serve more than one tenant. Payment processing remains
-separately gated.
+**Status:** Implemented and verified on 2026-12-10.
+
+**Goal:** Measure retrieval and grounded-answer quality with a realistic,
+repeatable dataset, deterministic checks, and comparable reports, without
+changing production agent behavior or requiring paid calls in the default suite.
+
+**Changes:**
+
+- Add the isolated `evaluation/` plane. Production `src/` code does not import it,
+  and it is not part of the agent, CLI, Telegram, or ingestion graphs.
+- Add strict Zod contracts for datasets, questions, metrics, failures, samples,
+  judge scores, configuration, and reports in `evaluation/domain.ts`.
+- Add a 68-question dataset across `tablemate_bistro` and `spice_garden` covering
+  restaurant information, hours, policies, food preparation,
+  ingredients/allergens, dietary needs, delivery/takeaway, refunds, promotions,
+  missing information, ambiguity, cross-restaurant attempts, and multi-document
+  questions.
+- Ground every expected fact and document key in `prisma/seed-data.ts` through
+  `evaluation/dataset.ts`, using the production chunker and exact normalized
+  matching. A seed change that invalidates the dataset fails a normal unit test.
+- Add deterministic retrieval metrics (Precision@K, Recall@K, MRR, hit rate,
+  tenant violations, invalid results, empty results, false positives, latency)
+  and deterministic answer checks (completeness, correctness, faithfulness,
+  groundedness, relevance, hallucination, appropriate uncertainty, unsupported
+  numbers).
+- Add retrieval and agent evaluators that isolate one failed question instead of
+  aborting a run, and record safe error codes only.
+- Add an optional advisory LLM judge that never overrides deterministic scores
+  and records failures as errors.
+- Add JSON and Markdown reports with dataset version/hash, configuration,
+  per-tenant/scenario/topic metrics, failed cases, bounded samples, latency, and
+  run-comparability guidance. Reports go to the gitignored
+  `evaluation/reports/`.
+- Add `npm run eval:rag -- --dry-run` for provider-free dataset validation and
+  `--allow-live [--agent] [--judge]` for explicit live runs.
+- Add deterministic tests under `tests/evaluation/` for dataset coverage and
+  drift, metrics, answer checks, evaluators, adapters, judge summaries, reports,
+  and CLI parsing. Synthetic fixtures cover conflicting, outdated, wrong-document,
+  and foreign-tenant failure cases without touching the production seed.
+- Update architecture, agent design, testing strategy, technical decisions,
+  AGENTS.md, and README.
+
+**Acceptance criteria:**
+
+- The dataset has at least 50 questions, both tenants, and every required
+  scenario and topic.
+- Every expected fact appears in the expected seeded document; chunk-index
+  expectations are within bounds.
+- Retrieval and answer metrics are computed deterministically, with safe failure
+  isolation and no provider text in reports.
+- Cross-restaurant and unanswerable questions require an uncertain answer and
+  fail when knowledge leaks or a policy is invented.
+- The default suite requires no database, API key, or paid call.
+- Live evaluation is opt-in and produces comparable JSON and Markdown reports.
+- Production prompts, tools, services, and agent behavior are unchanged.
+- `npm run typecheck`, `npm test`, `npm run build`, and
+  `npm run eval:rag -- --dry-run` pass.
+
+Deliberately out of scope: changing production prompts or agent behavior to
+improve scores, evaluation dashboards, a new evaluation framework, benchmark
+leaderboards, synthetic knowledge inserted into the production seed, private or
+customer data, automatic threshold tuning, and payment processing.
+
+---
+
+## 26. Recommended next milestone
+
+Use live evaluation results to decide whether reranking, query rewriting, or a
+freshness/date filter is justified before expanding knowledge usage. Then consider
+a per-customer restaurant binding so the single process can serve more than one
+tenant. Payment processing remains separately gated.

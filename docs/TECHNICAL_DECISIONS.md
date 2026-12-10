@@ -63,6 +63,8 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-030 | Multi-restaurant knowledge management plane | Accepted (Milestone 15) |
 | ADR-031 | pgvector knowledge ingestion with Gemini embeddings | Accepted (Milestone 16) |
 | ADR-032 | Restaurant-scoped semantic retrieval over pgvector | Accepted (Milestone 17) |
+| ADR-033 | Agent knowledge tool over the retrieval service | Accepted (Milestone 18) |
+| ADR-034 | Isolated deterministic RAG evaluation harness | Accepted (Milestone 19) |
 
 ---
 
@@ -1319,3 +1321,65 @@ filters, and per-customer restaurant binding remain future work. Tests cover the
 strict schema, trusted tenant forwarding, category resolution, empty results,
 error mapping, mock-model tool selection, multi-step menu plus knowledge turns,
 history continuity, malicious chunks, failure safety, and Telegram isolation.
+
+---
+
+## 40. ADR-034 — Isolated deterministic RAG evaluation harness
+
+**Status.** Accepted by the human owner and implemented on 2026-12-10.
+
+**Context.** Retrieval and agent answers can look successful while returning
+irrelevant passages, leaking another tenant's knowledge, inventing policies, or
+missing key facts. The project needs a repeatable way to measure quality without
+changing production prompts, adding a framework, or making the default test suite
+depend on paid provider calls.
+
+**Decision.**
+
+- Add a top-level `evaluation/` plane that production `src/` code never imports.
+  It is not part of the agent, CLI, Telegram, or ingestion graphs.
+- Use a versioned JSON dataset with strict Zod validation. Each question names a
+  trusted tenant, scenario, topics, expected document keys, optional chunk
+  indexes, exact expected facts, forbidden claims, answer kind, and whether
+  uncertainty is expected.
+- Ground expected facts and document keys in `prisma/seed-data.ts` using the
+  production chunker. Dataset drift fails a normal unit test without a database
+  or provider.
+- Make deterministic checks the source of truth:
+  - retrieval: Precision@K, Recall@K, MRR, hit rate, tenant violations, invalid
+    results, empty results, false positives, and latency;
+  - answers: fact completeness, correctness, faithfulness, groundedness,
+    relevance, hallucination, appropriate uncertainty, and advisory unsupported
+    numbers.
+- Treat one failed question as one safe failed case, not an aborted run. Reports
+  include only safe error codes, never provider text.
+- Add an optional advisory LLM judge behind explicit `--judge`, `--agent`, and
+  `--allow-live` flags. It never overrides deterministic scores, and failed calls
+  are reported as errors rather than as perfect answers.
+- Keep live retrieval and agent evaluation out of `npm test`. `--dry-run` validates
+  the dataset and seed grounding with no provider call. Reports go to the
+  gitignored `evaluation/reports/`.
+- Do not change production prompts, tools, services, thresholds, or behavior to
+  improve a score. Do not insert synthetic conflicting/outdated documents into
+  the production seed.
+
+**Alternatives considered.**
+
+- A generic evaluation framework or dashboard: rejected. It adds dependencies and
+  operational surface beyond the learning scope.
+- LLM-as-a-judge as the primary metric: rejected. It is non-deterministic,
+  expensive, and can reward confident hallucinations.
+- Hand-written TypeScript fixtures only: rejected. A JSON dataset is easier to
+  review, version, extend, and hash for run comparability.
+- Storing evaluation documents in the production seed: rejected. Evaluation data
+  must not mix with customer-facing knowledge.
+- Running live evaluation in the default suite: rejected. It would require paid
+  keys, a seeded database, and non-deterministic network behavior.
+
+**Consequences.** Quality changes become measurable and comparable through a
+dataset hash plus recorded model, threshold, and top-K configuration. The
+deterministic checks are intentionally conservative and can miss valid
+paraphrases; the demo corpus is small; conflicting, outdated, and item-level
+incomplete knowledge are covered only by synthetic test fixtures, not the seed.
+The evaluation harness is the first step before deciding whether reranking, query
+rewriting, or freshness filters are justified.

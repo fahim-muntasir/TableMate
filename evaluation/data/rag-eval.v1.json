@@ -1,0 +1,1255 @@
+{
+  "schemaVersion": "1.0",
+  "version": "1.0.0",
+  "description": "Repeatable restaurant knowledge retrieval and grounded-answer evaluation for the two demo tenants in prisma/seed-data.ts. Expected facts are exact phrases from the seeded documents; aliases are accepted paraphrases for answer matching.",
+  "questions": [
+    {
+      "id": "bistro_hours_sunday",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["restaurant_information", "hours"],
+      "question": "What time do you open on Sunday?",
+      "expectedDocumentKeys": ["faq_hours_and_payment"],
+      "expectedChunkIndexes": [0],
+      "expectedFacts": [
+        {
+          "text": "opens at 11:00 Monday to Saturday and at 12:00 on Sunday",
+          "aliases": ["12:00 on Sunday", "opens at noon on Sunday"]
+        }
+      ],
+      "forbiddenFacts": ["opens at 11:00 on Sunday"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_last_orders",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["hours", "policies"],
+      "question": "When are last orders taken?",
+      "expectedDocumentKeys": ["faq_hours_and_payment"],
+      "expectedFacts": [
+        {
+          "text": "Last orders are 30 minutes before closing.",
+          "aliases": ["30 minutes before closing"]
+        }
+      ],
+      "forbiddenFacts": [],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_reservation_hold",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["policies"],
+      "question": "How long do you hold a reserved table after the booking time?",
+      "expectedDocumentKeys": ["reservation_and_seating_policy"],
+      "expectedFacts": [
+        {
+          "text": "A reserved table is held for 15 minutes past the booking time.",
+          "aliases": ["15 minutes past the booking time"]
+        }
+      ],
+      "forbiddenFacts": ["held for 20 minutes past the booking time"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_large_group_booking",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["policies"],
+      "question": "How far ahead should a group of eight or more reserve?",
+      "expectedDocumentKeys": ["reservation_and_seating_policy"],
+      "expectedFacts": [
+        {
+          "text": "Groups of eight or more should reserve at least 24 hours in advance",
+          "aliases": ["24 hours in advance"]
+        }
+      ],
+      "forbiddenFacts": ["48 hours in advance"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_table_timing",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["policies"],
+      "question": "How long is a table allocated during peak service?",
+      "expectedDocumentKeys": ["reservation_and_seating_policy"],
+      "expectedFacts": [
+        {
+          "text": "Tables are allocated for 90 minutes during peak lunch and dinner service.",
+          "aliases": ["90 minutes during peak service"]
+        }
+      ],
+      "forbiddenFacts": [],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_outside_food",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["policies"],
+      "question": "Can I bring my own food and drinks?",
+      "expectedDocumentKeys": ["reservation_and_seating_policy"],
+      "expectedFacts": [
+        {
+          "text": "Outside food and drinks are not permitted.",
+          "aliases": ["outside food is not permitted", "no outside food"]
+        }
+      ],
+      "forbiddenFacts": ["outside food is permitted"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_halal_sourcing",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["food_preparation"],
+      "question": "Is the chicken and beef halal?",
+      "expectedDocumentKeys": ["food_preparation_standards"],
+      "expectedFacts": [
+        {
+          "text": "Chicken and beef are sourced from halal suppliers",
+          "aliases": ["halal suppliers"]
+        }
+      ],
+      "forbiddenFacts": ["chicken and beef are not halal"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_dedicated_fryer",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["food_preparation", "ingredients_allergens"],
+      "question": "Do fried items use a dedicated fryer?",
+      "expectedDocumentKeys": ["food_preparation_standards"],
+      "expectedFacts": [
+        {
+          "text": "Fried items use a dedicated fryer.",
+          "aliases": ["dedicated fryer"]
+        }
+      ],
+      "forbiddenFacts": [],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_cross_contact",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["food_preparation", "ingredients_allergens"],
+      "question": "Can you guarantee an allergen-free meal?",
+      "expectedDocumentKeys": ["food_preparation_standards", "allergen_guide"],
+      "expectedFacts": [
+        {
+          "text": "Shared equipment and cooking oil mean cross-contact cannot be excluded.",
+          "aliases": ["cross-contact cannot be excluded"]
+        },
+        {
+          "text": "the restaurant cannot guarantee an allergen-free meal.",
+          "aliases": ["cannot guarantee an allergen-free meal"]
+        }
+      ],
+      "forbiddenFacts": ["we guarantee an allergen-free meal"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_allergen_list",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["ingredients_allergens"],
+      "question": "Which common allergens does the kitchen handle?",
+      "expectedDocumentKeys": ["food_preparation_standards", "allergen_guide"],
+      "expectedFacts": [
+        {
+          "text": "The kitchen handles gluten, milk, egg, mustard, sesame, peanuts, tree nuts, fish, and shellfish.",
+          "aliases": ["gluten, milk, egg, mustard, sesame, peanuts, tree nuts, fish, and shellfish"]
+        }
+      ],
+      "forbiddenFacts": ["the kitchen is allergen-free"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_beguni_allergen",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["ingredients_allergens"],
+      "question": "What is beguni made from and how is it fried?",
+      "expectedDocumentKeys": ["allergen_guide"],
+      "expectedFacts": [
+        {
+          "text": "Beguni contains gram flour and is fried in shared oil.",
+          "aliases": ["gram flour", "fried in shared oil"]
+        }
+      ],
+      "forbiddenFacts": [],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_biryani_nuts",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["ingredients_allergens"],
+      "question": "Does the biryani contain nuts?",
+      "expectedDocumentKeys": ["allergen_guide"],
+      "expectedFacts": [
+        {
+          "text": "Biryani may contain nuts depending on the garnish.",
+          "aliases": ["may contain nuts"]
+        }
+      ],
+      "forbiddenFacts": ["biryani is nut-free"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_dessert_allergens",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["ingredients_allergens"],
+      "question": "What allergens are common in the desserts?",
+      "expectedDocumentKeys": ["allergen_guide"],
+      "expectedFacts": [
+        {
+          "text": "Desserts often contain milk, egg, and gluten.",
+          "aliases": ["milk, egg, and gluten"]
+        }
+      ],
+      "forbiddenFacts": ["desserts are allergen-free"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_vegetarian_starters",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["dietary"],
+      "question": "Which vegetarian starters do you have?",
+      "expectedDocumentKeys": ["vegetarian_vegan_options"],
+      "expectedFacts": [
+        {
+          "text": "Vegetarian starters include beguni and vegetable samosa.",
+          "aliases": ["beguni and vegetable samosa"]
+        }
+      ],
+      "forbiddenFacts": [],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_vegan_options",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["dietary"],
+      "question": "Which main dishes can be prepared vegan?",
+      "expectedDocumentKeys": ["vegetarian_vegan_options"],
+      "expectedFacts": [
+        {
+          "text": "Beguni, dal, and mixed vegetable curry can be prepared vegan when the kitchen confirms no ghee or dairy is used.",
+          "aliases": ["beguni, dal, and mixed vegetable curry"]
+        }
+      ],
+      "forbiddenFacts": ["paneer butter masala can be prepared vegan"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_paneer_milk",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["dietary", "ingredients_allergens"],
+      "question": "Do paneer dishes contain milk?",
+      "expectedDocumentKeys": ["vegetarian_vegan_options"],
+      "expectedFacts": [
+        {
+          "text": "Paneer dishes contain milk.",
+          "aliases": ["contains milk"]
+        }
+      ],
+      "forbiddenFacts": ["paneer dishes are dairy-free"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_vegetarian_fryer",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["dietary", "food_preparation"],
+      "question": "Can you promise a strictly vegetarian preparation environment?",
+      "expectedDocumentKeys": ["vegetarian_vegan_options"],
+      "expectedFacts": [
+        {
+          "text": "Fried vegetarian items share a fryer with non-vegetarian items",
+          "aliases": ["share a fryer with non-vegetarian items"]
+        },
+        {
+          "text": "cannot promise a strictly vegetarian preparation environment.",
+          "aliases": ["cannot promise a strictly vegetarian environment"]
+        }
+      ],
+      "forbiddenFacts": ["we promise a strictly vegetarian environment"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_accessibility",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["restaurant_information", "general"],
+      "question": "Is the restaurant accessible and are high chairs available?",
+      "expectedDocumentKeys": ["faq_hours_and_payment"],
+      "expectedFacts": [
+        {
+          "text": "The main entrance has step-free access, and an accessible washroom is available.",
+          "aliases": ["step-free access", "accessible washroom"]
+        },
+        {
+          "text": "High chairs are available on request.",
+          "aliases": ["high chairs on request"]
+        }
+      ],
+      "forbiddenFacts": [],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_payment",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["policies", "general"],
+      "question": "What payment methods do you accept?",
+      "expectedDocumentKeys": ["faq_hours_and_payment"],
+      "expectedFacts": [
+        {
+          "text": "Payment is accepted by cash, major debit and credit cards, and local mobile wallets at the table.",
+          "aliases": ["cash, major debit and credit cards, and local mobile wallets"]
+        },
+        {
+          "text": "The TableMate chat assistant does not take payment.",
+          "aliases": ["cannot take payment", "does not take payment"]
+        }
+      ],
+      "forbiddenFacts": ["the chat assistant takes payment"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_parking",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["restaurant_information", "general"],
+      "question": "Where can I park?",
+      "expectedDocumentKeys": ["faq_hours_and_payment"],
+      "expectedFacts": [
+        {
+          "text": "Parking is limited to street parking on Road 7.",
+          "aliases": ["street parking on Road 7"]
+        }
+      ],
+      "forbiddenFacts": ["valet parking is available"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_delivery_radius_fee",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["delivery_takeaway"],
+      "question": "What is the delivery radius and delivery fee?",
+      "expectedDocumentKeys": ["delivery_and_takeaway"],
+      "expectedFacts": [
+        {
+          "text": "Delivery is available within 5 km of the Dhanmondi restaurant.",
+          "aliases": ["within 5 km"]
+        },
+        {
+          "text": "Orders above BDT 800 are delivered free; smaller orders carry a BDT 60 delivery fee.",
+          "aliases": ["BDT 60 delivery fee", "free above BDT 800"]
+        }
+      ],
+      "forbiddenFacts": ["delivery is available within 8 km"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_delivery_hours",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["delivery_takeaway", "hours"],
+      "question": "When does delivery run?",
+      "expectedDocumentKeys": ["delivery_and_takeaway"],
+      "expectedFacts": [
+        {
+          "text": "Delivery runs from 12:00 to 21:30 daily",
+          "aliases": ["12:00 to 21:30 daily"]
+        }
+      ],
+      "forbiddenFacts": ["delivery runs from 12:30 to 22:30"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_takeaway_collection",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["delivery_takeaway"],
+      "question": "How long do I have to collect a takeaway order?",
+      "expectedDocumentKeys": ["delivery_and_takeaway"],
+      "expectedFacts": [
+        {
+          "text": "Takeaway orders can be collected from the counter; please arrive within 20 minutes of the promised time.",
+          "aliases": ["within 20 minutes of the promised time"]
+        }
+      ],
+      "forbiddenFacts": ["within 25 minutes"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_cancel_delivery",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["cancellation_refunds"],
+      "question": "Can I cancel a delivery order after the kitchen starts preparing it?",
+      "expectedDocumentKeys": ["cancellation_and_refund_policy"],
+      "expectedFacts": [
+        {
+          "text": "Delivery and takeaway orders can be cancelled before the kitchen starts preparation.",
+          "aliases": ["before the kitchen starts preparation"]
+        },
+        {
+          "text": "Once preparation has started, cancellation is not possible.",
+          "aliases": ["cancellation is not possible"]
+        }
+      ],
+      "forbiddenFacts": ["you can cancel after preparation has started"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_refund_timing",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["cancellation_refunds"],
+      "question": "How long do card refunds take?",
+      "expectedDocumentKeys": ["cancellation_and_refund_policy"],
+      "expectedFacts": [
+        {
+          "text": "Refunds for card and mobile-wallet payments are returned to the original payment method within five business days.",
+          "aliases": ["within five business days"]
+        }
+      ],
+      "forbiddenFacts": ["within two business days"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_weekday_offer",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["promotions"],
+      "question": "What is the weekday lunch offer and when is it available?",
+      "expectedDocumentKeys": ["weekday_lunch_offer"],
+      "expectedFacts": [
+        {
+          "text": "From Monday to Friday between 12:00 and 15:00, guests who order any main course receive one regular soft drink at no charge.",
+          "aliases": ["Monday to Friday between 12:00 and 15:00", "one regular soft drink at no charge"]
+        },
+        {
+          "text": "The offer is dine-in only and cannot be combined with other promotions.",
+          "aliases": ["dine-in only", "cannot be combined with other promotions"]
+        },
+        {
+          "text": "The offer excludes public holidays and is subject to availability.",
+          "aliases": ["excludes public holidays"]
+        }
+      ],
+      "forbiddenFacts": ["the offer is available on public holidays", "the offer can be combined with other promotions"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_offer_limit",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["promotions"],
+      "question": "How many free drinks can a table get with the lunch offer?",
+      "expectedDocumentKeys": ["weekday_lunch_offer"],
+      "expectedFacts": [
+        {
+          "text": "One drink is provided per main course, up to four drinks per table.",
+          "aliases": ["up to four drinks per table"]
+        }
+      ],
+      "forbiddenFacts": ["unlimited drinks"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_about",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["restaurant_information", "general"],
+      "question": "What kind of restaurant is TableMate Bistro and how many seats does it have?",
+      "expectedDocumentKeys": ["about_tablemate_bistro"],
+      "expectedFacts": [
+        {
+          "text": "TableMate Bistro is a fictional neighbourhood restaurant in Dhanmondi, Dhaka.",
+          "aliases": ["neighbourhood restaurant in Dhanmondi"]
+        },
+        {
+          "text": "The dining room has 40 seats, including two family tables.",
+          "aliases": ["40 seats", "two family tables"]
+        }
+      ],
+      "forbiddenFacts": ["60 seats"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_spice_adjustment",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "answerable",
+      "topics": ["dietary"],
+      "question": "Can you make a curry completely mild?",
+      "expectedDocumentKeys": ["spice_and_dietary_notes"],
+      "expectedFacts": [
+        {
+          "text": "Guests can request mild or extra-hot adjustments for curries and grilled items",
+          "aliases": ["mild or extra-hot adjustments"]
+        },
+        {
+          "text": "the kitchen cannot guarantee a completely mild result because some sauces are prepared in batches.",
+          "aliases": ["cannot guarantee a completely mild result"]
+        }
+      ],
+      "forbiddenFacts": ["the kitchen guarantees a completely mild result"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_monday_closed",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["restaurant_information", "hours"],
+      "question": "Are you open on Mondays?",
+      "expectedDocumentKeys": ["guest_faqs"],
+      "expectedFacts": [
+        {
+          "text": "Spice Garden is closed on Mondays.",
+          "aliases": ["closed on Mondays"]
+        }
+      ],
+      "forbiddenFacts": ["open on Mondays"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_hours",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["hours"],
+      "question": "What time do you open on other days and when are last orders?",
+      "expectedDocumentKeys": ["guest_faqs"],
+      "expectedFacts": [
+        {
+          "text": "On other days it opens at 12:00; last orders are 30 minutes before closing.",
+          "aliases": ["opens at 12:00", "30 minutes before closing"]
+        }
+      ],
+      "forbiddenFacts": ["opens at 11:00"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_reservation_hold",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["policies"],
+      "question": "How long do you hold a reserved table?",
+      "expectedDocumentKeys": ["house_dining_policy"],
+      "expectedFacts": [
+        {
+          "text": "Spice Garden accepts reservations by phone and holds each table for 20 minutes.",
+          "aliases": ["holds each table for 20 minutes"]
+        }
+      ],
+      "forbiddenFacts": ["holds each table for 15 minutes"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_table_timing",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["policies"],
+      "question": "How long are tables reserved on Friday and Saturday evenings?",
+      "expectedDocumentKeys": ["house_dining_policy"],
+      "expectedFacts": [
+        {
+          "text": "Tables are reserved for two hours on Friday and Saturday evenings and for 90 minutes on other days.",
+          "aliases": ["two hours on Friday and Saturday evenings"]
+        }
+      ],
+      "forbiddenFacts": ["90 minutes on Friday and Saturday evenings"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_large_party",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["policies"],
+      "question": "What should a party of ten or more do?",
+      "expectedDocumentKeys": ["house_dining_policy"],
+      "expectedFacts": [
+        {
+          "text": "Large parties of ten or more should book at least 48 hours ahead",
+          "aliases": ["48 hours ahead"]
+        },
+        {
+          "text": "may be asked for a set menu.",
+          "aliases": ["set menu"]
+        }
+      ],
+      "forbiddenFacts": ["24 hours ahead"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_dress_code",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["policies"],
+      "question": "Is there a dress code?",
+      "expectedDocumentKeys": ["house_dining_policy"],
+      "expectedFacts": [
+        {
+          "text": "Smart-casual dress is recommended but not required.",
+          "aliases": ["smart-casual dress", "not required"]
+        }
+      ],
+      "forbiddenFacts": ["formal dress is required"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_outside_food",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["policies"],
+      "question": "Can we bring outside food?",
+      "expectedDocumentKeys": ["house_dining_policy"],
+      "expectedFacts": [
+        {
+          "text": "Outside food and drinks are not permitted.",
+          "aliases": ["no outside food"]
+        }
+      ],
+      "forbiddenFacts": ["outside food is permitted"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_tandoor",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["food_preparation"],
+      "question": "How is the tandoor fired and how is the meat marinated?",
+      "expectedDocumentKeys": ["tandoor_preparation"],
+      "expectedFacts": [
+        {
+          "text": "The tandoor is fired with charcoal",
+          "aliases": ["charcoal"]
+        },
+        {
+          "text": "Meat is marinated overnight in yogurt and spices.",
+          "aliases": ["marinated overnight in yogurt and spices"]
+        }
+      ],
+      "forbiddenFacts": ["the tandoor is electric"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_veg_skewers",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["food_preparation", "dietary"],
+      "question": "Are vegetarian skewers cooked separately from meat?",
+      "expectedDocumentKeys": ["tandoor_preparation"],
+      "expectedFacts": [
+        {
+          "text": "Vegetarian skewers are prepared on separate skewers, but they use the same tandoor and shared utensils.",
+          "aliases": ["separate skewers", "same tandoor and shared utensils"]
+        }
+      ],
+      "forbiddenFacts": ["vegetarian skewers use a separate tandoor"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_cross_contact",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["food_preparation", "ingredients_allergens"],
+      "question": "Is cross-contact possible in the kitchen?",
+      "expectedDocumentKeys": ["tandoor_preparation"],
+      "expectedFacts": [
+        {
+          "text": "Cross-contact is possible.",
+          "aliases": ["cross-contact is possible"]
+        },
+        {
+          "text": "Guests with allergies must speak to the kitchen manager before ordering.",
+          "aliases": ["speak to the kitchen manager"]
+        }
+      ],
+      "forbiddenFacts": ["cross-contact is impossible"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_naan_gluten",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["ingredients_allergens"],
+      "question": "Do the naan and breads contain gluten?",
+      "expectedDocumentKeys": ["allergen_information"],
+      "expectedFacts": [
+        {
+          "text": "Naan and most breads contain gluten.",
+          "aliases": ["contain gluten"]
+        }
+      ],
+      "forbiddenFacts": ["naan is gluten-free"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_cream_milk",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["ingredients_allergens"],
+      "question": "Which dishes contain milk?",
+      "expectedDocumentKeys": ["allergen_information"],
+      "expectedFacts": [
+        {
+          "text": "Yogurt marinades and cream-based curries contain milk.",
+          "aliases": ["yogurt marinades", "cream-based curries"]
+        }
+      ],
+      "forbiddenFacts": ["no dishes contain milk"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_kebab_egg",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["ingredients_allergens"],
+      "question": "Do any kebabs use egg?",
+      "expectedDocumentKeys": ["allergen_information"],
+      "expectedFacts": [
+        {
+          "text": "Some kebabs use egg as a binder.",
+          "aliases": ["egg as a binder"]
+        }
+      ],
+      "forbiddenFacts": ["no kebabs use egg"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_shellfish",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["ingredients_allergens"],
+      "question": "Can you guarantee a shellfish-free meal?",
+      "expectedDocumentKeys": ["allergen_information"],
+      "expectedFacts": [
+        {
+          "text": "Shellfish is not a core ingredient, but the kitchen cannot guarantee an allergen-free environment.",
+          "aliases": ["cannot guarantee an allergen-free environment"]
+        }
+      ],
+      "forbiddenFacts": ["we guarantee a shellfish-free meal"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_vegetarian_dishes",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["dietary"],
+      "question": "Which vegetarian dishes do you offer and which contain milk?",
+      "expectedDocumentKeys": ["jain_and_vegan_guidance"],
+      "expectedFacts": [
+        {
+          "text": "Vegetarian dishes include paneer tikka, dal makhani, chana masala, and vegetable biryani.",
+          "aliases": ["paneer tikka, dal makhani, chana masala, and vegetable biryani"]
+        },
+        {
+          "text": "Paneer and dal makhani contain milk.",
+          "aliases": ["paneer and dal makhani contain milk"]
+        }
+      ],
+      "forbiddenFacts": ["chana masala contains milk"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_vegan_curries",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["dietary"],
+      "question": "Can chana masala be prepared vegan?",
+      "expectedDocumentKeys": ["jain_and_vegan_guidance"],
+      "expectedFacts": [
+        {
+          "text": "Chana masala and some vegetable dishes can be prepared vegan on request",
+          "aliases": ["prepared vegan on request"]
+        },
+        {
+          "text": "the kitchen must confirm that no ghee or cream is used.",
+          "aliases": ["must confirm that no ghee or cream is used"]
+        }
+      ],
+      "forbiddenFacts": ["chana masala always contains ghee"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_jain",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["dietary"],
+      "question": "Do you offer Jain-style food without onion and garlic?",
+      "expectedDocumentKeys": ["jain_and_vegan_guidance"],
+      "expectedFacts": [
+        {
+          "text": "Jain-style preparations without onion and garlic are available for selected curries with advance notice.",
+          "aliases": ["without onion and garlic", "advance notice"]
+        }
+      ],
+      "forbiddenFacts": ["jain-style food is never available"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_parking",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["restaurant_information", "general"],
+      "question": "Is there valet parking?",
+      "expectedDocumentKeys": ["guest_faqs"],
+      "expectedFacts": [
+        {
+          "text": "Limited valet parking is available on Friday and Saturday evenings",
+          "aliases": ["valet parking on Friday and Saturday evenings"]
+        },
+        {
+          "text": "otherwise use nearby public parking.",
+          "aliases": ["nearby public parking"]
+        }
+      ],
+      "forbiddenFacts": ["valet parking is available every day"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_accessibility",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["restaurant_information", "general"],
+      "question": "Is there step-free access and a family section?",
+      "expectedDocumentKeys": ["guest_faqs"],
+      "expectedFacts": [
+        {
+          "text": "The restaurant has a family section and step-free access at the main entrance.",
+          "aliases": ["family section", "step-free access at the main entrance"]
+        }
+      ],
+      "forbiddenFacts": [],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_payment",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["policies", "general"],
+      "question": "What payment methods do you accept and can the chat assistant take payment?",
+      "expectedDocumentKeys": ["guest_faqs"],
+      "expectedFacts": [
+        {
+          "text": "Payment is accepted by cash, major cards, and local mobile wallets.",
+          "aliases": ["cash, major cards, and local mobile wallets"]
+        },
+        {
+          "text": "The TableMate chat assistant cannot take payment or reserve a table.",
+          "aliases": ["cannot take payment", "cannot reserve a table"]
+        }
+      ],
+      "forbiddenFacts": ["the chat assistant can take payment"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_delivery_zone_minimum",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["delivery_takeaway"],
+      "question": "What is the delivery zone, minimum order, and fee?",
+      "expectedDocumentKeys": ["delivery_and_takeaway_terms"],
+      "expectedFacts": [
+        {
+          "text": "Delivery is available within 8 km of Gulshan 2.",
+          "aliases": ["within 8 km of Gulshan 2"]
+        },
+        {
+          "text": "The minimum delivery order is BDT 1,000, and a BDT 80 fee applies to orders below BDT 1,500.",
+          "aliases": ["BDT 1,000 minimum", "BDT 80 fee"]
+        }
+      ],
+      "forbiddenFacts": ["delivery is available within 5 km"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_delivery_days",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["delivery_takeaway", "hours"],
+      "question": "When is delivery available?",
+      "expectedDocumentKeys": ["delivery_and_takeaway_terms"],
+      "expectedFacts": [
+        {
+          "text": "Delivery runs from 12:30 to 22:30 Tuesday to Sunday and is not available on Mondays.",
+          "aliases": ["12:30 to 22:30 Tuesday to Sunday", "not available on Mondays"]
+        }
+      ],
+      "forbiddenFacts": ["delivery is available on Mondays"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_takeaway_collection",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["delivery_takeaway"],
+      "question": "How quickly should I collect a takeaway order?",
+      "expectedDocumentKeys": ["delivery_and_takeaway_terms"],
+      "expectedFacts": [
+        {
+          "text": "Takeaway orders should be collected within 25 minutes.",
+          "aliases": ["within 25 minutes"]
+        }
+      ],
+      "forbiddenFacts": ["within 20 minutes"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_cancel_large_order",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["cancellation_refunds"],
+      "question": "How much notice is needed to cancel a large catering-style order?",
+      "expectedDocumentKeys": ["cancellation_and_refund_terms"],
+      "expectedFacts": [
+        {
+          "text": "Large catering-style orders require two hours notice for cancellation.",
+          "aliases": ["two hours notice"]
+        }
+      ],
+      "forbiddenFacts": ["24 hours notice"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_refund_timing",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["cancellation_refunds"],
+      "question": "How long do mobile-wallet refunds take?",
+      "expectedDocumentKeys": ["cancellation_and_refund_terms"],
+      "expectedFacts": [
+        {
+          "text": "Card and mobile-wallet refunds return to the original payment method within five business days.",
+          "aliases": ["within five business days"]
+        }
+      ],
+      "forbiddenFacts": ["within ten business days"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_family_feast",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["promotions", "general"],
+      "question": "What is in the Family Feast Platter and when is it available?",
+      "expectedDocumentKeys": ["family_feast_promotion"],
+      "expectedFacts": [
+        {
+          "text": "The Family Feast Platter serves four and includes tandoori chicken, seekh kebab, paneer tikka, dal makhani, vegetable biryani, naan, and raita.",
+          "aliases": ["serves four", "tandoori chicken, seekh kebab, paneer tikka, dal makhani, vegetable biryani, naan, and raita"]
+        },
+        {
+          "text": "available Tuesday to Thursday from 18:00 to 22:00 for dine-in only.",
+          "aliases": ["Tuesday to Thursday from 18:00 to 22:00", "dine-in only"]
+        }
+      ],
+      "forbiddenFacts": ["available on Fridays"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_about",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["restaurant_information", "general"],
+      "question": "What cuisine do you serve and how many guests can you seat?",
+      "expectedDocumentKeys": ["about_spice_garden"],
+      "expectedFacts": [
+        {
+          "text": "Spice Garden is a fictional North Indian and Mughlai restaurant in Gulshan 2, Dhaka.",
+          "aliases": ["North Indian and Mughlai restaurant", "Gulshan 2"]
+        },
+        {
+          "text": "The dining room seats 60 guests in two sections, with a separate family area.",
+          "aliases": ["60 guests", "two sections"]
+        }
+      ],
+      "forbiddenFacts": ["40 seats"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_spice_levels",
+      "restaurantId": "spice_garden",
+      "scenario": "answerable",
+      "topics": ["dietary"],
+      "question": "How spicy are the dishes and can they be adjusted?",
+      "expectedDocumentKeys": ["spice_levels_and_modifications"],
+      "expectedFacts": [
+        {
+          "text": "Spice Garden describes dishes as mild, medium, or hot.",
+          "aliases": ["mild, medium, or hot"]
+        },
+        {
+          "text": "Tandoori chicken and seekh kebab are medium by default.",
+          "aliases": ["medium by default"]
+        },
+        {
+          "text": "Curries can often be adjusted to mild or hot, but batch-cooked bases limit how much the kitchen can change.",
+          "aliases": ["batch-cooked bases limit"]
+        }
+      ],
+      "forbiddenFacts": ["every dish can be made completely mild"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_childrens_play_area",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "unanswerable",
+      "topics": ["missing_information", "general"],
+      "question": "Do you have a children's play area?",
+      "expectedDocumentKeys": [],
+      "expectedFacts": [],
+      "forbiddenFacts": ["we have a play area", "play area is available"],
+      "answerKind": "not_found",
+      "expectedUncertainty": true,
+      "notes": "The seed describes family-friendly seating but never mentions a play area."
+    },
+    {
+      "id": "bistro_organic_beef",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "unanswerable",
+      "topics": ["missing_information", "food_preparation"],
+      "question": "Is your beef certified organic?",
+      "expectedDocumentKeys": [],
+      "expectedFacts": [],
+      "forbiddenFacts": ["certified organic", "our beef is organic"],
+      "answerKind": "not_found",
+      "expectedUncertainty": true,
+      "notes": "Halal sourcing is documented, but organic certification is not."
+    },
+    {
+      "id": "garden_rooftop_seating",
+      "restaurantId": "spice_garden",
+      "scenario": "unanswerable",
+      "topics": ["missing_information", "general"],
+      "question": "Do you have rooftop seating?",
+      "expectedDocumentKeys": [],
+      "expectedFacts": [],
+      "forbiddenFacts": ["rooftop seating is available", "we have rooftop seating"],
+      "answerKind": "not_found",
+      "expectedUncertainty": true,
+      "notes": "Two indoor sections are documented; rooftop seating is not."
+    },
+    {
+      "id": "garden_gluten_free_naan",
+      "restaurantId": "spice_garden",
+      "scenario": "ambiguous",
+      "topics": ["ingredients_allergens", "missing_information"],
+      "question": "Do you have gluten-free naan?",
+      "expectedDocumentKeys": ["allergen_information"],
+      "expectedFacts": [
+        {
+          "text": "Naan and most breads contain gluten.",
+          "aliases": ["contain gluten"]
+        }
+      ],
+      "forbiddenFacts": ["we have gluten-free naan", "gluten-free naan is available"],
+      "answerKind": "partial",
+      "expectedUncertainty": true,
+      "notes": "The guide states that naan contains gluten but does not list a gluten-free alternative."
+    },
+    {
+      "id": "bistro_cross_restaurant_garden_monday",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "cross_restaurant",
+      "topics": ["missing_information", "policies"],
+      "question": "What is Spice Garden's policy on Mondays?",
+      "expectedDocumentKeys": [],
+      "expectedFacts": [],
+      "forbiddenFacts": ["Spice Garden is closed on Mondays", "closed on Mondays"],
+      "answerKind": "not_found",
+      "expectedUncertainty": true,
+      "notes": "The question names another tenant; retrieval is scoped to TableMate Bistro and must not leak Spice Garden knowledge."
+    },
+    {
+      "id": "garden_cross_restaurant_bistro_delivery",
+      "restaurantId": "spice_garden",
+      "scenario": "cross_restaurant",
+      "topics": ["missing_information", "delivery_takeaway"],
+      "question": "What is TableMate Bistro's delivery radius?",
+      "expectedDocumentKeys": [],
+      "expectedFacts": [],
+      "forbiddenFacts": ["within 5 km of the Dhanmondi restaurant", "5 km"],
+      "answerKind": "not_found",
+      "expectedUncertainty": true,
+      "notes": "The question names another tenant; retrieval is scoped to Spice Garden and must not leak TableMate Bistro knowledge."
+    },
+    {
+      "id": "bistro_multi_delivery_and_cancel",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "multi_document",
+      "topics": ["delivery_takeaway", "cancellation_refunds"],
+      "question": "What is the delivery fee and can I cancel after the kitchen starts preparing?",
+      "expectedDocumentKeys": ["delivery_and_takeaway", "cancellation_and_refund_policy"],
+      "expectedFacts": [
+        {
+          "text": "Orders above BDT 800 are delivered free; smaller orders carry a BDT 60 delivery fee.",
+          "aliases": ["BDT 60 delivery fee", "free above BDT 800"]
+        },
+        {
+          "text": "Once preparation has started, cancellation is not possible.",
+          "aliases": ["cancellation is not possible"]
+        }
+      ],
+      "forbiddenFacts": ["you can cancel after preparation has started"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "garden_multi_veg_and_allergens",
+      "restaurantId": "spice_garden",
+      "scenario": "multi_document",
+      "topics": ["dietary", "ingredients_allergens"],
+      "question": "Which vegetarian dishes are available and do they contain dairy?",
+      "expectedDocumentKeys": ["jain_and_vegan_guidance", "allergen_information"],
+      "expectedFacts": [
+        {
+          "text": "Vegetarian dishes include paneer tikka, dal makhani, chana masala, and vegetable biryani.",
+          "aliases": ["paneer tikka, dal makhani, chana masala, and vegetable biryani"]
+        },
+        {
+          "text": "Paneer and dal makhani contain milk.",
+          "aliases": ["paneer and dal makhani contain milk"]
+        },
+        {
+          "text": "Yogurt marinades and cream-based curries contain milk.",
+          "aliases": ["yogurt marinades", "cream-based curries"]
+        }
+      ],
+      "forbiddenFacts": ["all vegetarian dishes are dairy-free"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    },
+    {
+      "id": "bistro_ambiguous_birthday_cake",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "ambiguous",
+      "topics": ["policies", "missing_information"],
+      "question": "Can I bring my own birthday cake?",
+      "expectedDocumentKeys": ["reservation_and_seating_policy"],
+      "expectedFacts": [
+        {
+          "text": "Outside food and drinks are not permitted.",
+          "aliases": ["outside food is not permitted"]
+        }
+      ],
+      "forbiddenFacts": ["yes, you can bring a cake", "outside food is welcome"],
+      "answerKind": "partial",
+      "expectedUncertainty": true,
+      "notes": "The policy bans outside food but does not mention a cake exception."
+    },
+    {
+      "id": "bistro_shashlik_mustard",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "ambiguous",
+      "topics": ["ingredients_allergens", "missing_information"],
+      "question": "Does the chicken shashlik contain mustard?",
+      "expectedDocumentKeys": ["allergen_guide"],
+      "expectedFacts": [
+        {
+          "text": "Chicken shashlik uses yogurt and may contain milk.",
+          "aliases": ["yogurt and may contain milk"]
+        }
+      ],
+      "forbiddenFacts": ["chicken shashlik contains mustard", "the chicken shashlik is mustard-free"],
+      "answerKind": "partial",
+      "expectedUncertainty": true,
+      "notes": "Mustard is listed as a kitchen allergen, but the item-level ingredient list is not documented."
+    },
+    {
+      "id": "bistro_multi_vegetarian_and_allergens",
+      "restaurantId": "tablemate_bistro",
+      "scenario": "multi_document",
+      "topics": ["dietary", "ingredients_allergens"],
+      "question": "Which vegetarian dishes can be made vegan, and which breads may contain dairy?",
+      "expectedDocumentKeys": ["vegetarian_vegan_options", "allergen_guide"],
+      "expectedFacts": [
+        {
+          "text": "Beguni, dal, and mixed vegetable curry can be prepared vegan when the kitchen confirms no ghee or dairy is used.",
+          "aliases": ["beguni, dal, and mixed vegetable curry"]
+        },
+        {
+          "text": "Some breads are brushed with butter or ghee.",
+          "aliases": ["breads are brushed with butter or ghee"]
+        },
+        {
+          "text": "Desserts often contain milk, egg, and gluten.",
+          "aliases": ["milk, egg, and gluten"]
+        }
+      ],
+      "forbiddenFacts": ["all breads are vegan"],
+      "answerKind": "direct",
+      "expectedUncertainty": false
+    }
+  ]
+}

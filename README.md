@@ -7,20 +7,22 @@ explicit confirmation through either the terminal or a Telegram bot.
 
 ## Development status
 
-**Milestones 01–13 and 17–18 are implemented, customer conversation sessions and
+**Milestones 01–13 and 17–19 are implemented, customer conversation sessions and
 message history are persisted in PostgreSQL through Prisma, the multi-restaurant
-knowledge management base is implemented, and published documents can be
-ingested into pgvector:** the Gemini-backed TableMate waiter has session-scoped
-conversation history, deterministic cart and order services, session-bound tools,
-an application-owned order approval flow, an interactive terminal experience, a
-Telegram long-polling adapter with per-user sessions, and end-to-end MVP
-integration coverage. Restaurant profiles, categories, documents, ingestion
-state, and embedded chunks are stored in PostgreSQL with tenant isolation and a
-repeatable seed. A restaurant-scoped semantic retrieval service over those
-vectors is exposed to the agent through the read-only
-`search_restaurant_knowledge` tool, with the restaurant fixed by trusted
-configuration. Cart, draft, approval, and order state remain in memory. Payment
-processing is not implemented.
+knowledge management base is implemented, published documents can be ingested
+into pgvector, and retrieval plus answers can be evaluated repeatably:** the
+Gemini-backed TableMate waiter has session-scoped conversation history,
+deterministic cart and order services, session-bound tools, an application-owned
+order approval flow, an interactive terminal experience, a Telegram long-polling
+adapter with per-user sessions, and end-to-end MVP integration coverage.
+Restaurant profiles, categories, documents, ingestion state, and embedded chunks
+are stored in PostgreSQL with tenant isolation and a repeatable seed. A
+restaurant-scoped semantic retrieval service over those vectors is exposed to the
+agent through the read-only `search_restaurant_knowledge` tool, with the
+restaurant fixed by trusted configuration. An isolated evaluation harness measures
+retrieval and grounded-answer quality with a versioned dataset, deterministic
+checks, and comparable reports. Cart, draft, approval, and order state remain in
+memory. Payment processing is not implemented.
 
 Implemented; automated test coverage is in place:
 
@@ -51,6 +53,11 @@ Implemented; automated test coverage is in place:
   bounded query and optional category key, uses a trusted configured restaurant
   ID, treats retrieved text as untrusted reference data, and maps retrieval
   failures to safe tool errors,
+- an isolated RAG evaluation harness with a 68-question versioned dataset across
+  two demo restaurants, deterministic retrieval metrics (Precision@K, Recall@K,
+  MRR, hit rate, tenant violations, false positives), deterministic answer checks
+  (completeness, correctness, faithfulness, groundedness, hallucination,
+  appropriate uncertainty), an optional advisory judge, and JSON/Markdown reports,
 - a structured JSON-lines logger with redaction,
 - a terminal REPL with a generated customer session, `/help` and `/exit`,
   Ctrl+C/EOF handling, and safe model-error messages,
@@ -191,7 +198,7 @@ variable and allowed values, but never prints the supplied values.
 | `npm run build` | Generate Prisma Client and compile `src/` to `dist/`. |
 | `npm start` | Run the built terminal app from `dist/`. Requires a build first. |
 | `npm run telegram` | Run the built Telegram bot from `dist/`. Requires a build first. |
-| `npm run typecheck` | Generate Prisma Client and type-check `src/`, `tests/`, `prisma/`, and the config files. |
+| `npm run typecheck` | Generate Prisma Client and type-check `src/`, `tests/`, `evaluation/`, `prisma/`, and the config files. |
 | `npm test` | Run the Vitest suite once against `TEST_DATABASE_URL`. |
 | `npm run test:watch` | Run Vitest in watch mode. |
 | `npm run test:db` | Run only the PostgreSQL integration tests. |
@@ -201,6 +208,8 @@ variable and allowed values, but never prints the supplied values.
 | `npm run db:migrate:deploy` | Apply checked-in migrations without prompts. |
 | `npm run db:seed` | Upsert the two-restaurant demo knowledge data. |
 | `npm run knowledge:ingest -- <restaurantId> [documentId] [--force]` | Chunk, embed, and activate published knowledge documents for a restaurant. |
+| `npm run eval:rag -- --dry-run` | Validate the evaluation dataset against the seed without provider calls. |
+| `npm run eval:rag -- --allow-live` | Run live retrieval evaluation; requires a seeded/ingested database and paid provider calls. Add `--agent` and `--judge` for answer evaluation. |
 
 ## Running
 
@@ -265,6 +274,43 @@ The adapter is webhook-compatible: `createTelegramBot` returns a grammY `Bot`,
 and a future webhook host can call `bot.handleUpdate(update)` instead of
 `bot.start()`. No web framework is included in the MVP.
 
+## RAG evaluation
+
+The `evaluation/` directory is isolated from production code. It measures
+retrieval and grounded-answer quality, not just API success, using a versioned
+dataset of 68 questions across the two demo restaurants.
+
+```bash
+# No database, API key, or paid call:
+npm run eval:rag -- --dry-run
+
+# Live retrieval evaluation; requires DATABASE_URL, a Gemini key, and
+# seeded + ingested data:
+npm run eval:rag -- --allow-live
+
+# Also run the waiter agent and an optional advisory judge:
+npm run eval:rag -- --allow-live --agent --judge --limit 10
+```
+
+Deterministic checks are the source of truth:
+
+- retrieval: Precision@K, Recall@K, MRR, hit rate, tenant violations, empty
+  results, false positives for unavailable information, and latency;
+- answers: expected-fact completeness, correctness, faithfulness, groundedness,
+  relevance, hallucination, and appropriate uncertainty;
+- scenarios: answerable, unanswerable, ambiguous, cross-restaurant, and
+  multi-document;
+- failures: invalid results, embedding/model errors, runner errors, and judge
+  errors are isolated as safe failed cases instead of aborting the run.
+
+The optional judge is advisory only and never changes deterministic scores.
+Reports are written to the gitignored `evaluation/reports/` directory as JSON and
+Markdown, with dataset size and SHA-256, configuration, metrics by restaurant,
+scenario, and topic, failed cases, samples, and run-comparability notes. Live
+evaluation is never part of `npm test`. The demo corpus is small, deterministic
+fact matching is conservative, and conflicting/outdated knowledge is covered only
+by synthetic test fixtures; treat metrics as directional.
+
 ## Project structure
 
 ```text
@@ -319,6 +365,21 @@ src/
   composition.ts      Shared database, service, tool, and runner wiring
   knowledge-ingest.ts Management-plane ingestion operator entry point
   index.ts            Terminal composition root and startup entry point
+evaluation/
+  domain.ts           Dataset, metric, judge, and report schemas/types
+  dataset.ts          Load, SHA-256, counts, and seed-grounding validation
+  text.ts             Deterministic normalization and matching helpers
+  metrics.ts          Retrieval scoring and summaries
+  checks.ts           Deterministic answer checks
+  answer-metrics.ts   Answer summaries
+  retrieval-evaluator.ts Retrieval run over an injected search
+  agent-evaluator.ts  Answer run over an injected agent
+  judge.ts            Optional advisory LLM judge
+  report.ts           JSON/Markdown report building and writing
+  adapters.ts         Recording retrieval and in-memory sessions
+  run.ts              npm run eval:rag entry point
+  data/rag-eval.v1.json Versioned evaluation dataset
+  reports/            Generated reports (gitignored)
 prisma/
   schema.prisma       Conversation, knowledge, ingestion, and chunk models
   migrations/         Checked-in SQL, including the partial unique index and pgvector setup
@@ -342,6 +403,7 @@ tests/
   integration/cli/    Mock-model customer workflows through the REPL
   integration/db/     PostgreSQL persistence, knowledge, ingestion, retrieval, seed, concurrency, and failure tests
   integration/telegram/ Mock-model Telegram continuity and isolation tests
+  evaluation/         Deterministic dataset, metric, answer-check, report, and CLI tests
 ```
 
 `src/generated/prisma` is generated by `prisma generate` and is gitignored. Do
