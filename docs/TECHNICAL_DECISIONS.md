@@ -1,9 +1,13 @@
 # TableMate — Technical Decisions
 
-**Status:** Milestones 05–13 implemented plus PostgreSQL conversation
-persistence. Individual ADR statuses are listed in the decision index.
-**Version:** 1.6
-**Date:** 2026-12-02
+**Status:** Milestones 05–13 and 17–19 implemented plus PostgreSQL conversation
+persistence, restaurant knowledge, ingestion, retrieval, the agent knowledge tool,
+and the RAG evaluation harness. Milestone 1B implements the workspace, contracts,
+and read-only HTTP foundation; the web app and guest/chat/cart/order endpoints
+remain unimplemented (ADR-035–ADR-043). Individual ADR statuses are listed in the
+decision index.
+**Version:** 1.8
+**Date:** 2026-12-12
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -65,6 +69,15 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-032 | Restaurant-scoped semantic retrieval over pgvector | Accepted (Milestone 17) |
 | ADR-033 | Agent knowledge tool over the retrieval service | Accepted (Milestone 18) |
 | ADR-034 | Isolated deterministic RAG evaluation harness | Accepted (Milestone 19) |
+| ADR-035 | Keep the backend at the repository root; add only `apps/customer-web` | Accepted (approved 2026-12-12; root layout kept in 1B, web app pending) |
+| ADR-036 | npm workspaces with one root lockfile | Implemented (1B) |
+| ADR-037 | No Turborepo or task orchestrator | Accepted (approved 2026-12-12) |
+| ADR-038 | Fastify as the backend HTTP adapter | Implemented (1B, read-only routes) |
+| ADR-039 | `packages/contracts` for shared HTTP DTO schemas | Implemented (1B) |
+| ADR-040 | Guest identity via a signed HttpOnly cookie; no accounts | Accepted (approved 2026-12-12; implementation pending) |
+| ADR-041 | `tablemate_bistro` is the only web restaurant this milestone | Accepted (approved 2026-12-12) |
+| ADR-042 | Non-streaming HTTP request/response initially | Accepted (approved 2026-12-12) |
+| ADR-043 | Order confirmation stays inside the existing runner workflow | Accepted (approved 2026-12-12) |
 
 ---
 
@@ -101,6 +114,15 @@ exposed to the agent in this milestone.
   services, and menu data. The knowledge plane already carries `restaurantId`,
   and ADR-033 exposes one configured tenant to the agent; per-customer binding
   remains future work.
+- The approved web channel (ADR-035–ADR-043) does not change this rule: one
+  configured restaurant per deployment, one agent, and one session per browser
+  guest. It adds an interface, not a second agent or a tenant picker (ADR-041).
+
+**Amendment (2026-12-12).** "One customer session per process" describes the
+terminal interface. The Telegram and web interfaces map each Telegram user and
+each browser guest to an independent session in the same process (ADR-028,
+ADR-040), and sessions are not portable across channels. The store API remains
+session-scoped.
 
 ---
 
@@ -320,6 +342,9 @@ described in ADR-029.
   survives. This is documented and expected.
 - Business-state atomicity remains synchronous; conversation appends use a
   database transaction and row lock.
+- Because business state is process-local, any HTTP API over these services must
+  run as a single long-lived instance; serverless or horizontally scaled
+  deployment is prohibited without a new decision (ADR-035, ADR-040).
 - Tests are fast and deterministic.
 
 ---
@@ -447,6 +472,8 @@ streaming.
 
 - Higher perceived latency for long answers.
 - Simpler error handling and testing.
+- Terminal, Telegram, and the approved HTTP API are all non-streaming initially
+  (extended by ADR-042). The web app receives one complete response per turn.
 - Streaming can be added later without changing services.
 
 ---
@@ -645,6 +672,13 @@ written justification in this document and human approval.
 - A little more hand-written code for the REPL and logger.
 - A small, auditable dependency tree.
 - Any new dependency requires an ADR entry.
+
+**Amendment (2026-12-12).** The approved web channel adds Fastify (ADR-038), npm
+workspaces (ADR-036), `packages/contracts` (ADR-039), and Next.js with React for
+`apps/customer-web` (ADR-035). This does not reopen the ban on Express, Redis, a
+second ORM or database, a build orchestrator, or other frameworks. Versions are
+pinned at implementation time after verifying the registry; none are recorded
+here because none are installed.
 
 ---
 
@@ -861,7 +895,13 @@ against the installed SDK before implementing the order milestone.
 
 | Alternative | Why rejected |
 | --- | --- |
-| Next.js or Express UI | Out of scope; the product is a terminal app |
+| Next.js or Express UI | Express stays rejected. A Next.js customer web app over an HTTP API is now approved (ADR-035–ADR-043); it was previously out of scope. |
+| Turborepo or Nx | Two packages do not justify a build graph, cache, or daemon (ADR-037) |
+| Next.js route handlers as the API | Couples the web app to `src/`, Prisma, and the agent; Fastify remains the backend adapter (ADR-038) |
+| OpenAPI code generation for DTOs | Adds tooling; `packages/contracts` Zod schemas are the shared source (ADR-039) |
+| Email/password accounts or OAuth in this milestone | Guest cookie identity is sufficient; accounts are a future decision (ADR-040) |
+| Server-sent events or token streaming now | Approval stability and testing cost; request/response first (ADR-042) |
+| A dedicated confirmation endpoint | Adds a bypass surface; confirmation stays in the runner workflow (ADR-043) |
 | PostgreSQL for conversation persistence | Accepted by ADR-029; other state remains in memory |
 | Redis or a cache | No requirement; PostgreSQL is sufficient |
 | LangGraph or another orchestration framework | Adds a second abstraction over the SDK with no MVP need |
@@ -885,7 +925,11 @@ If the product grows, these will need new ADRs:
 - evaluation harness with live models,
 - observability export,
 - internationalization,
-- accessibility for terminal users.
+- accessibility for terminal users,
+- real user accounts, authentication, and cross-device session resume,
+- server-sent events and token streaming over HTTP,
+- production hosting, deployment, and observability for the web channel,
+- a multi-tenant web restaurant picker and per-customer restaurant binding.
 
 No future decision may weaken the confirmation gate or move business authority
 into the model.
@@ -955,7 +999,7 @@ process restart loses orders and pending approvals.
 **Context.** The owner asked for a Telegram interface that reuses the existing
 agent, tools, cart/order services, and session model without duplicating business
 logic or disturbing the terminal interface. Telegram requires a Bot API client,
-and the MVP still forbids web frameworks and long-term customer memory.
+and at that time the MVP had no web framework and no long-term customer memory.
 
 **Decision.** Add `grammy@1.48.0` as the Bot API client and run Telegram as a
 separate long-polling entry point (`src/telegram/main.ts`). Extract the shared
@@ -1030,7 +1074,8 @@ and knowledge tables and refuse to run unless the test database name ends in
 Conversation history survives restarts, but carts, drafts, approvals, and orders
 still do not. Residual risks: long histories grow without compaction, and a
 database outage fails turns with a safe `INTERNAL_ERROR` rather than degrading to
-memory.
+memory. The approved HTTP API must run as a single long-lived instance because
+business state is still in memory (ADR-008, ADR-040).
 
 ---
 
@@ -1383,3 +1428,267 @@ paraphrases; the demo corpus is small; conflicting, outdated, and item-level
 incomplete knowledge are covered only by synthetic test fixtures, not the seed.
 The evaluation harness is the first step before deciding whether reranking, query
 rewriting, or freshness filters are justified.
+
+---
+
+## 41. ADR-035 — Keep the backend at the repository root; add only `apps/customer-web`
+
+**Status.** Accepted by the human owner on 2026-12-12; implementation pending.
+
+**Context.** A customer-facing web app needs a place in the repository. Moving the
+existing backend into `apps/api` would create a conventional monorepo layout, but
+61 source files import `../src/...`, about 250 documentation references point at
+`src/`, and the build, Prisma generator, and ignore rules assume a root backend.
+The web app itself is a small customer UI (menu, chat, cart, confirmation); Next.js
+provides routing, bundling, and a documented React setup without hand-assembling a
+toolchain, and React is the component library it builds on. This is the written
+dependency justification required by ADR-021.
+
+**Decision.** Keep the backend, `prisma/`, `evaluation/`, and all existing
+scripts at the repository root. Add only `apps/customer-web` for the Next.js app
+and `packages/contracts` for shared DTO schemas. A future move of the backend to
+`apps/api` requires a separate approved decision.
+
+**Alternatives considered.**
+
+- Move the backend to `apps/api` now: rejected. The import churn, documentation
+  churn, `tsconfig.build.json` `rootDir` change, Prisma generator path change, and
+  `.gitignore` change give no functional benefit for this milestone.
+- A separate repository for the web app: rejected. It complicates shared DTOs and
+  the learning goal of one understandable project.
+
+**Consequences.**
+
+- The repository is a hybrid layout (root backend plus `apps/` and `packages/`)
+  until a later decision.
+- Root scripts continue to run the backend unchanged.
+- Only the web package and contracts workspace are new.
+
+---
+
+## 42. ADR-036 — npm workspaces with one root lockfile
+
+**Status.** Accepted by the human owner on 2026-12-12; implementation pending.
+
+**Context.** The web app and the shared contracts package need dependency
+management alongside the root backend. Two independent installs would create two
+lockfiles and duplicate React and TypeScript types.
+
+**Decision.** Use npm workspaces declared in the root `package.json`, with one
+lockfile at the repository root. `apps/customer-web` and `packages/contracts` are
+workspace members. Installation stays `npm install` at the root.
+
+**Alternatives considered.**
+
+- pnpm or yarn workspaces: rejected. npm is already the approved package manager
+  and switching adds tooling with no MVP benefit.
+- Independent installs in two directories: rejected. Two lockfiles and duplicated
+  type packages invite version drift.
+- No workspace at all: rejected. The web app and contracts still need local
+  package resolution.
+
+**Consequences.**
+
+- `npm install` at the root installs all workspaces.
+- CI installs once and runs per-package scripts from the root.
+- The root lockfile remains the single source of resolved versions.
+
+---
+
+## 43. ADR-037 — No Turborepo or task orchestrator
+
+**Status.** Accepted by the human owner on 2026-12-12.
+
+**Context.** A monorepo can adopt Turborepo, Nx, or a similar task orchestrator
+to cache and coordinate builds. The project has two new packages and a small
+backend.
+
+**Decision.** Do not add a task orchestrator. Use npm workspace scripts and the
+existing root scripts. A build graph, remote cache, or daemon is not justified.
+
+**Alternatives considered.**
+
+- Turborepo: rejected. It adds configuration and a cache/daemon for two packages.
+- Nx: rejected. It adds a framework and generators far beyond the learning scope.
+
+**Consequences.**
+
+- Builds run sequentially through npm scripts.
+- Adding an orchestrator later requires a new ADR under the dependency policy.
+
+---
+
+## 44. ADR-038 — Fastify as the backend HTTP adapter
+
+**Status.** Implemented in Milestone 1B (2026-12-12) with `fastify@5.12.9`,
+initially for read-only health, restaurant, and menu routes. Guest identity,
+chat, cart, orders, CORS, and rate limiting remain planned.
+
+**Context.** The web app needs an HTTP API over the existing runner and services.
+The backend had no HTTP layer before this milestone.
+
+**Decision.** Add a thin HTTP adapter in `src/http/` built with Fastify. It
+authenticates the guest from the cookie, validates DTOs with
+`packages/contracts`, calls the runner or a service, and maps results to the
+`{ ok, data }` / `{ ok, error }` envelope. It contains no business rules and no
+second confirmation path.
+
+**Alternatives considered.**
+
+- `node:http` with hand-written routing, cookies, and validation: rejected. It
+  reimplements well-understood plumbing and increases the defect surface.
+- Express: rejected. It remains outside the approved stack.
+- Next.js route handlers as the API: rejected. It would couple the web app to
+  `src/`, Prisma, and the agent, and duplicate the backend layering.
+- A separate API service in `apps/api`: rejected by ADR-035.
+
+**Consequences.**
+
+- One new runtime dependency, approved by ADR-021's amendment.
+- The adapter must be tested in-process without a live provider.
+- Business authority stays in the existing services.
+
+---
+
+## 45. ADR-039 — `packages/contracts` for shared HTTP DTO schemas
+
+**Status.** Implemented in Milestone 1B (2026-12-12). The package currently
+contains the HTTP envelope, health, menu, and restaurant schemas; later milestones
+add guest, chat, cart, and order DTOs.
+
+**Context.** The API and the web app both need the request/response shapes. If each
+defines its own types, they drift.
+
+**Decision.** Define the HTTP request, response, and envelope schemas once in
+`packages/contracts` with Zod, exporting inferred types. The API validates with
+these schemas; the web app imports only these types and treats API values as
+untrusted. The contracts package contains no business logic and imports no backend
+runtime.
+
+**Alternatives considered.**
+
+- Duplicated DTOs in each package: rejected. They drift silently.
+- OpenAPI generation: rejected. It adds tooling and a generation step for a
+  learning project.
+- Importing `src/` types from the web app: rejected. It couples the browser build
+  to backend internals and risks bundling server code.
+
+**Consequences.**
+
+- A change to a DTO is a deliberate cross-package change.
+- The contracts package must stay free of Node-only imports.
+
+---
+
+## 46. ADR-040 — Guest identity via a signed HttpOnly cookie; no accounts
+
+**Status.** Accepted by the human owner on 2026-12-12; implementation pending.
+
+**Context.** The web app needs stable per-browser sessions without adding user
+accounts, authentication, or stored profiles (PRD N-05). The internal
+`session_` ID must not be trusted from the client.
+
+**Decision.** Identify a guest with an opaque, randomly generated identifier kept
+in a signed, HttpOnly cookie (`Secure` in production, appropriate `SameSite`).
+The server verifies the signature and maps the guest to one active internal
+session. Missing, malformed, or tampered cookies are rejected before the model or
+services run. No email, name, phone, address, or payment data is stored.
+
+**Alternatives considered.**
+
+- Email/password accounts or OAuth: rejected for this milestone. They add
+  authentication, recovery, and data-protection scope.
+- A server-side session table keyed by a raw random cookie: acceptable later, but
+  a signed cookie is simpler and survives a restart.
+- Storing the internal `session_` ID in the cookie: rejected. It would expose an
+  application-owned identifier to the client.
+- Local storage: rejected. It is readable by scripts and weaker against XSS.
+
+**Consequences.**
+
+- Clearing cookies starts a new guest session.
+- Cookie signing introduces one secret, `WEB_SESSION_SECRET` (planned).
+- Accounts and cross-device resume remain future decisions.
+
+---
+
+## 47. ADR-041 — `tablemate_bistro` is the only web restaurant this milestone
+
+**Status.** Accepted by the human owner on 2026-12-12.
+
+**Context.** The knowledge plane is multi-tenant, but the menu is not
+restaurant-scoped and the agent persona is fixed. A tenant picker would require
+tenancy in the menu, prompt, and every service.
+
+**Decision.** The web channel serves `tablemate_bistro` only, using the existing
+trusted `RESTAURANT_ID` configuration. The web app offers no restaurant or tenant
+picker, and the client cannot supply a restaurant ID.
+
+**Alternatives considered.**
+
+- A tenant picker in the web app: rejected. It contradicts the single-restaurant
+  rule and requires menu tenancy that does not exist.
+- A per-guest restaurant binding now: deferred. It is a separate multi-tenant
+  decision.
+
+**Consequences.**
+
+- The web app matches the single configured restaurant.
+- Multi-tenant web support requires a new ADR and menu tenancy.
+
+---
+
+## 48. ADR-042 — Non-streaming HTTP request/response initially
+
+**Status.** Accepted by the human owner on 2026-12-12.
+
+**Context.** Streaming improves perceived latency but complicates the approval
+flow, authoritative rendering, and testing. ADR-013 already defers streaming for
+the terminal.
+
+**Decision.** The HTTP API returns one complete response per turn. Do not add
+server-sent events or token streaming in the initial web milestones. The web app
+renders the complete response when it arrives.
+
+**Alternatives considered.**
+
+- Server-sent events now: rejected. The draft/approval flow needs a stable point
+  to render authoritative panels, and testing streamed transports adds cost.
+- Token streaming now: rejected by ADR-013.
+
+**Consequences.**
+
+- Higher perceived latency for long answers.
+- Simpler error handling and deterministic tests.
+- Streaming can be added later behind a new decision.
+
+---
+
+## 49. ADR-043 — Order confirmation stays inside the existing runner workflow
+
+**Status.** Accepted by the human owner on 2026-12-12.
+
+**Context.** The terminal and Telegram interfaces confirm orders by routing a
+direct customer `yes`/`no` response to the application-owned approval workflow in
+`src/agent/runner.ts`. The web channel must not create a second authority path.
+
+**Decision.** The HTTP API sends chat turns, including the customer's `yes`/`no`,
+through the same runner entry point. Confirmation remains resolved inside the
+runner/approval workflow with the existing single-use, session-and-order-bound
+grant. There is no separate confirmation endpoint, no client-supplied
+`confirmationId`, and no web-only confirmation code path.
+
+**Alternatives considered.**
+
+- A dedicated `POST /confirm` endpoint: rejected. It adds a bypass surface and a
+  second place that could create a grant.
+- A Next.js route calling `orderService.confirmOrder` directly: rejected. It
+  duplicates the authority path and couples the web app to backend internals.
+- Model-driven confirmation: rejected. It violates ADR-006 and ADR-027.
+
+**Consequences.**
+
+- The web client cannot confirm except by sending the exact response text.
+- Confirmation invariants and their tests apply unchanged to the web channel.
+- The authoritative summary formatter may need extraction when the web
+  confirmation UI is implemented, to avoid two renderers drifting.

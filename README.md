@@ -3,7 +3,8 @@
 An AI-powered restaurant waiter built with TypeScript, Node.js, the Vercel AI
 SDK, Google Gemini, and grammY. A customer talks to it in natural language to
 explore a menu, get recommendations, manage a cart, and place an order after
-explicit confirmation through either the terminal or a Telegram bot.
+explicit confirmation through the terminal or a Telegram bot. A customer-facing
+web app over an HTTP API is approved but not yet implemented.
 
 ## Development status
 
@@ -23,6 +24,13 @@ restaurant fixed by trusted configuration. An isolated evaluation harness measur
 retrieval and grounded-answer quality with a versioned dataset, deterministic
 checks, and comparable reports. Cart, draft, approval, and order state remain in
 memory. Payment processing is not implemented.
+
+A customer-facing web app over an HTTP API is approved in scope. Milestone 1A
+(documentation and ADRs) and Milestone 1B (npm workspaces, `packages/contracts`,
+and a read-only Fastify API) are implemented. The Next.js web app and the
+guest, chat, cart, and order endpoints are not implemented. The remaining work is
+tracked as Milestones 1C–1G in `docs/IMPLEMENTATION_PLAN.md`, with decisions in
+ADR-035–ADR-043.
 
 Implemented; automated test coverage is in place:
 
@@ -91,7 +99,13 @@ Implemented; automated test coverage is in place:
   error handling with mocked models only.
 - a grammY Telegram adapter with private-text handling, `/start`, `/help`, and
   `/reset`, per-Telegram-user session mapping, serialized turns, chunked
-  replies, and safe Telegram API error handling.
+  replies, and safe Telegram API error handling,
+- npm workspaces with a private `@tablemate/contracts` package containing the
+  shared HTTP envelope, health, menu, and restaurant Zod schemas,
+- a read-only Fastify HTTP adapter (`src/http/`) with a health check and
+  restaurant and menu routes, safe `{ ok, data }` / `{ ok, error }` envelopes,
+  and in-process integration tests. It reuses the shared composition and never
+  exposes Prisma, the agent, or management mutations.
 
 The application persists conversation sessions and messages in PostgreSQL, so
 chat history survives restarts. Cart, draft, approval, and order state remain in
@@ -181,7 +195,8 @@ silently skipping database tests.
 | `EMBEDDING_MAX_RETRIES` | No | `2` | Bounded SDK retries per embedding batch (0–5). |
 | `EMBEDDING_TIMEOUT_MS` | No | `60000` | Timeout for one embedding batch request in milliseconds. |
 | `DATABASE_URL` | Yes | none | PostgreSQL connection URL used by the app and Prisma CLI. Never commit or log it. |
-| `RESTAURANT_ID` | No | `tablemate_bistro` | Trusted knowledge tenant used by the agent tool. The model cannot choose it. |
+| `API_PORT` | No | `3001` | Local port for the read-only HTTP API. |
+| `RESTAURANT_ID` | No | `tablemate_bistro` | Trusted knowledge tenant used by the agent tool and the API restaurant route. The model and client cannot choose it. |
 | `TEST_DATABASE_URL` | Tests only | none | Dedicated test database; its name must end in `_test`. |
 | `TELEGRAM_BOT_TOKEN` | Telegram only | none | Bot token from BotFather. Never commit or log it. |
 | `LOG_LEVEL` | No | `info` | One of `debug`, `info`, `warn`, `error`. |
@@ -195,13 +210,17 @@ variable and allowed values, but never prints the supplied values.
 | --- | --- |
 | `npm run dev` | Run the terminal app (`src/index.ts`) directly with `tsx`. |
 | `npm run dev:telegram` | Run the Telegram bot (`src/telegram/main.ts`) with `tsx`. |
-| `npm run build` | Generate Prisma Client and compile `src/` to `dist/`. |
+| `npm run dev:api` | Build contracts, then run the read-only HTTP API (`src/http/main.ts`) with `tsx`. |
+| `npm run api` | Run the built HTTP API from `dist/http/main.js`. Requires a build first. |
+| `npm run build` | Build contracts, generate Prisma Client, and compile `src/` to `dist/`. |
+| `npm run build:contracts` | Compile `@tablemate/contracts` to its `dist/`. |
 | `npm start` | Run the built terminal app from `dist/`. Requires a build first. |
 | `npm run telegram` | Run the built Telegram bot from `dist/`. Requires a build first. |
-| `npm run typecheck` | Generate Prisma Client and type-check `src/`, `tests/`, `evaluation/`, `prisma/`, and the config files. |
-| `npm test` | Run the Vitest suite once against `TEST_DATABASE_URL`. |
-| `npm run test:watch` | Run Vitest in watch mode. |
-| `npm run test:db` | Run only the PostgreSQL integration tests. |
+| `npm run typecheck` | Build and typecheck contracts, generate Prisma Client, and type-check `src/`, `tests/`, `evaluation/`, `prisma/`, and the config files. |
+| `npm test` | Build contracts, run the Vitest suite once against `TEST_DATABASE_URL`, then run the contracts tests. |
+| `npm run test:contracts` | Run the `packages/contracts` tests only. |
+| `npm run test:watch` | Build contracts once, then run Vitest in watch mode. |
+| `npm run test:db` | Build contracts, then run only the PostgreSQL integration tests. |
 | `npm run check` | Typecheck, then run the test suite. |
 | `npm run db:generate` | Generate Prisma Client into `src/generated/prisma`. |
 | `npm run db:migrate` | Create/apply development migrations. |
@@ -272,7 +291,38 @@ persisted in PostgreSQL. Cart and order state remain in process memory.
 
 The adapter is webhook-compatible: `createTelegramBot` returns a grammY `Bot`,
 and a future webhook host can call `bot.handleUpdate(update)` instead of
-`bot.start()`. No web framework is included in the MVP.
+`bot.start()`. The Telegram adapter does not use a web framework. A separate
+customer web channel is approved but not implemented; see Development status.
+
+### HTTP API
+
+The read-only API reuses the shared composition and serves authoritative backend
+data over HTTP:
+
+```bash
+# The restaurant route reads the seeded profile.
+npm run db:seed
+npm run dev:api
+```
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Liveness and service identity. |
+| `GET` | `/api/v1/restaurant` | Public profile for the trusted `RESTAURANT_ID`. |
+| `GET` | `/api/v1/menu` | Available menu items, ordered by category then name. |
+| `GET` | `/api/v1/menu/:itemId` | One item by slug, including unavailable items. |
+
+Responses are `{ "ok": true, "data": ... }` or
+`{ "ok": false, "error": { "code", "message", "retryable" } }`. Errors are safe:
+provider text, SQL, connection strings, stack traces, stock counts, and internal
+profile IDs never appear. The restaurant ID and port come from configuration, so
+a query string cannot select another tenant. `API_PORT` defaults to `3001` and
+the listener binds `127.0.0.1`.
+
+The API process uses `createAppServices`, so it needs the same `.env` as the
+backend (Gemini key and `DATABASE_URL`) even though these read-only routes do not
+call the model. Guest identity, chat, cart, orders, CORS, and rate limiting are
+not implemented yet.
 
 ## RAG evaluation
 
@@ -314,9 +364,14 @@ by synthetic test fixtures; treat metrics as directional.
 ## Project structure
 
 ```text
+packages/
+  contracts/          Shared HTTP envelope and DTO Zod schemas (compiled to dist/)
 src/
   config/log-level.ts Shared log level names and type
   config/env.ts       Environment loading, Zod validation, typed AppConfig
+  http/server.ts      Read-only Fastify adapter and routes
+  http/errors.ts      Safe domain-to-HTTP error mapping
+  http/main.ts        HTTP API entry point and graceful shutdown
   db/client.ts        Single Prisma client with the PostgreSQL driver adapter
   db/errors.ts        Safe Prisma error mapping
   repositories/customer.repository.ts Customer lookup/creation
@@ -390,6 +445,8 @@ tests/
   global-setup.ts     Applies migrations to the dedicated test database
   helpers/            In-memory repository doubles and test database guard
   unit/config/        Configuration tests
+  unit/contracts/     Contract/domain drift tests
+  unit/http/          HTTP adapter boundary tests
   unit/data/          Mock menu tests
   unit/domain/        Domain validation and error tests
   unit/logging/       Logger tests
@@ -402,12 +459,18 @@ tests/
   integration/agent/  Mock-model tool execution tests
   integration/cli/    Mock-model customer workflows through the REPL
   integration/db/     PostgreSQL persistence, knowledge, ingestion, retrieval, seed, concurrency, and failure tests
+  integration/http/   In-process Fastify envelope, menu, restaurant, and error tests
   integration/telegram/ Mock-model Telegram continuity and isolation tests
   evaluation/         Deterministic dataset, metric, answer-check, report, and CLI tests
 ```
 
 `src/generated/prisma` is generated by `prisma generate` and is gitignored. Do
 not edit it by hand.
+
+Planned and approved but not yet implemented: `apps/customer-web`, guest
+identity, chat, cart, order, and confirmation endpoints, CORS, and rate limiting.
+The implemented HTTP routes are read-only. See `docs/ARCHITECTURE.md` and
+ADR-035–ADR-043 in `docs/TECHNICAL_DECISIONS.md`.
 
 ## Documentation
 

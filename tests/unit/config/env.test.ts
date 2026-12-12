@@ -22,6 +22,7 @@ describe('parseEnv', () => {
       embeddingTimeoutMs: 60_000,
       databaseUrl: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
       logLevel: 'debug',
+      apiPort: 3001,
       restaurantId: 'tablemate_bistro',
       telegramBotToken: undefined,
     });
@@ -40,9 +41,25 @@ describe('parseEnv', () => {
       embeddingTimeoutMs: 60_000,
       databaseUrl: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
       logLevel: 'info',
+      apiPort: 3001,
       restaurantId: 'tablemate_bistro',
       telegramBotToken: undefined,
     });
+  });
+
+  it('defaults the API port and accepts an override', () => {
+    expect(parseEnv(validEnv).apiPort).toBe(3001);
+    expect(parseEnv({ ...validEnv, API_PORT: '8080' }).apiPort).toBe(8080);
+    expect(parseEnv({ ...validEnv, API_PORT: '' }).apiPort).toBe(3001);
+  });
+
+  it.each([
+    ['0', 'API_PORT must be at least 1'],
+    ['65536', 'API_PORT must be at most 65535'],
+    ['3001.5', 'API_PORT must be an integer'],
+    ['not-a-port', 'API_PORT'],
+  ])('rejects an invalid API port', (value, message) => {
+    expect(() => parseEnv({ ...validEnv, API_PORT: value })).toThrow(message);
   });
 
   it('parses and trims embedding configuration', () => {

@@ -1,13 +1,16 @@
 # TableMate — Implementation Plan
 
-**Status:** Approved. Milestones 05–13 and 17–18 are implemented, including the
+**Status:** Approved. Milestones 05–13 and 17–19 are implemented, including the
 Gemini provider, order approval workflow, interactive terminal, Telegram adapter,
 PostgreSQL persistence, multi-restaurant knowledge management, ingestion,
-restaurant-scoped semantic retrieval, and the agent knowledge tool. Historical
-tasks below describe the original plan and may be superseded by approved
-milestone decisions.
-**Version:** 1.5
-**Date:** 2026-12-09
+restaurant-scoped semantic retrieval, the agent knowledge tool, and the RAG
+evaluation harness. Milestones 1A (documentation and ADRs) and 1B (workspaces,
+contracts, and the read-only HTTP API) are implemented. The customer web app and
+the guest, chat, cart, and order endpoints (Milestones 1C–1G) are not implemented.
+Historical tasks below describe the original plan and may be superseded by
+approved milestone decisions.
+**Version:** 1.7
+**Date:** 2026-12-12
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -32,7 +35,9 @@ Estimated effort is expressed in relative size, not hours:
 | L | A cross-cutting module with several tests |
 
 The whole plan is 34 tasks across 8 phases. Phases 0-4 build the
-deterministic core. Phases 5–7 add the agent and terminal.
+deterministic core. Phases 5–7 add the agent and terminal. Milestones 1A–1G
+(sections 26–32) are the approved web-channel expansion and are not counted in
+the original 34 tasks.
 
 The provider-specific task notes in this original plan describe the initial
 OpenAI implementation. The owner-approved Gemini migration amendment at the
@@ -1378,9 +1383,215 @@ customer data, automatic threshold tuning, and payment processing.
 
 ---
 
-## 26. Recommended next milestone
+## 26. Milestone 1A — Scope amendment and ADRs
 
-Use live evaluation results to decide whether reranking, query rewriting, or a
+**Status:** Implemented (documentation only) on 2026-12-12.
+
+**Goal:** Approve the customer web channel and record the interface, identity,
+repository-layout, and confirmation decisions before any code is written.
+
+**Changes:**
+
+- Amend `docs/PRD.md` with FR-15, FR-16, SEC-19–SEC-23, AC-17–AC-22, A-22–A-25,
+  and the corresponding scope and future-work changes.
+- Amend `AGENTS.md` to allow the approved web channel and disallow other
+  frameworks.
+- Amend `docs/ARCHITECTURE.md` with the HTTP interface boundary and planned
+  packages.
+- Add ADR-035–ADR-043 and amend ADR-001, ADR-008, ADR-013, ADR-021, and ADR-029.
+- Add this milestone plan and the HTTP/web test layers in
+  `docs/TESTING_STRATEGY.md`.
+- Update `README.md` status only; no setup or script becomes available.
+
+**Acceptance criteria:**
+
+- No `src/`, `tests/`, `prisma/`, `evaluation/`, or package manifest is modified.
+- No dependency is installed and no migration is added.
+- The documents no longer contradict each other about web scope, guest identity,
+  or the confirmation path.
+- The planning documents clearly mark every web artifact as approved but not
+  implemented.
+
+Deliberately out of scope: any code, workspace, dependency, schema change, or
+endpoint.
+
+---
+
+## 27. Milestone 1B — HTTP API foundation
+
+**Goal:** Introduce the HTTP adapter over the existing runner and services without
+changing business behavior.
+
+**Status:** Implemented and verified on 2026-12-12. The routes added in this
+milestone are read-only; runner and chat injection arrive with Milestone 1D.
+
+**Changes:**
+
+- Convert the root package to npm workspaces and add `packages/contracts` with the
+  HTTP envelope and DTO Zod schemas (ADR-036, ADR-039).
+- Add `src/http/` with a Fastify server, configuration for the listen port, a
+  health route, and read-only restaurant and menu routes that call existing
+  services (ADR-038).
+- Extend `src/composition.ts` to expose the services and runner the HTTP adapter
+  needs, without duplicating wiring.
+- Add an API entry point and an `npm run dev:api` script (exact names confirmed at
+  implementation time).
+- Add `tests/integration/http/` with in-process request tests using injected
+  services (no live provider, port binding, or per-test database connection).
+
+**Acceptance criteria:**
+
+- The API returns the `{ ok, data }` / `{ ok, error }` envelope and safe errors.
+- Menu and restaurant reads match the terminal for the same backend state.
+- The API imports no business rules and no second agent.
+- `npm run typecheck`, `npm test`, and `npm run build` pass without a live
+  provider.
+
+Deliberately out of scope: guest identity, cart mutation, chat turns,
+confirmation, the web app, rate limiting, and deployment.
+
+---
+
+## 28. Milestone 1C — Guest identity and sessions
+
+**Goal:** Give each browser guest an independent session without accounts.
+
+**Changes:**
+
+- Add a nullable, unique web guest identifier to the customer persistence model
+  and a checked-in migration (ADR-040).
+- Add a web-specific customer-session method analogous to the Telegram mapping;
+  keep the store API session-scoped.
+- Sign and verify the guest cookie; reject missing, malformed, or tampered cookies
+  before the model or services run.
+- Add create/get/reset endpoints for the guest session.
+- Add cookie-lifecycle, tamper, and isolation tests plus PostgreSQL persistence
+  tests.
+
+**Acceptance criteria:**
+
+- Two browsers receive isolated sessions and carts.
+- A tampered or absent cookie is rejected safely and creates no session.
+- `/reset` clears the guest's conversation and cart and allocates a fresh session.
+- Tenant isolation and the existing one-active-session index still hold.
+
+Deliberately out of scope: accounts, OAuth, cross-device resume, and chat.
+
+---
+
+## 29. Milestone 1D — Conversation and cart endpoints
+
+**Goal:** Let a web guest hold the same conversation and cart flow as the terminal.
+
+**Changes:**
+
+- Add a message endpoint that sends one turn through the existing runner and
+  returns the complete response.
+- Project conversation history for the web client without leaking tool internals
+  or another session's data.
+- Add cart read, add, update, remove, and clear endpoints that call the cart
+  service with the cookie-derived session.
+- Serialize turns per guest session across requests.
+- Add mock-model HTTP integration tests for continuity, cart mutation, and
+  isolation.
+
+**Acceptance criteria:**
+
+- A guest can add, update, and remove items and see authoritative totals.
+- History persists across requests for the life of the process and is isolated
+  per guest.
+- Concurrent turns from one guest do not interleave cart mutations.
+- Client-supplied session, price, total, or tenant fields are rejected.
+
+Deliberately out of scope: order drafts, confirmation, and the web app UI.
+
+---
+
+## 30. Milestone 1E — Order and confirmation endpoints
+
+**Goal:** Expose draft validation and order status while keeping confirmation in
+the runner workflow.
+
+**Changes:**
+
+- Add endpoints to read the pending order and an order by ID, scoped to the
+  session.
+- Route confirmation `yes`/`no` only through the message endpoint and the existing
+  runner approval workflow; add no confirmation endpoint and accept no
+  client-supplied confirmation token (ADR-043).
+- Return the authoritative summary from backend snapshot data.
+- Add confirmation-invariant, stale-draft, duplicate-`yes`, and foreign-order
+  tests over HTTP.
+
+**Acceptance criteria:**
+
+- Confirmation over HTTP creates exactly one order and repeats are rejected.
+- A cart change after a draft yields stale-draft rejection without clearing the
+  cart.
+- A foreign order ID behaves as not found.
+- The security and confirmation suites pass unchanged plus the new HTTP tests.
+
+Deliberately out of scope: payments, receipts, and any second confirmation path.
+
+---
+
+## 31. Milestone 1F — Customer web application
+
+**Goal:** Deliver the Next.js customer app over the HTTP API.
+
+**Changes:**
+
+- Add `apps/customer-web` with menu, chat, cart, and confirmation views.
+- Import DTO types only from `packages/contracts`; do not import `src/`, Prisma,
+  or the agent (ADR-039).
+- Render agent output as text, never as HTML; show backend totals.
+- Add a web-specific test setup and component tests that do not require a live
+  provider, a real browser, or a database.
+- Add an import-boundary test.
+
+**Acceptance criteria:**
+
+- A customer completes menu → cart → draft → confirm in the browser.
+- Prices and totals match the terminal for the same backend state.
+- Guest isolation and reset work from the UI.
+- Web tests run without secrets; the web build succeeds.
+
+Deliberately out of scope: accounts, streaming, tenant picker, and payments.
+
+---
+
+## 32. Milestone 1G — Hardening and release
+
+**Goal:** Harden the public surface and document operations.
+
+**Changes:**
+
+- Add rate limiting per guest and per client IP, bounded request bodies, and origin
+  and CSRF enforcement (SEC-21, SEC-22).
+- Add a separate web test command and a two-job CI layout (API with a `_test`
+  database; web without secrets).
+- Update `README.md`, the architecture, and the testing strategy for the shipped
+  channel.
+- Add the web steps to the manual verification script.
+- Document the single-instance deployment constraint (ADR-008, ADR-029).
+
+**Acceptance criteria:**
+
+- Rate limits and origin rejection are covered by tests.
+- A full manual web run matches the terminal flow.
+- `npm run typecheck`, `npm test`, the API and web test suites, and the builds pass.
+- No secret, provider text, SQL, path, or stack trace reaches the client.
+
+Deliberately out of scope: production hosting, payments, streaming, accounts, and
+multi-tenant web support.
+
+---
+
+## 33. Recommended next milestone
+
+Implement Milestone 1B (HTTP API foundation) after this documentation amendment is
+reviewed. Use the HTTP contract to grow the web app incrementally. Independently,
+use live evaluation results to decide whether reranking, query rewriting, or a
 freshness/date filter is justified before expanding knowledge usage. Then consider
 a per-customer restaurant binding so the single process can serve more than one
 tenant. Payment processing remains separately gated.

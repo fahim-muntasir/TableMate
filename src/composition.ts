@@ -8,7 +8,7 @@ import { createKnowledgeIngestionRepository } from './repositories/knowledge-ing
 import { createKnowledgeRetrievalRepository } from './repositories/knowledge-retrieval.repository.js';
 import { createKnowledgeRepository } from './repositories/knowledge.repository.js';
 import { createRestaurantRepository } from './repositories/restaurant.repository.js';
-import { createMenuService } from './services/menu.service.js';
+import { createMenuService, type MenuService } from './services/menu.service.js';
 import { createCartService, type CartService } from './services/cart.service.js';
 import { createCustomerSessionService, type CustomerSessionService } from './services/customer-session.service.js';
 import { createKnowledgeIngestionService } from './services/knowledge-ingestion.service.js';
@@ -20,6 +20,10 @@ import { createKnowledgeService } from './services/knowledge.service.js';
 import { createOrderApprovalService } from './services/order-approval.service.js';
 import { createOrderApprovalWorkflow } from './services/order-approval-workflow.js';
 import { createOrderService } from './services/order.service.js';
+import {
+  createRestaurantService,
+  type RestaurantService,
+} from './services/restaurant.service.js';
 import {
   createConversationSessionStore,
   type ConversationSessionStore,
@@ -35,6 +39,12 @@ export interface AppServices {
   readonly cartService: CartService;
   readonly sessionStore: ConversationSessionStore;
   readonly customerSessionService: CustomerSessionService;
+  readonly menuService: MenuService;
+  /**
+   * Read-only restaurant access for the HTTP adapter. Management mutations stay
+   * out of the customer-facing graph.
+   */
+  readonly restaurantReader: Pick<RestaurantService, 'getProfile'>;
   readonly database: DatabaseClient;
 }
 
@@ -68,6 +78,10 @@ export function createAppServices({
   const database = createDatabaseClient(config.databaseUrl);
   const customerRepository = createCustomerRepository(database.prisma);
   const sessionRepository = createConversationSessionRepository(database.prisma);
+  const restaurantRepository = createRestaurantRepository(database.prisma);
+  const restaurantService = createRestaurantService({
+    repository: restaurantRepository,
+  });
   const menuService = createMenuService();
   const cartService = createCartService(menuService);
   const approvalService = createOrderApprovalService();
@@ -81,7 +95,7 @@ export function createAppServices({
     cartService,
   });
   const retrievalService = createKnowledgeRetrievalService({
-    restaurantRepository: createRestaurantRepository(database.prisma),
+    restaurantRepository,
     knowledgeRepository: createKnowledgeRepository(database.prisma),
     retrievalRepository: createKnowledgeRetrievalRepository(database.prisma),
     queryEmbeddingService: createQueryEmbeddingService(config),
@@ -106,7 +120,18 @@ export function createAppServices({
     logger,
   });
 
-  return { runner, cartService, sessionStore, customerSessionService, database };
+  return {
+    runner,
+    cartService,
+    sessionStore,
+    customerSessionService,
+    menuService,
+    restaurantReader: {
+      getProfile: (restaurantId: string) =>
+        restaurantService.getProfile(restaurantId),
+    },
+    database,
+  };
 }
 
 export interface KnowledgeIngestionServices {

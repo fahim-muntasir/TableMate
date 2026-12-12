@@ -1,13 +1,18 @@
 # TableMate — Product Requirements Document (PRD)
 
-**Status:** Approved scope; Milestones 01–13 and 17 implemented, with deterministic
-menu, cart, order, approval, CLI, Telegram adapter, full MVP integration
-coverage, PostgreSQL conversation persistence, the multi-restaurant knowledge
-management base, RAG ingestion, a restaurant-scoped semantic retrieval service,
-and the agent `search_restaurant_knowledge` tool complete. Payment processing
-remains out of scope.
-**Version:** 1.7
-**Date:** 2026-12-09
+**Status:** Approved scope; Milestones 01–13 and 17–19 implemented, with
+deterministic menu, cart, order, approval, CLI, Telegram adapter, full MVP
+integration coverage, PostgreSQL conversation persistence, the multi-restaurant
+knowledge management base, RAG ingestion, a restaurant-scoped semantic retrieval
+service, the agent `search_restaurant_knowledge` tool, and an isolated RAG
+evaluation harness complete. Milestones 1A and 1B are implemented: npm
+workspaces, shared HTTP contracts, and a read-only Fastify API for health,
+restaurant, and menu reads. The customer web app and the guest, chat, cart, and
+order endpoints remain approved but unimplemented (2026-12-12 scope amendment;
+see FR-15, FR-16, and the milestones in `docs/IMPLEMENTATION_PLAN.md`). Payment
+processing remains out of scope.
+**Version:** 1.9
+**Date:** 2026-12-12
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -17,8 +22,9 @@ remains out of scope.
 
 ## 1. Product overview
 
-TableMate is an AI waiter for a single restaurant, available in the terminal and
-on Telegram. A customer interacts with it through natural language to:
+TableMate is an AI waiter for a single restaurant, available in the terminal, on
+Telegram, and (approved, pending implementation) through a customer-facing web
+app. A customer interacts with it through natural language to:
 
 - ask questions about the menu,
 - discover dishes,
@@ -36,9 +42,13 @@ is owned by deterministic application code. The LLM can explain and suggest, but
 it cannot invent prices, availability, totals, or authorization.
 
 The first version is a learning project: one customer-facing restaurant, one
-customer session, mock menu data, PostgreSQL-persisted conversation history and
+independent session per customer, mock menu data, PostgreSQL-persisted
+conversation history and
 restaurant knowledge management data, in-memory business state, one agent, and no
-payment processing.
+payment processing. A customer-facing web app is approved to grow the same
+backend behind an HTTP API; its read-only HTTP foundation is implemented, while
+the web app and guest, chat, cart, and order endpoints remain in the planned
+milestones.
 
 ---
 
@@ -60,7 +70,8 @@ verifiable, reproducible, and enforced by code.
 
 ### 3.1 Primary user — restaurant customer
 
-A customer sitting at a table (simulated in a terminal) who wants to:
+A customer sitting at a table (simulated in a terminal or, once implemented, a
+web app) who wants to:
 
 - understand what is available,
 - find food that matches preferences and restrictions,
@@ -105,8 +116,12 @@ administrators are not users of the MVP.
 - N-01: No real payment processing.
 - N-02: No real restaurant, inventory, kitchen, or POS integration.
 - N-03: No multi-restaurant marketplace.
-- N-04: No web, mobile, or voice interface.
-- N-05: No user accounts, authentication, or persistent profiles.
+- N-04: No mobile or voice interface. A customer-facing web app is in scope as
+  of the 2026-12-12 scope amendment (FR-15, FR-16, AC-17–AC-22, and
+  ADR-035–ADR-043 in `docs/TECHNICAL_DECISIONS.md`); see section 5.1.
+- N-05: No user accounts, authentication, or persistent profiles. Guest web
+  identity uses an opaque, signed cookie that is not an account, an
+  authentication credential, or a profile, and stores no personal data (A-22).
 - N-06: No delivery, pickup scheduling, reservations, or table management.
 - N-07: No multi-agent orchestration, MCP servers, or autonomous background work.
 - N-08: No production-scale infrastructure (cache, queue, container). PostgreSQL
@@ -144,10 +159,22 @@ administrators are not users of the MVP.
   tenant-scoped ranking and filters. A read-only agent tool answers non-menu
   restaurant questions from the configured tenant and treats results as untrusted
   reference data.
-- Explicit human confirmation through an application-owned terminal or Telegram
-  prompt.
+- Explicit human confirmation through an application-owned terminal, Telegram,
+  or web prompt.
+- A customer-facing web application in `apps/customer-web` (Next.js) that talks
+  to the backend over an HTTP API. It uses one independent guest session per
+  browser and serves a single configured restaurant (FR-15). Approved, not yet
+  implemented.
+- An HTTP API adapter in `src/http/` (Fastify) exposing the same runner and
+  deterministic services to the web app. Session identity comes only from the
+  guest cookie; the client cannot supply session, tenant, price, total, or
+  confirmation fields (FR-16). The read-only health, restaurant, and menu routes
+  are implemented; guest, chat, cart, and order routes are not yet implemented.
+- Shared HTTP DTO schemas in `packages/contracts`, used by both the API and the
+  web app (ADR-039). Implemented for the read-only routes; later milestones add
+  the guest, chat, cart, and order DTOs.
 - Structured logging to stderr and chat output to stdout.
-- Vitest unit, integration, tool, agent, security, and CLI tests.
+- Vitest unit, integration, tool, agent, security, CLI, HTTP, and web tests.
 - Documentation for setup, architecture, decisions, and testing.
 
 ### 5.2 Out of scope
@@ -160,17 +187,25 @@ Everything in section 4.2, plus:
 - order cancellation or refunds after placement,
 - real-time inventory reservations,
 - streaming model output,
+- user accounts, authentication, and cross-device session resume (guest web
+  identity is a signed cookie, not an account; A-22),
+- server-sent events or token streaming over HTTP; the API is initially
+  request/response (A-24),
+- a web-side restaurant or tenant picker; the web channel serves one configured
+  restaurant (A-23),
+- a build-orchestration tool such as Turborepo or Nx, and a production
+  deployment target (ADR-037),
 - internationalization beyond best-effort language mirroring,
 - persistence of cart, draft, approval, or order state across restarts
   (conversation history is persisted).
 
 ### 5.3 MVP success definition
 
-The MVP is complete when a customer can run the terminal app or chat with the
-Telegram bot, hold a natural conversation, build a cart, request an order, see an
-authoritative draft, decline or confirm it, and receive exactly one order
-confirmation — with all business rules enforced by code and all critical paths
-covered by tests.
+The MVP is complete when a customer can run the terminal app, chat with the
+Telegram bot, or use the customer web app to hold a natural conversation, build a
+cart, request an order, see an authoritative draft, decline or confirm it, and
+receive exactly one order confirmation — with all business rules enforced by code
+and all critical paths covered by tests.
 
 ---
 
@@ -453,6 +488,49 @@ them.
 - FR-14.8: The same behavior must work through the terminal and Telegram runner
   paths without duplicating retrieval logic.
 
+### FR-15 — Customer web experience
+
+- FR-15.1: The system must provide a customer-facing web app that browses the menu,
+  converses with the same waiter agent, views the cart, requests an order draft,
+  and confirms or declines through the same application-owned workflow as the
+  terminal and Telegram interfaces.
+- FR-15.2: Each browser guest must map to one independent conversation session,
+  resolved from an application-issued identity cookie, never from a client-supplied
+  session ID.
+- FR-15.3: The web app must show menu items, prices, totals, and order summaries
+  from backend responses. It must not compute prices or totals, and it must render
+  agent output as text rather than injected HTML.
+- FR-15.4: The web app must provide a reset action equivalent to the terminal and
+  Telegram `/reset`, clearing the guest's conversation and cart and allocating a
+  fresh session.
+- FR-15.5: The web channel must serve one configured restaurant for this
+  milestone; it must not offer a restaurant or tenant picker.
+- FR-15.6: The web app must present safe, customer-readable errors and must not
+  display provider text, SQL, file paths, or stack traces.
+- FR-15.7: The web app is non-streaming initially; a turn returns one complete
+  response. Implementation is deferred to the approved milestones.
+
+### FR-16 — HTTP API boundary
+
+- FR-16.1: The backend must expose an HTTP API that adapts the same runner and
+  deterministic services used by the terminal and Telegram interfaces.
+- FR-16.2: Every response must use a stable envelope: `{ ok: true, data }` or
+  `{ ok: false, error }`, with safe, customer-readable errors.
+- FR-16.3: The API must resolve the session only from the guest identity cookie.
+  It must reject any client-supplied session ID, restaurant ID, price, total,
+  discount, confirmation token, or authorization field.
+- FR-16.4: Turns from the same guest session must be serialized so they cannot
+  interleave cart or order mutations.
+- FR-16.5: The API must bound request body size and turn length consistently with
+  the interface input limit (A-18).
+- FR-16.6: The API must enforce origin/CSRF validation for state-changing
+  requests and rate-limit turns per guest and per client IP.
+- FR-16.7: The order confirmation state machine remains inside the existing
+  runner/approval workflow. There must be no separate confirmation endpoint and
+  no client-supplied confirmation token (ADR-043).
+- FR-16.8: Implementation is deferred to the approved milestones; this requirement
+  defines the contract, not an implemented endpoint set.
+
 ---
 
 ## 8. Non-functional requirements
@@ -468,7 +546,9 @@ them.
   development machine.
 - NFR-06: The app must run on Node.js 22.12 or later on Windows, macOS, and Linux.
   The verified local runtime is Node.js 22.23.1.
-- NFR-07: The MVP must not persist data to disk or an external store.
+- NFR-07: The MVP must not persist business state (cart, draft, approval, order)
+  to disk or an external store. Conversation sessions and messages plus restaurant
+  knowledge are persisted in PostgreSQL through Prisma (ADR-029, ADR-030).
 - NFR-08: The app must emit structured logs to stderr with levels and correlation
   IDs, and keep chat output on stdout.
 - NFR-09: A single turn must be bounded by a maximum number of model turns to
@@ -492,8 +572,8 @@ them.
   confirmation token, or authorization flag.
 - SEC-05: Session identity must come from application-controlled context, never
   from model arguments.
-- SEC-06: Order placement must require the Vercel AI SDK user approval flow and
-  a backend confirmation grant.
+- SEC-06: Order placement must require the application-owned direct-confirmation
+  workflow and a backend confirmation grant (ADR-006, ADR-027).
 - SEC-07: Order placement must be idempotent and protected against concurrent or
   repeated attempts.
 - SEC-08: Prompt injection must not be able to bypass backend validation,
@@ -517,6 +597,19 @@ them.
   limited to the session-row lock and must use tagged template parameters.
 - SEC-18: Database tests must use a dedicated `_test` database and must refuse to
   truncate any database whose name does not end in `_test`.
+- SEC-19: The web channel must identify a guest with an opaque, randomly generated
+  identifier stored in a signed, HttpOnly cookie. The cookie must be `Secure` in
+  production and use an appropriate `SameSite` policy.
+- SEC-20: The HTTP API must reject a missing, malformed, or tampered identity
+  cookie and must never accept a session ID, restaurant ID, price, total,
+  discount, confirmation token, or authorization field from the client.
+- SEC-21: State-changing HTTP requests must enforce an origin/CSRF check against a
+  configured web origin.
+- SEC-22: The HTTP API must bound request body size and turn length and rate-limit
+  turns per guest and per client IP.
+- SEC-23: Across the web channel, a foreign order, draft, or session identifier
+  must behave as not found, and agent output must be rendered as text, never
+  injected as HTML.
 
 ---
 
@@ -640,6 +733,12 @@ Detailed coverage is in `docs/TESTING_STRATEGY.md`. The PRD requires:
 - TR-10: Type checking must pass before any task is considered complete.
 - TR-11: A failing test must be fixed or reported; it must not be skipped
   silently.
+- TR-12: HTTP API integration tests must cover envelope shape, cookie-identity
+  lifecycle, guest isolation, per-session serialization, foreign identifiers,
+  rate limits, and origin rejection without a live provider.
+- TR-13: The web app must have its own test setup and must not require a live
+  Gemini key, a real browser, or a database in `npm test`; agent output must be
+  asserted as rendered text.
 
 ---
 
@@ -675,6 +774,19 @@ The MVP is accepted when all of the following are demonstrated:
 - AC-15: `npm run typecheck` and `npm test` pass.
 - AC-16: The agent never claims an order is confirmed without a successful
   application approval result.
+- AC-17: A customer can complete the menu → cart → draft → confirm flow in the
+  web app, and each web guest's cart, draft, and orders are isolated from every
+  other guest.
+- AC-18: Menu items, prices, and totals shown in the web app match the terminal
+  for the same backend state.
+- AC-19: Confirming in the web app creates exactly one order, and repeating `yes`
+  does not create a second order, matching terminal and Telegram behavior.
+- AC-20: A web request for another guest's order ID returns not found without
+  revealing whether that order exists.
+- AC-21: A web request with a missing or tampered identity cookie is rejected
+  before the model or services run.
+- AC-22: A knowledge question the configured restaurant cannot answer produces an
+  explicit uncertainty response rather than an invented policy.
 
 ---
 
@@ -710,6 +822,10 @@ The MVP is accepted when all of the following are demonstrated:
 | Customer changes their mind mid-flow | Cart/draft state remains consistent; stale drafts are not confirmed |
 | Multiple tool calls in one turn | Executed sequentially (concurrency 1) to avoid cart races |
 | Process restart | Conversation sessions and messages survive; in-memory cart, draft, approval, and order state is lost |
+| Missing or tampered web identity cookie | Request rejected safely before the model or services run; no session is created |
+| Concurrent turns from one web guest | Serialized per session; no interleaved cart or order mutation |
+| API restart while a web confirmation is pending | Pending draft, grant, and cart are lost; the response states the order was not placed; conversation history persists |
+| Web guest asks about another configured tenant | Agent answers for `tablemate_bistro` only or states it cannot; no cross-tenant retrieval |
 
 ---
 
@@ -726,7 +842,10 @@ requirement.
   tenant and the agent cannot choose another.
 - A-02: The terminal MVP runs one customer session per process. The Telegram
   interface maps each Telegram user to an independent session in the same
-  process. The store remains session-scoped for testability.
+  process. The approved web interface maps each browser guest, resolved from a
+  signed HttpOnly cookie, to an independent session in the same process. The
+  store remains session-scoped for testability and sessions are not portable
+  across channels.
 - A-03: Currency is BDT. Money is stored as integer minor units (poisha). There
   is no tax, tip, or service charge; total equals subtotal.
 - A-04: "Budget" means a maximum price per item. Total-budget optimization is out
@@ -744,9 +863,10 @@ requirement.
   when it can do so accurately.
 - A-11: The Gemini model is configured through `GEMINI_MODEL`; no model
   identifier is hardcoded in application logic.
-- A-12: There is no streaming, multi-agent orchestration, MCP, or web access in
-  the MVP. Conversation sessions and messages are persisted; business state is
-  not.
+- A-12: There is no streaming, multi-agent orchestration, or MCP in the MVP. A
+  customer-facing web app is approved (FR-15, FR-16) but is not part of the
+  already-implemented interfaces. Conversation sessions and messages are
+  persisted; business state is not.
 - A-13: Recommendations are deterministic filters plus a simple score. The LLM
   explains returned candidates but does not rank unseen items.
 - A-14: A draft is an immutable snapshot. Any cart change makes it stale, which
@@ -755,9 +875,9 @@ requirement.
   session are allowed.
 - A-16: The CLI supports `/help` and `/exit`; Ctrl+C exits. The Telegram bot
   supports `/start`, `/help`, and `/reset`. Other slash commands are out of scope.
-- A-17: Chat output goes to stdout or Telegram. Structured logs go to stderr.
-  Provider tracing is not configured by the application.
-- A-18: User input is limited to 2,000 characters per turn in both interfaces.
+- A-17: Chat output goes to stdout, Telegram, or an HTTP response. Structured
+  logs go to stderr. Provider tracing is not configured by the application.
+- A-18: User input is limited to 2,000 characters per turn in every interface.
 - A-19: IDs use `crypto.randomUUID()` with `sess_`, `draft_`, `ord_`, and
   `conf_` prefixes. The `sess_` prefix is generated by the composition root.
 - A-20: The test suite uses `MockLanguageModelV4` from `ai/test` for agent tests.
@@ -766,6 +886,18 @@ requirement.
   `TELEGRAM_BOT_TOKEN`, which is optional for terminal startup. The customer-to-
   session mapping is persisted in PostgreSQL and survives restarts; cart, draft,
   approval, and order state do not.
+- A-22: The web channel identifies a guest with an opaque random identifier in a
+  signed HttpOnly cookie. It is not a user account, an authentication credential,
+  or a persistent profile, and stores no name, email, phone, address, or payment
+  data.
+- A-23: The customer web app is single-tenant for this milestone: it serves
+  `tablemate_bistro` only. A tenant picker requires menu tenancy, which is out of
+  scope.
+- A-24: The HTTP API is non-streaming initially; each turn returns a complete
+  response, consistent with ADR-013.
+- A-25: Business state remains in memory, so the HTTP API must run as a single
+  long-lived instance. Restarting it clears cart, draft, approval, and order state
+  for all guests while conversation history persists.
 
 ---
 
@@ -793,6 +925,10 @@ These require a human decision before or during implementation:
   mirroring.
 - Q-10: Will real inventory or reservations be added later? The MVP assumes
   static mock availability.
+- Q-11: Should the web channel eventually support real accounts or cross-device
+  session resume? The MVP uses a single guest cookie and no accounts.
+- Q-12: Which public hostname and production deployment target should the web app
+  and API use? Deferred to the release milestone; no deployment is approved yet.
 
 ---
 
@@ -807,8 +943,9 @@ These are documented to prevent scope creep, not as commitments:
   restaurant and the static menu is not tenant-scoped,
 - real inventory and reservations,
 - payment and receipt generation,
-- streaming responses,
-- web or mobile clients,
+- streaming responses (including server-sent events over HTTP),
+- mobile or voice clients,
+- real user accounts, authentication, and cross-device session resume,
 - multi-agent specialization (menu expert, order expert),
 - MCP-based restaurant integrations,
 - evaluation dashboards and production observability,
@@ -822,7 +959,8 @@ Any future extension requires a new decision record and explicit approval.
 
 For this learning project, success is measured by:
 
-- SM-01: All acceptance criteria demonstrated in a manual terminal run.
+- SM-01: All acceptance criteria demonstrated in a manual interface run (terminal,
+  and the web app once implemented).
 - SM-02: All non-live tests and type checks pass.
 - SM-03: Zero unauthorized or duplicate orders in the security test suite.
 - SM-04: Every price, total, and availability statement traceable to a backend

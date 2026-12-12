@@ -13,6 +13,8 @@ export interface AppConfig {
   readonly embeddingTimeoutMs: number;
   readonly databaseUrl: string;
   readonly logLevel: LogLevel;
+  /** Local port for the read-only HTTP API adapter. */
+  readonly apiPort: number;
   /** Trusted tenant used for agent knowledge retrieval; never model supplied. */
   readonly restaurantId: string;
   /** Optional so the terminal interface can run without a Telegram bot. */
@@ -98,6 +100,7 @@ const envSchema = z.object({
   EMBEDDING_MAX_RETRIES: optionalInteger(0, 5, 2),
   EMBEDDING_TIMEOUT_MS: optionalInteger(1_000, 300_000, 60_000),
   DATABASE_URL: databaseUrlSchema,
+  API_PORT: optionalInteger(1, 65_535, 3001),
   RESTAURANT_ID: restaurantIdSchema,
   TELEGRAM_BOT_TOKEN: z
     .string()
@@ -145,6 +148,7 @@ export function parseEnv(
     embeddingTimeoutMs: env.EMBEDDING_TIMEOUT_MS,
     databaseUrl: env.DATABASE_URL,
     logLevel: env.LOG_LEVEL,
+    apiPort: env.API_PORT,
     restaurantId: env.RESTAURANT_ID,
     telegramBotToken,
   };

@@ -1,0 +1,96 @@
+import type { FastifyInstance } from 'fastify';
+import { createHttpServer } from '../../src/http/server.js';
+import { createLogger } from '../../src/logging/logger.js';
+import type { RestaurantProfileFields } from '../../src/domain/knowledge.js';
+import { createMenuService, type MenuService } from '../../src/services/menu.service.js';
+import {
+  createRestaurantService,
+  type RestaurantService,
+} from '../../src/services/restaurant.service.js';
+import { createInMemoryRestaurantRepository } from './in-memory-knowledge-repositories.js';
+
+export const TEST_RESTAURANT_ID = 'tablemate_bistro';
+
+export const TEST_RESTAURANT_PROFILE: RestaurantProfileFields = {
+  name: 'TableMate Bistro',
+  description:
+    'A neighbourhood bistro serving Bangladeshi comfort food and continental favourites.',
+  introduction:
+    'TableMate Bistro opened in 2019 in Dhanmondi and seats 40 guests.',
+  addressLine1: 'House 12, Road 7',
+  addressLine2: 'Dhanmondi',
+  city: 'Dhaka',
+  postalCode: '1205',
+  country: 'Bangladesh',
+  phone: '+880 2 5550 1234',
+  email: 'hello@tablematebistro.example',
+  website: 'https://tablematebistro.example',
+  timezone: 'Asia/Dhaka',
+  openingHours: [
+    { day: 'monday', opens: '09:00', closes: '22:00' },
+    { day: 'saturday', opens: '10:00', closes: '23:00' },
+  ],
+  generalInfo: 'Family-friendly dining room.',
+};
+
+export interface TestHttpAppOptions {
+  readonly menuService?: MenuService;
+  readonly restaurantReader?: Pick<RestaurantService, 'getProfile'>;
+  readonly restaurantId?: string;
+  readonly seedRestaurant?: boolean;
+}
+
+export interface TestHttpApp {
+  readonly app: FastifyInstance;
+  readonly logs: readonly string[];
+  close(): Promise<void>;
+}
+
+/**
+ * Builds the HTTP adapter with injected in-memory services and no provider or
+ * database connection. Requests use Fastify's in-process `inject`.
+ */
+export async function createTestHttpApp(
+  options: TestHttpAppOptions = {},
+): Promise<TestHttpApp> {
+  const logs: string[] = [];
+  const logger = createLogger({
+    level: 'error',
+    write: (line) => {
+      logs.push(line);
+    },
+  });
+
+  const menuService = options.menuService ?? createMenuService();
+  let restaurantReader = options.restaurantReader;
+
+  if (restaurantReader === undefined) {
+    const repository = createInMemoryRestaurantRepository();
+    const restaurantService = createRestaurantService({ repository });
+
+    if (options.seedRestaurant !== false) {
+      await restaurantService.createRestaurant({
+        id: TEST_RESTAURANT_ID,
+        profile: TEST_RESTAURANT_PROFILE,
+      });
+    }
+
+    restaurantReader = {
+      getProfile: (restaurantId: string) =>
+        restaurantService.getProfile(restaurantId),
+    };
+  }
+
+  const app = createHttpServer({
+    menuService,
+    restaurantReader,
+    restaurantId: options.restaurantId ?? TEST_RESTAURANT_ID,
+    logger,
+  });
+
+  return {
+    app,
+    logs,
+    close: () => app.close(),
+  };
+}

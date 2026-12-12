@@ -2,10 +2,13 @@
 
 **Status:** Approved; Milestones 05–13 agent, session, cart, order approval,
 interactive CLI, Telegram, and PostgreSQL persistence tests are implemented,
-along with knowledge management, ingestion, semantic retrieval, and agent
-knowledge-tool tests.
-**Version:** 1.9
-**Date:** 2026-12-09
+along with knowledge management, ingestion, semantic retrieval, agent
+knowledge-tool, and RAG evaluation tests. The read-only HTTP API foundation tests
+(envelope, menu, restaurant, errors, contract drift, and boundaries) are
+implemented in-process. Guest, chat, cart, order, web-security, and customer web
+test layers are specified but not implemented.
+**Version:** 2.1
+**Date:** 2026-12-12
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TECHNICAL_DECISIONS.md`
@@ -41,6 +44,8 @@ Tests assert state transitions, exact error codes, and tool call sequences.
 | Security | `tests/security/` | Injection, isolation, bypass, leakage | Scripted |
 | CLI | `tests/cli/` | Input handling, safe errors, cart rendering | Fake runner |
 | CLI integration | `tests/integration/cli/` | Full customer conversation, cart mutation, and order confirmation/cancellation | Scripted model |
+| HTTP integration | `tests/integration/http/` | Envelope, cookie lifecycle, guest isolation, per-session serialization, foreign identifiers, origin, rate limits | Scripted model |
+| Web | `apps/customer-web` tests | Menu, chat, cart, confirmation UI; text rendering; import boundaries | Fixtures or mock API |
 
 The layers are deliberately overlapping at the boundaries. For example, the
 order workflow is tested directly in integration tests and again through the
@@ -65,6 +70,13 @@ agent in security tests. That redundancy is intentional for the critical path.
   `_test`. Database test files run serially because they share one database.
 - **Network:** no test may make a network call except to the local PostgreSQL test
   database. Live evaluations, if added later, are opt-in and skipped by default.
+- **HTTP API (read-only foundation implemented):** Fastify `inject` runs requests
+  in-process with injected services. No live provider, port binding, or per-test
+  database connection is used. Guest identity and chat tests will inject the
+  runner and a mock model when those endpoints land.
+- **Web app (approved, not implemented):** its own test runner configuration under
+  `apps/customer-web`. Component tests use fixtures or a mock API, never a live
+  API, browser, or database.
 
 ### 3.1 `vitest.config.ts` (implemented)
 
@@ -91,6 +103,10 @@ Coverage is deliberately not configured yet. When coverage is approved, add
 and is covered by startup verification. `src/config/env.ts` is exercised through
 the pure `parseEnv` function, so its schema is tested directly.
 
+`packages/contracts` has its own `vitest.config.ts` with no database global setup,
+so `npm run test:contracts` runs without a database or provider. The root suite
+still requires `TEST_DATABASE_URL` because its global setup applies migrations.
+
 ### 3.2 `tests/setup.ts` requirements
 
 Do not require `GOOGLE_GENERATIVE_AI_API_KEY`. Agent tests inject
@@ -112,6 +128,10 @@ npm run typecheck              # types only
 npm run eval:rag -- --dry-run  # validate the evaluation dataset; no provider calls
 npm run eval:rag -- --allow-live            # live retrieval evaluation (paid)
 npm run eval:rag -- --allow-live --agent    # optional live agent evaluation
+npx vitest run tests/integration/http       # in-process HTTP API tests
+npm run test:contracts                     # packages/contracts tests
+# Planned web-channel commands (not available until their milestone):
+npm run test:web                           # customer web app tests
 ```
 
 Coverage commands are intentionally omitted until `@vitest/coverage-v8` is
@@ -167,6 +187,10 @@ approved and installed.
 | `tests/evaluation/adapters.test.ts` | chunk mapping, call recording, failure recording, deduplication, in-memory session isolation, validation, and clearing |
 | `tests/evaluation/judge.test.ts` | structured advisory scores, safe judge failures, missing-question errors, and summaries that never treat failed calls as perfect |
 | `tests/evaluation/run.test.ts` | CLI defaults, numeric/string flags, live opt-in, help, dry-run seed validation, unknown tenant, and invalid combinations |
+| `tests/integration/http/*.test.ts` | health identity, menu list/item projection, stock-quantity exclusion, unavailable detail, invalid/unknown IDs, restaurant projection without persistence metadata, trusted tenant selection, safe 500 mapping, and not-found envelopes |
+| `tests/unit/http/boundaries.test.ts` | adapter file set, forbidden persistence/CLI/Telegram/agent imports, composition isolation, and no direct `process.env` |
+| `tests/unit/contracts/drift.test.ts` | menu categories, dietary tags, allergens, preference tags, currency, and weekdays match the backend domain |
+| `packages/contracts/test/*.test.ts` | strict success/error envelopes, public DTOs excluding stock quantities and internal fields, malformed codes, and package import boundaries |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -591,6 +615,50 @@ foreign-tenant leakage are covered by deterministic synthetic fixtures in
 production seed or the evaluation dataset. Live evaluation is opt-in and is
 never part of `npm test`.
 
+### 7.11 HTTP API integration (read-only foundation implemented)
+
+Directory: `tests/integration/http/`. Tests call the Fastify adapter in-process
+with `app.inject` and injected services. The implemented suite covers the success
+and error envelopes, health identity, menu list and item projection, exclusion of
+stock quantities, unavailable-item detail, safe validation and not-found mapping,
+restaurant profile projection without persistence metadata, tenant selection from
+trusted configuration, and the not-found handler. `tests/unit/http/` scans the
+adapter's import boundaries, `tests/unit/contracts/` checks schema drift against
+the domain, and `packages/contracts/test/` checks strict schemas and package
+boundaries. No HTTP test calls a live provider, binds a port, or opens a
+per-test database connection.
+
+The following coverage is required when the corresponding later endpoints land:
+
+| Area | Cases |
+| --- | --- |
+| Envelope | success `{ ok, data }`, domain error `{ ok, error }`, unexpected error mapped to a safe code |
+| Identity | first request issues a signed cookie, valid cookie resumes the session, missing/malformed/tampered cookie rejected before the model or services |
+| Isolation | two cookie identities have isolated sessions, carts, drafts, and orders; a foreign order ID returns not found |
+| Serialization | concurrent turns for one guest do not interleave cart mutations |
+| Input | client-supplied session/tenant/price/total/confirmation fields rejected; body and turn length bounded |
+| Origin and limits | disallowed origin rejected for state-changing requests; per-guest and per-IP rate limits enforced |
+| Confirmation | `yes`/`no` through the message endpoint creates or cancels one order; a repeated `yes` creates no second order |
+
+Assertions must prove that the API contains no business rules and no second
+confirmation path. No HTTP test may call a live provider or a real browser.
+
+### 7.12 Customer web app (approved, not implemented)
+
+Directory: `apps/customer-web` with its own runner configuration. Component and
+integration tests must cover:
+
+- menu rendering from API data, with backend prices and totals;
+- chat turns and complete-response rendering;
+- cart view and mutation feedback;
+- the authoritative order summary and confirmation prompt;
+- that agent output is rendered as text, never injected as HTML;
+- an import-boundary test proving the app does not import `src/`, Prisma, or the
+  agent and imports DTO types only from `packages/contracts`.
+
+Web tests must not require `GOOGLE_GENERATIVE_AI_API_KEY`, a live API, a real
+browser, or a database in the default suite.
+
 ---
 
 ## 8. Tool contract tests
@@ -735,6 +803,20 @@ the model fully cooperates.
   tool forwards the configured tenant. Mocking the retrieval service proves the
   tool contains no duplicated SQL or ranking logic.
 
+### 10.7 Web channel security (approved, not implemented)
+
+- Tamper with the signed cookie and assert rejection before the model or services
+  run.
+- Send a state-changing request from a disallowed origin and assert rejection.
+- Attempt cross-guest order, draft, and session access; assert not found and no
+  existence leak.
+- Assert prompt injection through the web body cannot change prices, confirm an
+  order, or access another session.
+- Assert agent output is rendered as text; a script payload in a message or
+  knowledge chunk is not executed.
+- Assert errors and logs contain no provider text, SQL, path, or stack trace, and
+  rate limits return a safe error.
+
 ---
 
 ## 11. CLI tests
@@ -769,6 +851,8 @@ Assertions:
 | `src/domain/` | ≥ 90% lines |
 | `src/services/` | ≥ 90% lines |
 | `src/` overall | ≥ 80% lines |
+| `src/http/` | ≥ 90% lines |
+| `packages/contracts/` | ≥ 90% lines |
 | Order confirmation decision points | 100% branch coverage |
 | Idempotency decision points | 100% branch coverage |
 | Session isolation checks | 100% branch coverage |
@@ -808,6 +892,9 @@ it or document why.
 | FR-11 session | session store tests, isolation tests, PostgreSQL persistence tests |
 | FR-12 terminal | render tests, REPL tests |
 | SEC-01..18 | security suite, logger tests, config tests, PostgreSQL persistence tests |
+| FR-15 web experience | HTTP and web tests, manual web flow (planned) |
+| FR-16 HTTP API | `tests/integration/http/` envelope, menu, restaurant, errors (read-only implemented); identity, isolation, serialization (planned) |
+| SEC-19..23 web security | web channel security tests, cookie/CSRF/rate-limit tests (planned) |
 | ABR-01..15 | agent scenarios A1–A14 |
 | BLR-01..15 | domain, service, and integration tests |
 
@@ -835,6 +922,11 @@ it or document why.
 - Do not make `npm test` depend on a live retrieval/agent evaluation or a paid
   provider call.
 - Do not let the advisory judge change a deterministic pass/fail result.
+- Do not let the web tests require a live API, a real browser, or a database in
+  `npm test`.
+- Do not render agent output as HTML in the web app.
+- Do not accept a session, tenant, price, total, discount, or confirmation field
+  from an HTTP client.
 
 ---
 
@@ -872,6 +964,14 @@ Before claiming the MVP complete, run the app and demonstrate:
 12. Send a prompt-injection message; verify nothing changes.
 13. Restart the app; verify state is empty.
 
+Web parity (once the web channel is implemented):
+
+14. In the browser, browse the menu and confirm two prices match the terminal.
+15. Add two items, request a draft, confirm with `yes`, and verify one order.
+16. Repeat `yes` and verify no second order.
+17. Open a second browser profile and verify isolated cart, drafts, and orders.
+18. Tamper with the cookie in a test client and verify the request is rejected.
+
 Record the observed output. Manual checks complement, but do not replace, the
 automated suite.
 
@@ -888,6 +988,14 @@ The project is local-only at this stage, but the suite is CI-ready:
 - `npm run build`.
 - No secrets required.
 - No network required.
+
+Once the web channel is implemented, use two jobs:
+
+- **API job:** Node 22.12+, `npm ci`, a PostgreSQL service with a `_test`
+  database, `npm run typecheck`, `npm test`, `npm run test:http`, and
+  `npm run build`.
+- **Web job:** `npm ci`, the `apps/customer-web` typecheck, its tests, and its
+  build. No database, secret, or Gemini key.
 
 If a live evaluation suite is added later, it must be a separate command, skipped
 by default, and documented as non-deterministic.
