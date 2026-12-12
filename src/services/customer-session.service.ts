@@ -4,6 +4,7 @@ import {
   type ConversationSessionStore,
 } from '../session/conversation-session-store.js';
 import { UniqueConstraintError } from '../db/errors.js';
+import { webGuestIdSchema } from '../domain/web-guest.js';
 import type { CustomerRepository } from '../repositories/customer.repository.js';
 import type { ConversationSessionRepository } from '../repositories/conversation-session.repository.js';
 
@@ -14,9 +15,26 @@ export class InvalidTelegramUserError extends Error {
   }
 }
 
+export class InvalidWebGuestIdError extends Error {
+  constructor() {
+    super('A valid web guest identifier is required.');
+    this.name = 'InvalidWebGuestIdError';
+  }
+}
+
+/** Transport-neutral session state for the web channel. Timestamps are ISO 8601. */
+export interface WebGuestSessionState {
+  readonly active: boolean;
+  readonly startedAt: string | null;
+  readonly lastActivityAt: string | null;
+}
+
 export interface CustomerSessionService {
   getSessionId(telegramUserId: number): Promise<string>;
   reset(telegramUserId: number): Promise<string>;
+  getSessionIdForWebGuest(webGuestId: string): Promise<string>;
+  getWebGuestSession(webGuestId: string): Promise<WebGuestSessionState>;
+  resetWebGuestSession(webGuestId: string): Promise<string>;
 }
 
 export interface CustomerSessionServiceOptions {
@@ -26,12 +44,27 @@ export interface CustomerSessionServiceOptions {
   readonly cartService: Pick<CartService, 'clearCart'>;
 }
 
+const INACTIVE_WEB_GUEST_SESSION: WebGuestSessionState = Object.freeze({
+  active: false,
+  startedAt: null,
+  lastActivityAt: null,
+});
+
 function toTelegramUserId(telegramUserId: number): bigint {
   if (!Number.isSafeInteger(telegramUserId) || telegramUserId <= 0) {
     throw new InvalidTelegramUserError();
   }
 
   return BigInt(telegramUserId);
+}
+
+function toWebGuestId(webGuestId: string): string {
+  const parsed = webGuestIdSchema.safeParse(webGuestId);
+  if (!parsed.success) {
+    throw new InvalidWebGuestIdError();
+  }
+
+  return parsed.data;
 }
 
 /**
@@ -67,6 +100,44 @@ export function createCustomerSessionService({
     }
   }
 
+  /**
+   * Shared reset policy for every identity channel: clear in-memory cart state,
+   * remove the session and its history, then allocate a fresh active session.
+   */
+  async function resetCustomerSession(customerId: string): Promise<string> {
+    const existing = await sessionRepository.findActiveSessionIdByCustomer(customerId);
+
+    if (existing !== null) {
+      // Orders have no delete API; they become unreachable once the session
+      // is removed. Conversation and cart state are cleared.
+      cartService.clearCart(existing);
+      await sessionStore.clearSession(existing);
+    }
+
+    return createOrGetActiveSession(customerId);
+  }
+
+  async function readWebGuestSession(
+    webGuestId: string,
+  ): Promise<WebGuestSessionState> {
+    const customer = await customerRepository.findByWebGuestId(webGuestId);
+    if (customer === null) {
+      return INACTIVE_WEB_GUEST_SESSION;
+    }
+
+    const metadata =
+      await sessionRepository.findActiveSessionMetadataByCustomer(customer.id);
+    if (metadata === null) {
+      return INACTIVE_WEB_GUEST_SESSION;
+    }
+
+    return {
+      active: true,
+      startedAt: metadata.createdAt.toISOString(),
+      lastActivityAt: metadata.lastActivityAt.toISOString(),
+    };
+  }
+
   return {
     async getSessionId(telegramUserId) {
       const customer = await customerRepository.findOrCreateByTelegramId(
@@ -79,18 +150,25 @@ export function createCustomerSessionService({
       const customer = await customerRepository.findOrCreateByTelegramId(
         toTelegramUserId(telegramUserId),
       );
-      const existing = await sessionRepository.findActiveSessionIdByCustomer(
-        customer.id,
+      return resetCustomerSession(customer.id);
+    },
+
+    async getSessionIdForWebGuest(webGuestId) {
+      const customer = await customerRepository.findOrCreateByWebGuestId(
+        toWebGuestId(webGuestId),
       );
-
-      if (existing !== null) {
-        // Orders have no delete API; they become unreachable once the session
-        // is removed. Conversation and cart state are cleared.
-        cartService.clearCart(existing);
-        await sessionStore.clearSession(existing);
-      }
-
       return createOrGetActiveSession(customer.id);
+    },
+
+    async getWebGuestSession(webGuestId) {
+      return readWebGuestSession(toWebGuestId(webGuestId));
+    },
+
+    async resetWebGuestSession(webGuestId) {
+      const customer = await customerRepository.findOrCreateByWebGuestId(
+        toWebGuestId(webGuestId),
+      );
+      return resetCustomerSession(customer.id);
     },
   };
 }

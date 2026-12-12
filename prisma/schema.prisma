@@ -48,6 +48,9 @@ enum KnowledgeIngestionStatus {
 model Customer {
   id             String   @id @default(uuid())
   telegramUserId BigInt?  @unique
+  // Opaque browser guest identifier from the signed HttpOnly cookie. Only one
+  // identity column is set per customer; both are unique and nullable.
+  webGuestId     String?  @unique
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 

@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { createHttpServer } from '../../src/http/server.js';
 import { createLogger } from '../../src/logging/logger.js';
+import type { GuestCookieCodec } from '../../src/http/guest-cookie.js';
+import type { WebGuestSessionService } from '../../src/http/session-routes.js';
 import type { RestaurantProfileFields } from '../../src/domain/knowledge.js';
 import { createMenuService, type MenuService } from '../../src/services/menu.service.js';
 import {
@@ -8,6 +10,7 @@ import {
   type RestaurantService,
 } from '../../src/services/restaurant.service.js';
 import { createInMemoryRestaurantRepository } from './in-memory-knowledge-repositories.js';
+import { createWebGuestHarness } from './web-guest-harness.js';
 
 export const TEST_RESTAURANT_ID = 'tablemate_bistro';
 
@@ -38,6 +41,8 @@ export interface TestHttpAppOptions {
   readonly restaurantReader?: Pick<RestaurantService, 'getProfile'>;
   readonly restaurantId?: string;
   readonly seedRestaurant?: boolean;
+  readonly webGuestSessions?: WebGuestSessionService;
+  readonly guestCookie?: GuestCookieCodec;
 }
 
 export interface TestHttpApp {
@@ -81,9 +86,12 @@ export async function createTestHttpApp(
     };
   }
 
+  const fallbackWebGuests = createWebGuestHarness();
   const app = createHttpServer({
     menuService,
     restaurantReader,
+    webGuestSessions: options.webGuestSessions ?? fallbackWebGuests.service,
+    guestCookie: options.guestCookie ?? fallbackWebGuests.cookie,
     restaurantId: options.restaurantId ?? TEST_RESTAURANT_ID,
     logger,
   });

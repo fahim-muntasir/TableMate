@@ -3,6 +3,7 @@ import {
   ConfigError,
   parseEnv,
   requireTelegramBotToken,
+  requireWebSessionSecret,
 } from '../../../src/config/env.js';
 
 const validEnv = {
@@ -23,7 +24,9 @@ describe('parseEnv', () => {
       databaseUrl: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
       logLevel: 'debug',
       apiPort: 3001,
+      isProduction: false,
       restaurantId: 'tablemate_bistro',
+      webSessionSecret: undefined,
       telegramBotToken: undefined,
     });
   });
@@ -42,7 +45,9 @@ describe('parseEnv', () => {
       databaseUrl: 'postgresql://tablemate:tablemate@localhost:5432/tablemate',
       logLevel: 'info',
       apiPort: 3001,
+      isProduction: false,
       restaurantId: 'tablemate_bistro',
+      webSessionSecret: undefined,
       telegramBotToken: undefined,
     });
   });
@@ -137,6 +142,43 @@ describe('parseEnv', () => {
       TELEGRAM_BOT_TOKEN: 'telegram-test-placeholder',
     });
     expect(requireTelegramBotToken(telegramConfig)).toBe('telegram-test-placeholder');
+  });
+
+  it('parses an optional web session secret and requires it only for HTTP', () => {
+    const secret = 'web-session-secret-that-is-long-enough';
+    const apiConfig = parseEnv({ ...validEnv, WEB_SESSION_SECRET: secret });
+
+    expect(apiConfig.webSessionSecret).toBe(secret);
+    expect(requireWebSessionSecret(apiConfig)).toBe(secret);
+    expect(() => requireWebSessionSecret(parseEnv(validEnv))).toThrow(
+      'WEB_SESSION_SECRET is required',
+    );
+  });
+
+  it('treats a blank web session secret as absent', () => {
+    expect(
+      parseEnv({ ...validEnv, WEB_SESSION_SECRET: '   ' }).webSessionSecret,
+    ).toBeUndefined();
+  });
+
+  it('rejects a web session secret shorter than 32 characters', () => {
+    expect(() =>
+      parseEnv({ ...validEnv, WEB_SESSION_SECRET: 'too-short' }),
+    ).toThrow('WEB_SESSION_SECRET must be at least 32 characters');
+  });
+
+  it('derives the production flag from NODE_ENV', () => {
+    expect(parseEnv(validEnv).isProduction).toBe(false);
+    expect(parseEnv({ ...validEnv, NODE_ENV: 'test' }).isProduction).toBe(false);
+    expect(parseEnv({ ...validEnv, NODE_ENV: 'production' }).isProduction).toBe(
+      true,
+    );
+  });
+
+  it('rejects an unknown NODE_ENV', () => {
+    expect(() => parseEnv({ ...validEnv, NODE_ENV: 'staging' })).toThrow(
+      'NODE_ENV must be one of',
+    );
   });
 
   it('trims the key and model', () => {

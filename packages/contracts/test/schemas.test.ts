@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   apiEnvelopeSchema,
   apiErrorEnvelopeSchema,
+  emptyBodySchema,
   healthDataSchema,
   menuItemDtoSchema,
   menuListDataSchema,
   restaurantDataSchema,
+  sessionStateDataSchema,
   successEnvelopeSchema,
 } from '../src/index.js';
 
@@ -163,5 +165,67 @@ describe('restaurant contract', () => {
         openingHours: [{ day: 'monday', opens: '9:00', closes: '22:00' }],
       }),
     ).toThrow();
+  });
+});
+
+describe('session contract', () => {
+  it('accepts inactive and active session states', () => {
+    expect(
+      sessionStateDataSchema.parse({
+        active: false,
+        startedAt: null,
+        lastActivityAt: null,
+      }),
+    ).toEqual({ active: false, startedAt: null, lastActivityAt: null });
+
+    const active = {
+      active: true,
+      startedAt: '2026-12-12T00:00:00.000Z',
+      lastActivityAt: '2026-12-12T00:05:00.000Z',
+    };
+    expect(sessionStateDataSchema.parse(active)).toEqual(active);
+  });
+
+  it('requires timestamps exactly when a session is active', () => {
+    expect(() =>
+      sessionStateDataSchema.parse({
+        active: true,
+        startedAt: null,
+        lastActivityAt: null,
+      }),
+    ).toThrow();
+
+    expect(() =>
+      sessionStateDataSchema.parse({
+        active: false,
+        startedAt: '2026-12-12T00:00:00.000Z',
+        lastActivityAt: null,
+      }),
+    ).toThrow();
+  });
+
+  it('rejects non-ISO timestamps and internal identifiers', () => {
+    expect(() =>
+      sessionStateDataSchema.parse({
+        active: true,
+        startedAt: 'yesterday',
+        lastActivityAt: '2026-12-12T00:05:00.000Z',
+      }),
+    ).toThrow();
+
+    expect(() =>
+      sessionStateDataSchema.parse({
+        active: true,
+        startedAt: '2026-12-12T00:00:00.000Z',
+        lastActivityAt: '2026-12-12T00:05:00.000Z',
+        sessionId: 'session_00000000-0000-4000-8000-000000000001',
+      }),
+    ).toThrow();
+  });
+
+  it('accepts only an empty session-route body', () => {
+    expect(emptyBodySchema.parse({})).toEqual({});
+    expect(() => emptyBodySchema.parse({ sessionId: 'session_x' })).toThrow();
+    expect(() => emptyBodySchema.parse({ customerId: 'customer_1' })).toThrow();
   });
 });

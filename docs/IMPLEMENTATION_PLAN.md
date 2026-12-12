@@ -4,12 +4,12 @@
 Gemini provider, order approval workflow, interactive terminal, Telegram adapter,
 PostgreSQL persistence, multi-restaurant knowledge management, ingestion,
 restaurant-scoped semantic retrieval, the agent knowledge tool, and the RAG
-evaluation harness. Milestones 1A (documentation and ADRs) and 1B (workspaces,
-contracts, and the read-only HTTP API) are implemented. The customer web app and
-the guest, chat, cart, and order endpoints (Milestones 1C–1G) are not implemented.
-Historical tasks below describe the original plan and may be superseded by
-approved milestone decisions.
-**Version:** 1.7
+evaluation harness. Milestones 1A (documentation and ADRs), 1B (workspaces,
+contracts, and the HTTP API foundation), and 1C (guest identity and sessions) are
+implemented. The customer web app and the chat, cart, and order endpoints
+(Milestones 1D–1G) are not implemented. Historical tasks below describe the
+original plan and may be superseded by approved milestone decisions.
+**Version:** 1.8
 **Date:** 2026-12-12
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
@@ -1454,17 +1454,23 @@ confirmation, the web app, rate limiting, and deployment.
 
 ## 28. Milestone 1C — Guest identity and sessions
 
+**Status:** Implemented (2026-12-12).
+
 **Goal:** Give each browser guest an independent session without accounts.
 
 **Changes:**
 
-- Add a nullable, unique web guest identifier to the customer persistence model
-  and a checked-in migration (ADR-040).
-- Add a web-specific customer-session method analogous to the Telegram mapping;
-  keep the store API session-scoped.
-- Sign and verify the guest cookie; reject missing, malformed, or tampered cookies
-  before the model or services run.
-- Add create/get/reset endpoints for the guest session.
+- Add a nullable, unique web guest identifier (`webGuestId`) to the customer
+  persistence model and a checked-in migration (ADR-040).
+- Add a web-specific customer-session method analogous to the Telegram mapping
+  (`getSessionIdForWebGuest`, plus state and reset methods); keep the store API
+  session-scoped.
+- Sign and verify the guest cookie (`src/http/guest-cookie.ts`) with
+  `WEB_SESSION_SECRET`; reject missing, malformed, tampered, expired, or
+  duplicated cookies before the model or services run.
+- Add create/get/reset endpoints (`POST /api/v1/sessions`,
+  `GET /api/v1/session`, `POST /api/v1/session/reset`) with strict empty bodies so
+  a client cannot supply a session, customer, or restaurant ID.
 - Add cookie-lifecycle, tamper, and isolation tests plus PostgreSQL persistence
   tests.
 

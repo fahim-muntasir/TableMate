@@ -19,10 +19,19 @@ export interface CreateSessionInput {
   readonly customerId?: string | null;
 }
 
+export interface ActiveSessionMetadata {
+  readonly sessionId: string;
+  readonly createdAt: Date;
+  readonly lastActivityAt: Date;
+}
+
 export interface ConversationSessionRepository {
   createSession(input: CreateSessionInput): Promise<StoredSession>;
   findSession(sessionId: string): Promise<StoredSession | null>;
   findActiveSessionIdByCustomer(customerId: string): Promise<string | null>;
+  findActiveSessionMetadataByCustomer(
+    customerId: string,
+  ): Promise<ActiveSessionMetadata | null>;
   appendMessages(sessionId: string, messages: readonly StoredMessage[]): Promise<boolean>;
   replaceMessages(sessionId: string, messages: readonly StoredMessage[]): Promise<boolean>;
   deleteSession(sessionId: string): Promise<boolean>;
@@ -88,6 +97,27 @@ export function createConversationSessionRepository(
         });
 
         return row?.id ?? null;
+      } catch (error) {
+        throw asDatabaseError(error) ?? error;
+      }
+    },
+
+    async findActiveSessionMetadataByCustomer(customerId) {
+      try {
+        const row = await prisma.conversationSession.findFirst({
+          where: { customerId, status: 'ACTIVE' },
+          select: { id: true, createdAt: true, lastActivityAt: true },
+        });
+
+        if (row === null) {
+          return null;
+        }
+
+        return {
+          sessionId: row.id,
+          createdAt: row.createdAt,
+          lastActivityAt: row.lastActivityAt,
+        };
       } catch (error) {
         throw asDatabaseError(error) ?? error;
       }

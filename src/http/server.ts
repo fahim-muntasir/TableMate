@@ -16,20 +16,21 @@ import type {
   RestaurantProfile,
   RestaurantService,
 } from '../services/restaurant.service.js';
+import { envelope } from './envelope.js';
 import { notFoundError, toHttpError } from './errors.js';
+import type { GuestCookieCodec } from './guest-cookie.js';
+import { registerSessionRoutes, type WebGuestSessionService } from './session-routes.js';
 
 const SERVICE_NAME = 'tablemate-api';
 
 export interface HttpDependencies {
   readonly menuService: MenuService;
   readonly restaurantReader: Pick<RestaurantService, 'getProfile'>;
+  readonly webGuestSessions: WebGuestSessionService;
+  readonly guestCookie: GuestCookieCodec;
   /** Trusted tenant from configuration; never read from a request. */
   readonly restaurantId: string;
   readonly logger: Logger;
-}
-
-function envelope<T>(data: T): { readonly ok: true; readonly data: T } {
-  return { ok: true, data };
 }
 
 /**
@@ -82,8 +83,8 @@ function toRestaurantData(profile: RestaurantProfile): RestaurantData {
 }
 
 /**
- * Builds the read-only HTTP adapter. Routes only translate between HTTP and
- * existing services; no business rule or persistence access lives here.
+ * Builds the HTTP adapter. Routes only translate between HTTP and existing
+ * services; no business rule or persistence access lives here.
  */
 export function createHttpServer(deps: HttpDependencies): FastifyInstance {
   const app = fastify({ logger: false, bodyLimit: 16 * 1024 });
@@ -126,6 +127,11 @@ export function createHttpServer(deps: HttpDependencies): FastifyInstance {
       return envelope(menuItemDtoSchema.parse(toMenuItemDto(item)));
     },
   );
+
+  registerSessionRoutes(app, {
+    webGuestSessions: deps.webGuestSessions,
+    guestCookie: deps.guestCookie,
+  });
 
   app.setNotFoundHandler((_request, reply) => {
     const mapped = notFoundError();

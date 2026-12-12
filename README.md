@@ -25,11 +25,12 @@ retrieval and grounded-answer quality with a versioned dataset, deterministic
 checks, and comparable reports. Cart, draft, approval, and order state remain in
 memory. Payment processing is not implemented.
 
-A customer-facing web app over an HTTP API is approved in scope. Milestone 1A
-(documentation and ADRs) and Milestone 1B (npm workspaces, `packages/contracts`,
-and a read-only Fastify API) are implemented. The Next.js web app and the
-guest, chat, cart, and order endpoints are not implemented. The remaining work is
-tracked as Milestones 1C–1G in `docs/IMPLEMENTATION_PLAN.md`, with decisions in
+A customer-facing web app over an HTTP API is approved in scope. Milestones 1A
+(documentation and ADRs), 1B (npm workspaces, `packages/contracts`, and a
+Fastify API foundation), and 1C (signed-cookie guest identity and
+server-side session management) are implemented. The Next.js web app and the
+chat, cart, and order endpoints are not implemented. The remaining work is
+tracked as Milestones 1D–1G in `docs/IMPLEMENTATION_PLAN.md`, with decisions in
 ADR-035–ADR-043.
 
 Implemented; automated test coverage is in place:
@@ -101,11 +102,15 @@ Implemented; automated test coverage is in place:
   `/reset`, per-Telegram-user session mapping, serialized turns, chunked
   replies, and safe Telegram API error handling,
 - npm workspaces with a private `@tablemate/contracts` package containing the
-  shared HTTP envelope, health, menu, and restaurant Zod schemas,
-- a read-only Fastify HTTP adapter (`src/http/`) with a health check and
-  restaurant and menu routes, safe `{ ok, data }` / `{ ok, error }` envelopes,
-  and in-process integration tests. It reuses the shared composition and never
-  exposes Prisma, the agent, or management mutations.
+  shared HTTP envelope, health, menu, restaurant, and session Zod schemas,
+- a Fastify HTTP adapter (`src/http/`) with a health check, restaurant and menu
+  routes, safe `{ ok, data }` / `{ ok, error }` envelopes, and in-process
+  integration tests. It reuses the shared composition and never exposes Prisma,
+  the agent, or management mutations,
+- signed-cookie browser guest identity with an opaque `guest_` identifier kept
+  out of the response body, an HMAC-verified token, `HttpOnly`, `SameSite=Lax`,
+  `Secure` in production, and create/get/reset session routes that resolve the
+  session entirely server-side,
 
 The application persists conversation sessions and messages in PostgreSQL, so
 chat history survives restarts. Cart, draft, approval, and order state remain in
@@ -146,7 +151,8 @@ Then set `GOOGLE_GENERATIVE_AI_API_KEY` and `DATABASE_URL` in `.env`. Never
 commit `.env`; it is ignored by Git. The key and `GEMINI_MODEL` are validated at
 startup and used when the agent makes model requests. `DATABASE_URL` must point
 at a PostgreSQL database the app may migrate. Set `TELEGRAM_BOT_TOKEN` only when
-running the Telegram interface; the terminal interface does not require it.
+running the Telegram interface; the terminal interface does not require it. Set
+`WEB_SESSION_SECRET` (at least 32 characters) only when running the HTTP API.
 
 Create the schema:
 
@@ -195,7 +201,9 @@ silently skipping database tests.
 | `EMBEDDING_MAX_RETRIES` | No | `2` | Bounded SDK retries per embedding batch (0–5). |
 | `EMBEDDING_TIMEOUT_MS` | No | `60000` | Timeout for one embedding batch request in milliseconds. |
 | `DATABASE_URL` | Yes | none | PostgreSQL connection URL used by the app and Prisma CLI. Never commit or log it. |
-| `API_PORT` | No | `3001` | Local port for the read-only HTTP API. |
+| `API_PORT` | No | `3001` | Local port for the HTTP API. |
+| `WEB_SESSION_SECRET` | HTTP only | none | Secret (at least 32 characters) used to sign and verify the browser guest cookie. Never commit or log it. |
+| `NODE_ENV` | No | `development` | One of `development`, `test`, `production`. `production` adds the `Secure` cookie attribute. |
 | `RESTAURANT_ID` | No | `tablemate_bistro` | Trusted knowledge tenant used by the agent tool and the API restaurant route. The model and client cannot choose it. |
 | `TEST_DATABASE_URL` | Tests only | none | Dedicated test database; its name must end in `_test`. |
 | `TELEGRAM_BOT_TOKEN` | Telegram only | none | Bot token from BotFather. Never commit or log it. |
@@ -210,7 +218,7 @@ variable and allowed values, but never prints the supplied values.
 | --- | --- |
 | `npm run dev` | Run the terminal app (`src/index.ts`) directly with `tsx`. |
 | `npm run dev:telegram` | Run the Telegram bot (`src/telegram/main.ts`) with `tsx`. |
-| `npm run dev:api` | Build contracts, then run the read-only HTTP API (`src/http/main.ts`) with `tsx`. |
+| `npm run dev:api` | Build contracts, then run the HTTP API (`src/http/main.ts`) with `tsx`. |
 | `npm run api` | Run the built HTTP API from `dist/http/main.js`. Requires a build first. |
 | `npm run build` | Build contracts, generate Prisma Client, and compile `src/` to `dist/`. |
 | `npm run build:contracts` | Compile `@tablemate/contracts` to its `dist/`. |
@@ -291,13 +299,14 @@ persisted in PostgreSQL. Cart and order state remain in process memory.
 
 The adapter is webhook-compatible: `createTelegramBot` returns a grammY `Bot`,
 and a future webhook host can call `bot.handleUpdate(update)` instead of
-`bot.start()`. The Telegram adapter does not use a web framework. A separate
-customer web channel is approved but not implemented; see Development status.
+`bot.start()`. The Telegram adapter does not use a web framework. The web
+channel's guest identity and session routes are implemented over the HTTP API;
+the Next.js web app is approved but not implemented; see Development status.
 
 ### HTTP API
 
-The read-only API reuses the shared composition and serves authoritative backend
-data over HTTP:
+The API reuses the shared composition and serves authoritative backend data over
+HTTP:
 
 ```bash
 # The restaurant route reads the seeded profile.
@@ -311,6 +320,9 @@ npm run dev:api
 | `GET` | `/api/v1/restaurant` | Public profile for the trusted `RESTAURANT_ID`. |
 | `GET` | `/api/v1/menu` | Available menu items, ordered by category then name. |
 | `GET` | `/api/v1/menu/:itemId` | One item by slug, including unavailable items. |
+| `POST` | `/api/v1/sessions` | Create or resume the caller's guest session and set the guest cookie. |
+| `GET` | `/api/v1/session` | Current guest session state; requires a valid cookie. |
+| `POST` | `/api/v1/session/reset` | Clear the guest's conversation and cart state, then allocate a fresh session. |
 
 Responses are `{ "ok": true, "data": ... }` or
 `{ "ok": false, "error": { "code", "message", "retryable" } }`. Errors are safe:
@@ -320,9 +332,24 @@ a query string cannot select another tenant. `API_PORT` defaults to `3001` and
 the listener binds `127.0.0.1`.
 
 The API process uses `createAppServices`, so it needs the same `.env` as the
-backend (Gemini key and `DATABASE_URL`) even though these read-only routes do not
-call the model. Guest identity, chat, cart, orders, CORS, and rate limiting are
-not implemented yet.
+backend (Gemini key and `DATABASE_URL`) even though these routes do not call the
+model. It also requires `WEB_SESSION_SECRET`; the process fails fast with a safe
+message when it is missing.
+
+#### Guest sessions
+
+A browser guest is identified only by a signed `HttpOnly` cookie (`tm_guest`)
+containing an opaque `guest_` identifier and its issue time. The cookie is
+HMAC-signed with `WEB_SESSION_SECRET`, marked `SameSite=Lax`, `Secure` when
+`NODE_ENV=production`, and expires after 30 days. It never contains a session or
+customer ID. The server verifies the signature on every request and maps the
+guest to one active session; request bodies on the session routes must be empty,
+so a client cannot supply a session, customer, or restaurant ID. The session
+state response is `{ active, startedAt, lastActivityAt }` and exposes no
+identifiers. `POST /api/v1/sessions` always re-issues a fresh cookie; a missing,
+malformed, tampered, or expired cookie is rejected with `401 UNAUTHORIZED`
+(create mints a new guest instead). Chat, cart, and order endpoints, CORS, and
+rate limiting are not implemented yet.
 
 ## RAG evaluation
 
@@ -369,7 +396,10 @@ packages/
 src/
   config/log-level.ts Shared log level names and type
   config/env.ts       Environment loading, Zod validation, typed AppConfig
-  http/server.ts      Read-only Fastify adapter and routes
+  http/server.ts      Fastify adapter, read routes, and safe error mapping
+  http/session-routes.ts Guest session create/get/reset routes
+  http/guest-cookie.ts HMAC-signed HttpOnly guest cookie codec
+  http/envelope.ts    Shared success envelope helper
   http/errors.ts      Safe domain-to-HTTP error mapping
   http/main.ts        HTTP API entry point and graceful shutdown
   db/client.ts        Single Prisma client with the PostgreSQL driver adapter
@@ -383,13 +413,14 @@ src/
   repositories/pgvector.ts Validated vector-literal serialization
   data/menu.ts        Validated, frozen BDT mock menu
   domain/types.ts     Zod schemas and inferred domain types
+  domain/web-guest.ts Opaque browser guest identifier schema
   domain/errors.ts    Domain error taxonomy and safe messages
   domain/knowledge.ts Restaurant, profile, category, and document schemas
   domain/ingestion.ts Ingestion statuses, chunking options, and safe errors
   domain/retrieval.ts Retrieval query/options, metadata allowlist, and safe errors
   services/menu.service.ts Deterministic menu reads and filtering
   services/cart.service.ts Deterministic session-scoped cart operations
-  services/customer-session.service.ts Customer-to-active-session policy
+  services/customer-session.service.ts Telegram/web customer-to-active-session policy
   services/restaurant.service.ts Restaurant profile lifecycle
   services/knowledge.service.ts Restaurant-scoped knowledge lifecycle
   services/chunking.service.ts Deterministic normalization and chunking
@@ -467,10 +498,10 @@ tests/
 `src/generated/prisma` is generated by `prisma generate` and is gitignored. Do
 not edit it by hand.
 
-Planned and approved but not yet implemented: `apps/customer-web`, guest
-identity, chat, cart, order, and confirmation endpoints, CORS, and rate limiting.
-The implemented HTTP routes are read-only. See `docs/ARCHITECTURE.md` and
-ADR-035–ADR-043 in `docs/TECHNICAL_DECISIONS.md`.
+Planned and approved but not yet implemented: `apps/customer-web`, chat, cart,
+order, and confirmation endpoints, CORS, and rate limiting. Guest identity and
+session management over the HTTP API are implemented. See
+`docs/ARCHITECTURE.md` and ADR-035–ADR-043 in `docs/TECHNICAL_DECISIONS.md`.
 
 ## Documentation
 

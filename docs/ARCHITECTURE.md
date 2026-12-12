@@ -11,12 +11,13 @@ profiles, knowledge categories, documents, ingestion state, chunks, and chunk
 vectors are stored in PostgreSQL; chunk vectors use pgvector through parameterized
 SQL. Retrieval is exposed to the agent through `search_restaurant_knowledge` with
 a trusted configured restaurant ID. Cart, draft, approval, and order state remain
-in memory. npm workspaces, the `@tablemate/contracts` package, and a read-only
-Fastify HTTP API are implemented (ADR-035–ADR-039). The Next.js customer web app
-and the guest, chat, cart, and order endpoints are approved in scope but not
-implemented; this document describes that planned interface boundary. Payment
-processing remains future work.
-**Version:** 3.6
+in memory. npm workspaces, the `@tablemate/contracts` package, a Fastify HTTP API,
+and signed-cookie guest identity with server-side session create/get/reset are
+implemented (ADR-035–ADR-040). The Next.js customer web app and the chat, cart,
+and order endpoints are approved in scope but not implemented; this document
+describes that planned interface boundary. Payment processing remains future
+work.
+**Version:** 3.7
 **Date:** 2026-12-12
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -90,9 +91,8 @@ The design therefore separates:
 - **Business services** — menu (including availability and recommendation
   filtering), cart, order lifecycle, and application-owned approval.
 - **Domain model** — types, money rules, state transitions, and errors.
-- **Interfaces** — terminal REPL, Telegram adapter, and a read-only Fastify HTTP
-  adapter over the shared services. The Next.js web app is approved but not
-  implemented.
+- **Interfaces** — terminal REPL, Telegram adapter, and a Fastify HTTP adapter
+  over the shared services. The Next.js web app is approved but not implemented.
 - **Infrastructure** — mock menu data, PostgreSQL conversation persistence
   through Prisma, interface I/O, and logging.
 - **Composition root** — a single entry point that wires everything together.
@@ -145,8 +145,9 @@ flowchart LR
     Renderer --> CartSvc[Cart Service]
 ```
 
-> The web node is approved but not implemented, and the HTTP node currently
-> serves only read-only routes; the remaining nodes are implemented.
+> The web node is approved but not implemented. The HTTP node serves read-only
+> data routes plus guest session create/get/reset; the remaining nodes are
+> implemented.
 
 ### 2.1 External dependencies
 
@@ -161,7 +162,7 @@ flowchart LR
   profiles, knowledge categories, documents, ingestion state, and chunks are
   persisted. Menu, cart, draft, approval, and order state remain in memory.
 - No cache, queue, or external restaurant system. The approved web channel adds
-  Fastify (`fastify@5.12.9`, installed for the read-only HTTP foundation) and
+  Fastify (`fastify@5.12.9`, installed for the HTTP API foundation) and
   Next.js/React (`apps/customer-web`, not installed yet) (ADR-035, ADR-038).
 
 ---
@@ -183,7 +184,7 @@ flowchart TB
         TelegramBot[src/telegram/bot.ts]
         TelegramHandler[src/telegram/message-handler.ts]
         TelegramRegistry[src/telegram/session-registry.ts]
-        HttpApi[src/http/<br/>Fastify read-only API]
+        HttpApi[src/http/<br/>Fastify HTTP API]
         WebApp[apps/customer-web<br/>Next.js app (approved)]
         Logger[src/logging/logger.ts]
     end
@@ -270,13 +271,13 @@ flowchart TB
 | --- | --- | --- |
 | `src/index.ts` | Load config, construct the shared application, wire the terminal REPL, start the terminal interface | Contain business rules or prompt logic |
 | `src/composition.ts` | Construct services, tools, the conversation store, and the Gemini-backed runner once for all interfaces | Start an interface or read terminal/Telegram input |
-| `src/http/` (read-only foundation implemented) | Validate request DTOs with `packages/contracts`, call the existing services, and map results to the `{ ok, data }` / `{ ok, error }` envelope | Import repositories, Prisma, CLI, Telegram, agent, or evaluation code; contain business rules, prices, SQL, or a second confirmation path |
+| `src/http/` (health, menu, restaurant, and guest session routes implemented) | Validate request DTOs with `packages/contracts`, verify the signed guest cookie, call the existing services, and map results to the `{ ok, data }` / `{ ok, error }` envelope | Import repositories, Prisma, CLI, Telegram, agent, or evaluation code; contain business rules, prices, SQL, or a second confirmation path |
 | `apps/customer-web/` (approved, not implemented) | Next.js customer app for menu, chat, cart, and confirmation that consumes the HTTP API | Import `src/`, Prisma, or the agent; compute prices or totals; inject agent output as HTML |
 | `packages/contracts/` (implemented) | Shared Zod envelope/DTO schemas and inferred types for the HTTP contract | Contain business logic, import the backend runtime, or import Node APIs |
 | `src/config/env.ts` | Load `.env`, validate variables with Zod (including `DATABASE_URL`), return typed config | Log secrets or read business state |
 | `src/db/client.ts` | Create one Prisma client with the PostgreSQL driver adapter, verify connectivity, and disconnect on shutdown | Contain business rules or accept a model-supplied URL |
 | `src/db/errors.ts` | Map Prisma failures to safe `DatabaseError`/`UniqueConstraintError` values | Leak SQL, connection strings, or credentials |
-| `src/repositories/customer.repository.ts` | Find or create a customer by Telegram user ID | Contain session or conversation rules |
+| `src/repositories/customer.repository.ts` | Find or create a customer by Telegram user ID or web guest ID | Contain session or conversation rules |
 | `src/repositories/conversation-session.repository.ts` | Persist sessions and ordered messages with transactions and row locking | Contain agent or interface logic |
 | `src/repositories/restaurant.repository.ts` | Persist restaurants and their one-to-one profiles; create/upsert in a transaction | Contain category or document rules |
 | `src/repositories/knowledge.repository.ts` | Persist per-restaurant categories and documents with restaurant-scoped reads, writes, and deletes | Contain agent, interface, or validation policy |
@@ -378,12 +379,13 @@ packages/contracts -> zod only
 - `agent/tools/` must not import `src/cli` or `src/telegram`.
 - `telegram/` must not import `src/cli`, and neither interface may own business
   rules or a second agent.
-- `src/http/` (read-only foundation implemented) must not import `src/cli`,
-  `src/telegram`, `src/agent`, repositories, Prisma, or `evaluation/`. It
-  validates DTOs with `packages/contracts`, calls a service, and maps the result
-  to the HTTP envelope. It contains no business rules, no SQL, and no second
-  confirmation path. The tenant comes from trusted configuration, never from a
-  request.
+- `src/http/` (health, menu, restaurant, and guest session routes implemented)
+  must not import `src/cli`, `src/telegram`, `src/agent`, repositories, Prisma, or
+  `evaluation/`. It validates DTOs with `packages/contracts`, verifies the signed
+  guest cookie, calls a service, and maps the result to the HTTP envelope. It
+  contains no business rules, no SQL, and no second confirmation path. The tenant
+  comes from trusted configuration, never from a request; guest identity comes
+  only from the cookie, never from the body or query string.
 - `apps/customer-web/` (approved, not implemented) must not import `src/`,
   Prisma, or the agent. It imports shared DTO types only from `packages/contracts`
   and treats all values from the API as untrusted input.
@@ -806,7 +808,7 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 | --- | --- | --- | --- |
 | Conversation history | `ConversationSessionStore` (`ModelMessage[]`) | Conversation session | PostgreSQL via Prisma |
 | Customer identity | `Customer` table / `CustomerRepository` | Customer | PostgreSQL via Prisma |
-| Web guest identity | Signed HttpOnly cookie plus guest-to-session binding (approved, not implemented) | Guest cookie lifetime | Cookie plus PostgreSQL (planned) |
+| Web guest identity | Signed HttpOnly cookie plus guest-to-session binding (implemented) | Guest cookie lifetime | Cookie plus PostgreSQL |
 | Business session | Application-owned services | Process | None |
 | Cart | `CartService` session-keyed in-memory map | Customer session | None |
 | Orders | `OrderService` map keyed by order ID | Session-scoped access | In-memory only |
@@ -841,12 +843,11 @@ The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
   the old cart, deletes the old session and history, allocates a fresh session,
   and rebinds the user. Historical order objects stay in process memory but become
   unreachable from the new session.
-- The approved web interface (not implemented) resolves a browser guest from a
-  signed HttpOnly cookie to an independent session through a web-specific
-  customer-session method. Neither the client nor the model chooses the session,
-  and turns from one guest are serialized across HTTP requests. Sessions are not
-  portable across channels: a web session cannot be continued on Telegram or the
-  terminal.
+- The web interface resolves a browser guest from a signed HttpOnly cookie to an
+  independent session through a web-specific customer-session method. Neither the
+  client nor the model chooses the session, and turns from one guest must be
+  serialized across HTTP requests. Sessions are not portable across channels: a
+  web session cannot be continued on Telegram or the terminal.
 - The database enforces at most one `ACTIVE` session per customer with a partial
   unique index. Concurrent first messages from the same customer race to create
   a session; the loser re-reads the winner instead of creating a duplicate.
@@ -1476,10 +1477,10 @@ Boundaries:
 - Conversation persistence is asynchronous. Message appends run in a Prisma
   transaction that locks the session row and allocates sequences atomically.
   The partial unique index resolves concurrent active-session creation.
-- The planned guest-enabled HTTP API must serialize turns per guest session
-  across requests. Business state stays in one process, so the API must run as a
-  single long-lived instance; serverless and horizontally scaled deployment are
-  not allowed without a new decision.
+- The guest-enabled HTTP API must serialize turns per guest session across
+  requests. Business state stays in one process, so the API must run as a single
+  long-lived instance; serverless and horizontally scaled deployment are not
+  allowed without a new decision.
 - Do not rely on timing or `setTimeout` for correctness.
 
 ---
@@ -1497,7 +1498,9 @@ Configuration is loaded once at startup and validated with Zod.
 | `EMBEDDING_TIMEOUT_MS` | No | `60000` | Timeout for one embedding batch request |
 | `DATABASE_URL` | Yes | none | PostgreSQL connection URL for application persistence |
 | `API_PORT` | No | `3001` | HTTP API listen port (binds `127.0.0.1`) |
+| `NODE_ENV` | No | `development` | `development`, `test`, or `production`; production adds the `Secure` cookie attribute |
 | `RESTAURANT_ID` | No | `tablemate_bistro` | Trusted knowledge tenant for agent retrieval and the API restaurant route; never model or client supplied |
+| `WEB_SESSION_SECRET` | HTTP API only | none | At least 32 characters; signs and verifies the guest cookie |
 | `TEST_DATABASE_URL` | Tests only | none | Dedicated test database; its name must end in `_test` |
 | `TELEGRAM_BOT_TOKEN` | Telegram only | none | Bot token; validated as optional and required by the Telegram entry point |
 | `LOG_LEVEL` | No | `info` | Log verbosity |
@@ -1508,7 +1511,6 @@ proposed and must be confirmed at implementation time):
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `WEB_ORIGIN` | Yes for HTTP | none | Allowed browser origin for origin/CSRF checks |
-| `WEB_SESSION_SECRET` | Yes for HTTP | none | Secret used to sign and verify the guest cookie |
 | `NEXT_PUBLIC_API_BASE_URL` | Yes for the web build | none | Browser-visible API base URL |
 
 Rules:
@@ -1590,8 +1592,11 @@ TableMate-agent/
     index.ts
     knowledge-ingest.ts         # management-plane ingestion CLI
     composition.ts
-    http/                       # Fastify read-only HTTP adapter (implemented)
+    http/                       # Fastify HTTP adapter (implemented)
       server.ts
+      session-routes.ts         # guest session create/get/reset
+      guest-cookie.ts           # signed HttpOnly guest cookie codec
+      envelope.ts
       errors.ts
       main.ts
     config/env.ts
@@ -1599,7 +1604,7 @@ TableMate-agent/
     db/{client,errors}.ts
     repositories/{customer,conversation-session,restaurant,knowledge,knowledge-ingestion,knowledge-retrieval}.repository.ts
     repositories/pgvector.ts    # validated vector literal serializer
-    domain/{types,errors,knowledge,ingestion,retrieval}.ts
+    domain/{types,errors,knowledge,ingestion,retrieval,web-guest}.ts
     data/menu.ts
     services/{menu,cart,order,order-approval,customer-session,restaurant,knowledge,chunking,embedding,knowledge-ingestion,knowledge-retrieval}.service.ts
     services/order-approval-workflow.ts
@@ -1680,7 +1685,7 @@ The following capabilities were verified in installed `ai@7.0.179` and
   remains functional. Evaluation tests use `MockLanguageModelV4`; no live judge
   call is required.
 - Vitest `5.1.1` runs on Node `v22.23.1` with TypeScript `7.0.2`.
-- Fastify `5.12.9` is installed for the read-only HTTP foundation. Next.js,
+- Fastify `5.12.9` is installed for the HTTP API foundation. Next.js,
   React, and `apps/customer-web` are not installed or version-verified; their
   versions are pinned at implementation time (ADR-035, ADR-038, ADR-039). Do not
   describe them as installed.

@@ -3,10 +3,11 @@
 **Status:** Milestones 05–13 and 17–19 implemented plus PostgreSQL conversation
 persistence, restaurant knowledge, ingestion, retrieval, the agent knowledge tool,
 and the RAG evaluation harness. Milestone 1B implements the workspace, contracts,
-and read-only HTTP foundation; the web app and guest/chat/cart/order endpoints
+and HTTP foundation; Milestone 1C implements signed-cookie guest identity and
+server-side session create/get/reset. The web app and chat/cart/order endpoints
 remain unimplemented (ADR-035–ADR-043). Individual ADR statuses are listed in the
 decision index.
-**Version:** 1.8
+**Version:** 1.9
 **Date:** 2026-12-12
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -74,7 +75,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-037 | No Turborepo or task orchestrator | Accepted (approved 2026-12-12) |
 | ADR-038 | Fastify as the backend HTTP adapter | Implemented (1B, read-only routes) |
 | ADR-039 | `packages/contracts` for shared HTTP DTO schemas | Implemented (1B) |
-| ADR-040 | Guest identity via a signed HttpOnly cookie; no accounts | Accepted (approved 2026-12-12; implementation pending) |
+| ADR-040 | Guest identity via a signed HttpOnly cookie; no accounts | Accepted (approved 2026-12-12; implemented 2026-12-12) |
 | ADR-041 | `tablemate_bistro` is the only web restaurant this milestone | Accepted (approved 2026-12-12) |
 | ADR-042 | Non-streaming HTTP request/response initially | Accepted (approved 2026-12-12) |
 | ADR-043 | Order confirmation stays inside the existing runner workflow | Accepted (approved 2026-12-12) |
@@ -1582,7 +1583,8 @@ runtime.
 
 ## 46. ADR-040 — Guest identity via a signed HttpOnly cookie; no accounts
 
-**Status.** Accepted by the human owner on 2026-12-12; implementation pending.
+**Status.** Accepted by the human owner on 2026-12-12; implemented on
+2026-12-12.
 
 **Context.** The web app needs stable per-browser sessions without adding user
 accounts, authentication, or stored profiles (PRD N-05). The internal
@@ -1607,7 +1609,10 @@ services run. No email, name, phone, address, or payment data is stored.
 **Consequences.**
 
 - Clearing cookies starts a new guest session.
-- Cookie signing introduces one secret, `WEB_SESSION_SECRET` (planned).
+- Cookie signing introduces one secret, `WEB_SESSION_SECRET` (implemented).
+- The guest token is `v1.<guestId>.<iat>.<mac>` with an HMAC-SHA256 signature,
+  a 30-day server-enforced lifetime, 60 seconds of future-clock tolerance, and a
+  strict four-part parse; `Secure` is added when `NODE_ENV=production`.
 - Accounts and cross-device resume remain future decisions.
 
 ---

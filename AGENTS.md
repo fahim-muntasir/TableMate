@@ -1,6 +1,6 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 01–13 and 17–19 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, the read-only agent knowledge tool, an isolated RAG evaluation harness, and Milestone 1B (npm workspaces, shared HTTP contracts, and a read-only Fastify HTTP API); payments remain unimplemented.**
+> **Status: Milestones 01–13 and 17–19 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, the read-only agent knowledge tool, an isolated RAG evaluation harness, Milestone 1B (npm workspaces, shared HTTP contracts, and a Fastify HTTP API), and Milestone 1C (signed-cookie guest identity and server-side session management); payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
@@ -11,10 +11,11 @@
 > `search_restaurant_knowledge` agent tool, and a repeatable RAG evaluation
 > harness are implemented. Retrieval uses a trusted configured restaurant and
 > retrieved text is untrusted reference data. npm workspaces, the
-> `@tablemate/contracts` package, and a read-only Fastify HTTP API for health,
-> restaurant, and menu reads are implemented (ADR-035–ADR-039). The Next.js web
-> app and the guest, chat, cart, and order endpoints remain approved but
-> unimplemented. Payment processing remains unimplemented.
+> `@tablemate/contracts` package, a Fastify HTTP API for health, restaurant, and
+> menu reads, and signed-cookie guest identity with server-side session
+> create/get/reset are implemented (ADR-035–ADR-040). The Next.js web app and the
+> chat, cart, and order endpoints remain approved but unimplemented. Payment
+> processing remains unimplemented.
 > Do not start later tasks without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
@@ -59,7 +60,7 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after the Milestone 1B HTTP foundation (2026-12-12):
+Verified after the Milestone 1C guest identity foundation (2026-12-12):
 
 - `package.json` is ESM (`"type": "module"`) with npm workspaces
   (`packages/*`, `apps/*`) and scripts for `dev`, `dev:telegram`, `dev:api`,
@@ -74,7 +75,8 @@ Verified after the Milestone 1B HTTP foundation (2026-12-12):
   `vitest@5.1.1`. An npm override pins `effect@3.22.6` for a clean audit.
   The private `@tablemate/contracts` workspace package compiles to `dist/` and
   is consumed by the backend and the future web app.
-- `prisma/schema.prisma` defines `Customer`, `ConversationSession`,
+- `prisma/schema.prisma` defines `Customer` with nullable unique
+  `telegramUserId` and `webGuestId` identity columns, `ConversationSession`,
   `ConversationMessage`, `SessionStatus`, and `MessageRole`, plus
   `Restaurant`, `RestaurantProfile`, `KnowledgeCategory`,
   `KnowledgeDocument`, `KnowledgeDocumentStatus`,
@@ -86,12 +88,15 @@ Verified after the Milestone 1B HTTP foundation (2026-12-12):
   adds the knowledge tables, indexes, and the composite category foreign key.
   `prisma/migrations/20261208000000_add_knowledge_ingestion/migration.sql`
   enables pgvector, adds ingestion and chunk tables, composite foreign keys, and
-  the HNSW cosine index. `prisma7.config.ts` supplies the datasource URL and the
-  `db:seed` command to the Prisma CLI.
+  the HNSW cosine index.
+  `prisma/migrations/20261212000000_add_web_guest_identity/migration.sql` adds the
+  nullable unique `webGuestId` column. `prisma7.config.ts` supplies the
+  datasource URL and the `db:seed` command to the Prisma CLI.
 - `src/` contains foundation modules (`config/log-level.ts`, `config/env.ts`,
   `logging/logger.ts`, `index.ts`), the shared composition factory
   (`composition.ts`), the database client and safe error mapping (`db/`),
   repositories (`repositories/`), the domain model (`domain/types.ts`), the
+  web-guest identifier schema (`domain/web-guest.ts`), the
   knowledge schemas (`domain/knowledge.ts`), the error taxonomy
   (`domain/errors.ts`), the validated mock menu (`data/menu.ts`), the
   deterministic menu service (`services/menu.service.ts`), cart and order
@@ -127,14 +132,17 @@ Verified after the Milestone 1B HTTP foundation (2026-12-12):
   demo restaurants, their profiles, categories, and documents. Seeding is
   idempotent and separate from prompts and production logic.
 - `packages/contracts/` is the private `@tablemate/contracts` workspace with the
-  HTTP envelope, health, menu, and restaurant Zod schemas plus inferred types. It
-  compiles to `dist/` and imports only Zod. `src/http/` is a read-only Fastify
-  adapter (`server.ts`, `errors.ts`, `main.ts`) exposing `GET /health`,
-  `GET /api/v1/restaurant`, `GET /api/v1/menu`, and `GET /api/v1/menu/:itemId`.
-  The restaurant tenant and port come from trusted configuration; the adapter
+  HTTP envelope, health, menu, restaurant, and session Zod schemas plus inferred
+  types. It compiles to `dist/` and imports only Zod. `src/http/` is a Fastify
+  adapter (`server.ts`, `session-routes.ts`, `guest-cookie.ts`, `envelope.ts`,
+  `errors.ts`, `main.ts`) exposing `GET /health`, `GET /api/v1/restaurant`,
+  `GET /api/v1/menu`, `GET /api/v1/menu/:itemId`, `POST /api/v1/sessions`,
+  `GET /api/v1/session`, and `POST /api/v1/session/reset`. The restaurant tenant
+  and port come from trusted configuration; the guest cookie is HMAC-signed with
+  `WEB_SESSION_SECRET`, is `HttpOnly` with `SameSite=Lax` (plus `Secure` in
+  production), and carries only an opaque `guest_` identifier. The adapter
   imports no repositories, Prisma, CLI, Telegram, agent, or evaluation code.
-  Guest identity, chat, cart, orders, CORS, rate limiting, and the web app remain
-  unimplemented.
+  Chat, cart, orders, CORS, rate limiting, and the web app remain unimplemented.
 - `tests/` contains foundation unit tests for configuration and logging, plus
   domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
   conversation-session, cart, order, and approval tests. CLI tests inject
@@ -170,15 +178,20 @@ Verified after the Milestone 1B HTTP foundation (2026-12-12):
   Milestone 1B adds prototype-free contracts tests (strict schemas and boundary
   scans), a contract/domain drift test, HTTP boundary scans, and in-process
   Fastify `inject` integration tests for the health, menu, restaurant, and error
-  envelopes. Database test files run serially because they share one test
-  database.
+  envelopes. Milestone 1C adds guest-cookie codec tests (signature, tamper,
+  duplicate, expiry, clock skew, attributes), web-guest session unit and HTTP
+  integration tests (creation, resume, reset, isolation, client-supplied
+  identity rejection), PostgreSQL `webGuestId` identity and concurrency tests,
+  and `WEB_SESSION_SECRET`/`NODE_ENV` configuration tests. Database test files
+  run serially because they share one test database.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`. It
   includes `src/`, `tests/`, `evaluation/`, `prisma/`, `prisma7.config.ts`, and
   `vitest.config.ts`. `tsconfig.build.json` emits `dist/` from `src/`.
 - `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`,
   `EMBEDDING_MODEL`, `EMBEDDING_MAX_RETRIES`, `EMBEDDING_TIMEOUT_MS`,
-  `DATABASE_URL`, `RESTAURANT_ID`, `TEST_DATABASE_URL` (tests only),
-  `TELEGRAM_BOT_TOKEN` (Telegram only), and `LOG_LEVEL`.
+  `DATABASE_URL`, `API_PORT`, `RESTAURANT_ID`, `WEB_SESSION_SECRET` (HTTP only),
+  `NODE_ENV`, `TEST_DATABASE_URL` (tests only), `TELEGRAM_BOT_TOKEN` (Telegram
+  only), and `LOG_LEVEL`.
 - Generated Prisma Client lives in `src/generated/prisma` and is gitignored.
   `typecheck`, `build`, and `postinstall` run `prisma generate`.
 - The repository is a git repository. A local `.env` exists and is ignored;
@@ -298,7 +311,7 @@ packages/
     package.json
     tsconfig.json              Build configuration (emits dist/)
     tsconfig.test.json         Test typecheck configuration
-    src/{envelope,health,menu,restaurant,index}.ts
+    src/{envelope,health,menu,restaurant,session,index}.ts
     test/                      Strict-schema and boundary tests
 prisma/
   schema.prisma                Conversation, knowledge, ingestion, chunk models
@@ -311,7 +324,10 @@ src/
   knowledge-ingest.ts          Management-plane ingestion CLI
   composition.ts               Shared service/tool/runner construction
   http/
-    server.ts                  Fastify adapter and read-only routes
+    server.ts                  Fastify adapter and read-only data routes
+    session-routes.ts          Guest session create/get/reset routes
+    guest-cookie.ts            HMAC-signed HttpOnly guest cookie codec
+    envelope.ts                Shared success envelope helper
     errors.ts                  Safe domain-to-HTTP error mapping
     main.ts                    HTTP entry point and graceful shutdown
   config/
@@ -417,9 +433,9 @@ apps/
   customer-web/                Next.js customer web app (approved, not implemented)
 ```
 
-The `src/http/` routes implemented so far are read-only. Guest identity, chat,
-cart, orders, CORS, rate limiting, and the web app arrive in later approved
-milestones.
+The `src/http/` routes implemented so far are read-only plus guest session
+create/get/reset. Chat, cart, orders, CORS, rate limiting, and the web app arrive
+in later approved milestones.
 
 Dependency direction:
 
@@ -486,13 +502,16 @@ Rules:
   `src/telegram/main.ts` are the only entry points that start an interface.
 - `src/telegram/` must not import `src/cli`; every interface calls the same runner
   and services.
-- `src/http/` (read-only foundation implemented) must remain a thin adapter: it
-  validates request DTOs with `packages/contracts`, calls a service, and maps
-  results to the HTTP envelope. It must not import repositories, Prisma, `src/cli`,
-  `src/telegram`, `src/agent`, or `evaluation/`, read `process.env` outside
-  `config`, or contain business rules, prices, SQL, or a second confirmation path.
-  The restaurant tenant comes from trusted configuration, never from a request.
-  Guest identity, chat, cart, orders, CORS, and rate limiting arrive later.
+- `src/http/` (read-only foundation and guest session routes implemented) must
+  remain a thin adapter: it validates request DTOs with `packages/contracts`,
+  calls a service, and maps results to the HTTP envelope. It must not import
+  repositories, Prisma, `src/cli`, `src/telegram`, `src/agent`, or `evaluation/`,
+  read `process.env` outside `config`, or contain business rules, prices, SQL, or
+  a second confirmation path. The restaurant tenant comes from trusted
+  configuration, never from a request. Guest identity is resolved only from the
+  signed `HttpOnly` cookie; the cookie carries an opaque `guest_` identifier,
+  never a session or customer ID, and request bodies on session routes must be
+  empty. Chat, cart, orders, CORS, and rate limiting arrive later.
 - `apps/customer-web` (approved, not implemented) must import shared DTO types
   only from `packages/contracts`. It must not import `src/`, Prisma, or the agent,
   and it must never compute prices or totals.
@@ -607,11 +626,14 @@ multi-agent frameworks to the MVP.
   These tests must not require a database, provider key, or live call. Live
   retrieval/agent/judge runs stay behind explicit flags and are never part of
   `npm test`.
-- The read-only HTTP API has in-process `inject` tests for the envelope, menu,
-  restaurant, and safe errors. The guest-enabled API still needs integration tests
-  for the cookie-identity lifecycle, guest isolation, per-session turn
-  serialization, foreign identifiers, rate limits, and origin rejection, using an
-  injected runner and mock model rather than a live provider.
+- The HTTP API has in-process `inject` tests for the envelope, menu, restaurant,
+  safe errors, and the guest session lifecycle: cookie signing and attributes,
+  missing/malformed/tampered/expired cookie rejection, guest isolation, resume,
+  reset, client-supplied identity rejection, and PostgreSQL `webGuestId`
+  persistence with a duplicate-identity race. The guest-enabled chat/cart/order
+  API still needs integration tests for per-session turn serialization, foreign
+  identifiers, rate limits, and origin rejection, using an injected runner and
+  mock model rather than a live provider.
 - The customer web app (approved, not implemented) needs its own test setup and
   component tests for menu, chat, cart, and confirmation rendering. Tests must not
   require a live Gemini key, a real browser, or a database in `npm test`, must not
@@ -918,7 +940,7 @@ Implemented scripts:
 ```bash
 npm run dev          # tsx src/index.ts (terminal)
 npm run dev:telegram # tsx src/telegram/main.ts (Telegram long polling)
-npm run dev:api      # build contracts, then tsx src/http/main.ts (read-only API)
+npm run dev:api      # build contracts, then tsx src/http/main.ts (HTTP API)
 npm run api          # node dist/http/main.js (built API)
 npm run build        # build contracts + prisma generate + tsc -p tsconfig.build.json
 npm run build:contracts # compile @tablemate/contracts to its dist/
@@ -951,20 +973,22 @@ EMBEDDING_MAX_RETRIES=2      # optional; 0-5, SDK retries per embedding batch
 EMBEDDING_TIMEOUT_MS=60000   # optional; one batch request timeout
 DATABASE_URL=postgresql://... # required; never commit or print
 API_PORT=3001                # optional; HTTP API listener port, defaults to 3001
+NODE_ENV=development         # optional; development | test | production; production adds Secure cookies
 RESTAURANT_ID=tablemate_bistro # optional; trusted knowledge tenant for agent retrieval and the API restaurant route
+WEB_SESSION_SECRET=...       # HTTP API only; >=32 characters; signs the guest cookie; never commit
 TEST_DATABASE_URL=postgresql://... # tests only; database name must end in _test
 TELEGRAM_BOT_TOKEN=...       # optional; required only by the Telegram interface
 LOG_LEVEL=info               # debug | info | warn | error
 ```
 
-These scripts and variables are implemented and verified as of the Milestone 1B
-HTTP foundation. Live evaluation reuses `DATABASE_URL`,
+These scripts and variables are implemented and verified as of the Milestone 1C
+guest identity foundation. Live evaluation reuses `DATABASE_URL`,
 `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`, and `EMBEDDING_MODEL`; it adds no
 new variable or dependency. Do not add scripts, dependencies, or coverage
 tooling without approval.
 
-Later web-channel milestones will add `WEB_ORIGIN`, `WEB_SESSION_SECRET`, and
-`NEXT_PUBLIC_API_BASE_URL`, plus the remaining chat, cart, order, guest, and web
+Later web-channel milestones will add `WEB_ORIGIN` and
+`NEXT_PUBLIC_API_BASE_URL`, plus the remaining chat, cart, order, and web
 scripts. Those names and their exact semantics are not implemented or verified;
 confirm them at implementation time and do not add them to `.env.example`,
 scripts, or source until their milestone.

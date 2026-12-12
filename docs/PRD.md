@@ -5,13 +5,13 @@ deterministic menu, cart, order, approval, CLI, Telegram adapter, full MVP
 integration coverage, PostgreSQL conversation persistence, the multi-restaurant
 knowledge management base, RAG ingestion, a restaurant-scoped semantic retrieval
 service, the agent `search_restaurant_knowledge` tool, and an isolated RAG
-evaluation harness complete. Milestones 1A and 1B are implemented: npm
-workspaces, shared HTTP contracts, and a read-only Fastify API for health,
-restaurant, and menu reads. The customer web app and the guest, chat, cart, and
-order endpoints remain approved but unimplemented (2026-12-12 scope amendment;
-see FR-15, FR-16, and the milestones in `docs/IMPLEMENTATION_PLAN.md`). Payment
-processing remains out of scope.
-**Version:** 1.9
+evaluation harness complete. Milestones 1A, 1B, and 1C are implemented: npm
+workspaces, shared HTTP contracts, a Fastify API for health, restaurant, and menu
+reads, and signed-cookie guest identity with server-side session create/get/reset.
+The customer web app and the chat, cart, and order endpoints remain approved but
+unimplemented (2026-12-12 scope amendment; see FR-15, FR-16, and the milestones in
+`docs/IMPLEMENTATION_PLAN.md`). Payment processing remains out of scope.
+**Version:** 1.10
 **Date:** 2026-12-12
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
@@ -46,9 +46,9 @@ independent session per customer, mock menu data, PostgreSQL-persisted
 conversation history and
 restaurant knowledge management data, in-memory business state, one agent, and no
 payment processing. A customer-facing web app is approved to grow the same
-backend behind an HTTP API; its read-only HTTP foundation is implemented, while
-the web app and guest, chat, cart, and order endpoints remain in the planned
-milestones.
+backend behind an HTTP API; its guest identity and session foundation is
+implemented, while the web app and chat, cart, and order endpoints remain in the
+planned milestones.
 
 ---
 
@@ -167,12 +167,13 @@ administrators are not users of the MVP.
   implemented.
 - An HTTP API adapter in `src/http/` (Fastify) exposing the same runner and
   deterministic services to the web app. Session identity comes only from the
-  guest cookie; the client cannot supply session, tenant, price, total, or
-  confirmation fields (FR-16). The read-only health, restaurant, and menu routes
-  are implemented; guest, chat, cart, and order routes are not yet implemented.
+  signed guest cookie; the client cannot supply session, tenant, price, total, or
+  confirmation fields (FR-16). The health, restaurant, menu, and guest session
+  create/get/reset routes are implemented; chat, cart, and order routes are not
+  yet implemented.
 - Shared HTTP DTO schemas in `packages/contracts`, used by both the API and the
-  web app (ADR-039). Implemented for the read-only routes; later milestones add
-  the guest, chat, cart, and order DTOs.
+  web app (ADR-039). Implemented for the read-only routes and guest session state;
+  later milestones add the chat, cart, and order DTOs.
 - Structured logging to stderr and chat output to stdout.
 - Vitest unit, integration, tool, agent, security, CLI, HTTP, and web tests.
 - Documentation for setup, architecture, decisions, and testing.
@@ -528,8 +529,10 @@ them.
 - FR-16.7: The order confirmation state machine remains inside the existing
   runner/approval workflow. There must be no separate confirmation endpoint and
   no client-supplied confirmation token (ADR-043).
-- FR-16.8: Implementation is deferred to the approved milestones; this requirement
-  defines the contract, not an implemented endpoint set.
+- FR-16.8: Guest identity and session create/get/reset are implemented (Milestone
+  1C). Chat, cart, order, and confirmation endpoints remain deferred to the
+  approved milestones; this requirement defines the contract, not the complete
+  implemented endpoint set.
 
 ---
 

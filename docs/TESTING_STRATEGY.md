@@ -3,11 +3,12 @@
 **Status:** Approved; Milestones 05–13 agent, session, cart, order approval,
 interactive CLI, Telegram, and PostgreSQL persistence tests are implemented,
 along with knowledge management, ingestion, semantic retrieval, agent
-knowledge-tool, and RAG evaluation tests. The read-only HTTP API foundation tests
-(envelope, menu, restaurant, errors, contract drift, and boundaries) are
-implemented in-process. Guest, chat, cart, order, web-security, and customer web
-test layers are specified but not implemented.
-**Version:** 2.1
+knowledge-tool, and RAG evaluation tests. The HTTP API tests (envelope, menu,
+restaurant, errors, contract drift, boundaries, and guest identity/session
+lifecycle) are implemented in-process, including PostgreSQL `webGuestId`
+persistence tests. Chat, cart, order, web-security, and customer web test layers
+are specified but not implemented.
+**Version:** 2.2
 **Date:** 2026-12-12
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -70,9 +71,10 @@ agent in security tests. That redundancy is intentional for the critical path.
   `_test`. Database test files run serially because they share one database.
 - **Network:** no test may make a network call except to the local PostgreSQL test
   database. Live evaluations, if added later, are opt-in and skipped by default.
-- **HTTP API (read-only foundation implemented):** Fastify `inject` runs requests
-  in-process with injected services. No live provider, port binding, or per-test
-  database connection is used. Guest identity and chat tests will inject the
+- **HTTP API (foundation and guest sessions implemented):** Fastify `inject` runs
+  requests in-process with injected services. No live provider, port binding, or
+  per-test database connection is used for the HTTP suite; the separate
+  PostgreSQL identity suite uses the `_test` database. Chat tests will inject the
   runner and a mock model when those endpoints land.
 - **Web app (approved, not implemented):** its own test runner configuration under
   `apps/customer-web`. Component tests use fixtures or a mock API, never a live
@@ -187,8 +189,11 @@ approved and installed.
 | `tests/evaluation/adapters.test.ts` | chunk mapping, call recording, failure recording, deduplication, in-memory session isolation, validation, and clearing |
 | `tests/evaluation/judge.test.ts` | structured advisory scores, safe judge failures, missing-question errors, and summaries that never treat failed calls as perfect |
 | `tests/evaluation/run.test.ts` | CLI defaults, numeric/string flags, live opt-in, help, dry-run seed validation, unknown tenant, and invalid combinations |
-| `tests/integration/http/*.test.ts` | health identity, menu list/item projection, stock-quantity exclusion, unavailable detail, invalid/unknown IDs, restaurant projection without persistence metadata, trusted tenant selection, safe 500 mapping, and not-found envelopes |
-| `tests/unit/http/boundaries.test.ts` | adapter file set, forbidden persistence/CLI/Telegram/agent imports, composition isolation, and no direct `process.env` |
+| `tests/integration/http/*.test.ts` | health identity, menu list/item projection, stock-quantity exclusion, unavailable detail, invalid/unknown IDs, restaurant projection without persistence metadata, trusted tenant selection, safe 500 mapping, not-found envelopes, and guest session create/resume/reset/state, cookie attributes, and client-supplied-identity rejection |
+| `tests/integration/db/web-guest-identity.integration.test.ts` | nullable unique `webGuestId`, preserved one-active-session index, duplicate rejection, Telegram/web independence, concurrent first requests, unknown guest, ISO state timestamps, and reset isolation |
+| `tests/unit/http/guest-cookie.test.ts` | minted identifier format, signature round-trip, wrong secret, tampered payload/signature, malformed/duplicate cookies, expiry, clock skew, safe attributes, and invalid-identifier refusal |
+| `tests/unit/services/web-guest-session.test.ts` | create/reuse, guest isolation, concurrent creation, invalid identifier rejection, inactive read without writes, state timestamps, reset behavior, Telegram independence, and lost-race re-read |
+| `tests/unit/http/boundaries.test.ts` | adapter file set, forbidden persistence/CLI/Telegram/agent imports, composition isolation, no direct `process.env`, and no session/customer ID in the cookie module |
 | `tests/unit/contracts/drift.test.ts` | menu categories, dietary tags, allergens, preference tags, currency, and weekdays match the backend domain |
 | `packages/contracts/test/*.test.ts` | strict success/error envelopes, public DTOs excluding stock quantities and internal fields, malformed codes, and package import boundaries |
 
@@ -615,26 +620,31 @@ foreign-tenant leakage are covered by deterministic synthetic fixtures in
 production seed or the evaluation dataset. Live evaluation is opt-in and is
 never part of `npm test`.
 
-### 7.11 HTTP API integration (read-only foundation implemented)
+### 7.11 HTTP API integration (foundation and guest sessions implemented)
 
 Directory: `tests/integration/http/`. Tests call the Fastify adapter in-process
 with `app.inject` and injected services. The implemented suite covers the success
 and error envelopes, health identity, menu list and item projection, exclusion of
 stock quantities, unavailable-item detail, safe validation and not-found mapping,
 restaurant profile projection without persistence metadata, tenant selection from
-trusted configuration, and the not-found handler. `tests/unit/http/` scans the
-adapter's import boundaries, `tests/unit/contracts/` checks schema drift against
-the domain, and `packages/contracts/test/` checks strict schemas and package
-boundaries. No HTTP test calls a live provider, binds a port, or opens a
-per-test database connection.
+trusted configuration, the not-found handler, and the guest session lifecycle:
+cookie creation and attributes, resume, state read, reset, isolation, empty-body
+enforcement, and rejection of missing, malformed, tampered, expired, and
+duplicated cookies. `tests/unit/http/` scans the adapter's import boundaries,
+`tests/unit/contracts/` checks schema drift against the domain, and
+`packages/contracts/test/` checks strict schemas and package boundaries. The
+PostgreSQL suite in `tests/integration/db/web-guest-identity.integration.test.ts`
+proves the nullable unique `webGuestId` column, duplicate rejection, concurrent
+first-request behavior, and reset persistence. No HTTP test calls a live provider,
+binds a port, or opens a per-test database connection.
 
 The following coverage is required when the corresponding later endpoints land:
 
 | Area | Cases |
 | --- | --- |
 | Envelope | success `{ ok, data }`, domain error `{ ok, error }`, unexpected error mapped to a safe code |
-| Identity | first request issues a signed cookie, valid cookie resumes the session, missing/malformed/tampered cookie rejected before the model or services |
-| Isolation | two cookie identities have isolated sessions, carts, drafts, and orders; a foreign order ID returns not found |
+| Identity (implemented) | first request issues a signed cookie, valid cookie resumes the session, missing/malformed/tampered/expired cookie rejected before the model or services |
+| Isolation (sessions implemented; carts/orders pending) | two cookie identities have isolated sessions; carts, drafts, and orders stay isolated when those endpoints land; a foreign order ID returns not found |
 | Serialization | concurrent turns for one guest do not interleave cart mutations |
 | Input | client-supplied session/tenant/price/total/confirmation fields rejected; body and turn length bounded |
 | Origin and limits | disallowed origin rejected for state-changing requests; per-guest and per-IP rate limits enforced |
@@ -893,8 +903,8 @@ it or document why.
 | FR-12 terminal | render tests, REPL tests |
 | SEC-01..18 | security suite, logger tests, config tests, PostgreSQL persistence tests |
 | FR-15 web experience | HTTP and web tests, manual web flow (planned) |
-| FR-16 HTTP API | `tests/integration/http/` envelope, menu, restaurant, errors (read-only implemented); identity, isolation, serialization (planned) |
-| SEC-19..23 web security | web channel security tests, cookie/CSRF/rate-limit tests (planned) |
+| FR-16 HTTP API | `tests/integration/http/` envelope, menu, restaurant, errors, and guest identity/session lifecycle (implemented); cart/order serialization (planned) |
+| SEC-19..23 web security | cookie signing/tamper tests and unsigned-identity rejection (implemented); CSRF/origin/rate-limit tests (planned) |
 | ABR-01..15 | agent scenarios A1–A14 |
 | BLR-01..15 | domain, service, and integration tests |
 

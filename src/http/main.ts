@@ -1,17 +1,25 @@
 import {
   ConfigError,
   loadConfig,
+  requireWebSessionSecret,
   type AppConfig,
 } from '../config/env.js';
 import { createAppServices } from '../composition.js';
 import { createLogger } from '../logging/logger.js';
+import { createGuestCookieCodec } from './guest-cookie.js';
 import { createHttpServer } from './server.js';
 
 const APP_NAME = 'tablemate-api';
 
-function resolveConfig(): AppConfig | undefined {
+interface ApiConfig {
+  readonly config: AppConfig;
+  readonly webSessionSecret: string;
+}
+
+function resolveConfig(): ApiConfig | undefined {
   try {
-    return loadConfig();
+    const config = loadConfig();
+    return { config, webSessionSecret: requireWebSessionSecret(config) };
   } catch (error) {
     if (error instanceof ConfigError) {
       process.stderr.write(`${error.message}\n`);
@@ -33,11 +41,12 @@ function errorName(error: unknown): string {
 }
 
 async function main(): Promise<number> {
-  const config = resolveConfig();
-  if (config === undefined) {
+  const resolved = resolveConfig();
+  if (resolved === undefined) {
     return 1;
   }
 
+  const { config, webSessionSecret } = resolved;
   const logger = createLogger({ level: config.logLevel });
   logger.info('app.start', {
     app: APP_NAME,
@@ -45,10 +54,11 @@ async function main(): Promise<number> {
     model: config.geminiModel,
   });
 
-  const { menuService, restaurantReader, database } = createAppServices({
-    config,
-    logger,
-  });
+  const { menuService, restaurantReader, customerSessionService, database } =
+    createAppServices({
+      config,
+      logger,
+    });
 
   try {
     await database.connect();
@@ -64,6 +74,11 @@ async function main(): Promise<number> {
   const app = createHttpServer({
     menuService,
     restaurantReader,
+    webGuestSessions: customerSessionService,
+    guestCookie: createGuestCookieCodec({
+      secret: webSessionSecret,
+      secure: config.isProduction,
+    }),
     restaurantId: config.restaurantId,
     logger,
   });

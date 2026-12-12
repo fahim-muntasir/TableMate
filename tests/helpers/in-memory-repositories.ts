@@ -5,6 +5,7 @@ import type {
   CustomerRepository,
 } from '../../src/repositories/customer.repository.js';
 import type {
+  ActiveSessionMetadata,
   ConversationSessionRepository,
   CreateSessionInput,
   StoredMessage,
@@ -16,6 +17,8 @@ interface MutableSession {
   customerId: string | null;
   status: SessionStatus;
   messages: StoredMessage[];
+  createdAt: Date;
+  lastActivityAt: Date;
 }
 
 function copyMessage(message: StoredMessage): StoredMessage {
@@ -37,19 +40,36 @@ export interface InMemorySessionRepository extends ConversationSessionRepository
   seedSession(sessionId: string, customerId?: string | null): void;
 }
 
+export interface InMemorySessionRepositoryOptions {
+  readonly now?: () => Date;
+}
+
 /** Deterministic repository double that mirrors the production constraints. */
-export function createInMemorySessionRepository(): InMemorySessionRepository {
+export function createInMemorySessionRepository(
+  options: InMemorySessionRepositoryOptions = {},
+): InMemorySessionRepository {
   const sessions = new Map<string, MutableSession>();
+  const now = options.now ?? (() => new Date());
+
+  function findActive(customerId: string): MutableSession | undefined {
+    return [...sessions.values()].find(
+      (session) =>
+        session.customerId === customerId && session.status === 'ACTIVE',
+    );
+  }
 
   return {
     sessions,
 
     seedSession(sessionId, customerId = null) {
+      const timestamp = now();
       sessions.set(sessionId, {
         sessionId,
         customerId,
         status: 'ACTIVE',
         messages: [],
+        createdAt: timestamp,
+        lastActivityAt: timestamp,
       });
     },
 
@@ -58,21 +78,18 @@ export function createInMemorySessionRepository(): InMemorySessionRepository {
         throw new UniqueConstraintError(['id']);
       }
 
-      if (customerId !== null) {
-        const active = [...sessions.values()].find(
-          (session) =>
-            session.customerId === customerId && session.status === 'ACTIVE',
-        );
-        if (active !== undefined) {
-          throw new UniqueConstraintError(['customerId']);
-        }
+      if (customerId !== null && findActive(customerId) !== undefined) {
+        throw new UniqueConstraintError(['customerId']);
       }
 
+      const timestamp = now();
       const session: MutableSession = {
         sessionId,
         customerId,
         status: 'ACTIVE',
         messages: [],
+        createdAt: timestamp,
+        lastActivityAt: timestamp,
       };
       sessions.set(sessionId, session);
       return copySession(session);
@@ -84,12 +101,22 @@ export function createInMemorySessionRepository(): InMemorySessionRepository {
     },
 
     async findActiveSessionIdByCustomer(customerId) {
-      return (
-        [...sessions.values()].find(
-          (session) =>
-            session.customerId === customerId && session.status === 'ACTIVE',
-        )?.sessionId ?? null
-      );
+      return findActive(customerId)?.sessionId ?? null;
+    },
+
+    async findActiveSessionMetadataByCustomer(
+      customerId,
+    ): Promise<ActiveSessionMetadata | null> {
+      const session = findActive(customerId);
+      if (session === undefined) {
+        return null;
+      }
+
+      return {
+        sessionId: session.sessionId,
+        createdAt: new Date(session.createdAt),
+        lastActivityAt: new Date(session.lastActivityAt),
+      };
     },
 
     async appendMessages(sessionId, messages) {
@@ -99,6 +126,7 @@ export function createInMemorySessionRepository(): InMemorySessionRepository {
       }
 
       session.messages.push(...messages.map(copyMessage));
+      session.lastActivityAt = now();
       return true;
     },
 
@@ -109,6 +137,7 @@ export function createInMemorySessionRepository(): InMemorySessionRepository {
       }
 
       session.messages = messages.map(copyMessage);
+      session.lastActivityAt = now();
       return true;
     },
 
@@ -119,7 +148,7 @@ export function createInMemorySessionRepository(): InMemorySessionRepository {
 }
 
 export interface InMemoryCustomerRepository extends CustomerRepository {
-  readonly customers: Map<bigint, CustomerRecord>;
+  readonly customers: Map<string, CustomerRecord>;
 }
 
 export interface InMemoryCustomerRepositoryOptions {
@@ -129,22 +158,61 @@ export interface InMemoryCustomerRepositoryOptions {
 export function createInMemoryCustomerRepository(
   options: InMemoryCustomerRepositoryOptions = {},
 ): InMemoryCustomerRepository {
-  const customers = new Map<bigint, CustomerRecord>();
+  const customers = new Map<string, CustomerRecord>();
   let nextId = 1;
   const createId = options.createId ?? (() => `customer_${nextId++}`);
+
+  function findByTelegramId(telegramUserId: bigint): CustomerRecord | null {
+    return (
+      [...customers.values()].find(
+        (customer) => customer.telegramUserId === telegramUserId,
+      ) ?? null
+    );
+  }
+
+  function findByWebGuestId(webGuestId: string): CustomerRecord | null {
+    return (
+      [...customers.values()].find(
+        (customer) => customer.webGuestId === webGuestId,
+      ) ?? null
+    );
+  }
 
   return {
     customers,
 
     async findOrCreateByTelegramId(telegramUserId) {
-      const existing = customers.get(telegramUserId);
-      if (existing !== undefined) {
+      const existing = findByTelegramId(telegramUserId);
+      if (existing !== null) {
         return existing;
       }
 
-      const customer = { id: createId(), telegramUserId };
-      customers.set(telegramUserId, customer);
+      const customer: CustomerRecord = {
+        id: createId(),
+        telegramUserId,
+        webGuestId: null,
+      };
+      customers.set(customer.id, customer);
       return customer;
+    },
+
+    async findOrCreateByWebGuestId(webGuestId) {
+      const existing = findByWebGuestId(webGuestId);
+      if (existing !== null) {
+        return existing;
+      }
+
+      const customer: CustomerRecord = {
+        id: createId(),
+        telegramUserId: null,
+        webGuestId,
+      };
+      customers.set(customer.id, customer);
+      return customer;
+    },
+
+    async findByWebGuestId(webGuestId) {
+      return findByWebGuestId(webGuestId);
     },
   };
 }

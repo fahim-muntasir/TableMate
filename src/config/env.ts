@@ -13,10 +13,14 @@ export interface AppConfig {
   readonly embeddingTimeoutMs: number;
   readonly databaseUrl: string;
   readonly logLevel: LogLevel;
-  /** Local port for the read-only HTTP API adapter. */
+  /** Local port for the HTTP API adapter. */
   readonly apiPort: number;
+  /** True when NODE_ENV is production; controls the Secure cookie attribute. */
+  readonly isProduction: boolean;
   /** Trusted tenant used for agent knowledge retrieval; never model supplied. */
   readonly restaurantId: string;
+  /** Optional so interfaces that do not authenticate web guests can run. */
+  readonly webSessionSecret: string | undefined;
   /** Optional so the terminal interface can run without a Telegram bot. */
   readonly telegramBotToken: string | undefined;
 }
@@ -72,6 +76,21 @@ const databaseEnvSchema = z.object({
   DATABASE_URL: databaseUrlSchema,
 });
 
+/**
+ * Cookie-signing secret. It is required only by the HTTP entry point, so the
+ * terminal and Telegram interfaces still start without it.
+ */
+const webSessionSecretSchema = z.preprocess(
+  (value) =>
+    typeof value === 'string' && value.trim().length === 0 ? undefined : value,
+  z
+    .string()
+    .trim()
+    .min(32, { error: 'must be at least 32 characters' })
+    .max(4096, { error: 'must be at most 4096 characters' })
+    .optional(),
+);
+
 /** Treats blank optional numbers as absent so defaults still apply. */
 function optionalInteger(
   minimum: number,
@@ -101,7 +120,13 @@ const envSchema = z.object({
   EMBEDDING_TIMEOUT_MS: optionalInteger(1_000, 300_000, 60_000),
   DATABASE_URL: databaseUrlSchema,
   API_PORT: optionalInteger(1, 65_535, 3001),
+  NODE_ENV: z
+    .enum(['development', 'test', 'production'], {
+      error: 'must be one of: development, test, production',
+    })
+    .default('development'),
   RESTAURANT_ID: restaurantIdSchema,
+  WEB_SESSION_SECRET: webSessionSecretSchema,
   TELEGRAM_BOT_TOKEN: z
     .string()
     .trim()
@@ -149,7 +174,9 @@ export function parseEnv(
     databaseUrl: env.DATABASE_URL,
     logLevel: env.LOG_LEVEL,
     apiPort: env.API_PORT,
+    isProduction: env.NODE_ENV === 'production',
     restaurantId: env.RESTAURANT_ID,
+    webSessionSecret: env.WEB_SESSION_SECRET,
     telegramBotToken,
   };
 }
@@ -163,6 +190,17 @@ export function requireTelegramBotToken(config: AppConfig): string {
   }
 
   return config.telegramBotToken;
+}
+
+/** Fails fast for the HTTP entry point without requiring the secret elsewhere. */
+export function requireWebSessionSecret(config: AppConfig): string {
+  if (config.webSessionSecret === undefined) {
+    throw new ConfigError([
+      'WEB_SESSION_SECRET is required to run the HTTP API',
+    ]);
+  }
+
+  return config.webSessionSecret;
 }
 
 /**

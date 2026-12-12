@@ -32,7 +32,14 @@ function sourceOf(file: string): string {
 
 describe('HTTP adapter boundaries', () => {
   it('contains the adapter modules', () => {
-    expect(files.sort()).toEqual(['errors.ts', 'main.ts', 'server.ts']);
+    expect(files.sort()).toEqual([
+      'envelope.ts',
+      'errors.ts',
+      'guest-cookie.ts',
+      'main.ts',
+      'server.ts',
+      'session-routes.ts',
+    ]);
   });
 
   it.each(files)('%s does not reach into persistence or other interfaces', (file) => {
@@ -48,6 +55,7 @@ describe('HTTP adapter boundaries', () => {
 
   it('keeps composition wiring out of the route module', () => {
     expect(sourceOf('server.ts')).not.toContain('composition');
+    expect(sourceOf('session-routes.ts')).not.toContain('composition');
     expect(sourceOf('errors.ts')).not.toContain('composition');
     expect(sourceOf('main.ts')).toContain('createAppServices');
   });
@@ -56,5 +64,12 @@ describe('HTTP adapter boundaries', () => {
     for (const file of files) {
       expect(sourceOf(file)).not.toContain('process.env');
     }
+  });
+
+  it('never puts an internal session or customer ID into the guest cookie', () => {
+    const source = sourceOf('guest-cookie.ts');
+
+    expect(source).not.toContain('session_');
+    expect(source).not.toContain('customerId');
   });
 });
