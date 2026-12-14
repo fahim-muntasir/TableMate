@@ -27,11 +27,11 @@ memory. Payment processing is not implemented.
 
 A customer-facing web app over an HTTP API is approved in scope. Milestones 1A
 (documentation and ADRs), 1B (npm workspaces, `packages/contracts`, and a
-Fastify API foundation), and 1C (signed-cookie guest identity and
-server-side session management) are implemented. The Next.js web app and the
-chat, cart, and order endpoints are not implemented. The remaining work is
-tracked as Milestones 1D–1G in `docs/IMPLEMENTATION_PLAN.md`, with decisions in
-ADR-035–ADR-043.
+Fastify API foundation), 1C (signed-cookie guest identity and server-side session
+management), and 1D (guest conversation turn and text-only history endpoints) are
+implemented. The Next.js web app and the cart, order, and confirmation endpoints
+are not implemented. The remaining work is tracked as Milestones 1E–1G in
+`docs/IMPLEMENTATION_PLAN.md`, with decisions in ADR-035–ADR-044.
 
 Implemented; automated test coverage is in place:
 
@@ -102,15 +102,20 @@ Implemented; automated test coverage is in place:
   `/reset`, per-Telegram-user session mapping, serialized turns, chunked
   replies, and safe Telegram API error handling,
 - npm workspaces with a private `@tablemate/contracts` package containing the
-  shared HTTP envelope, health, menu, restaurant, and session Zod schemas,
-- a Fastify HTTP adapter (`src/http/`) with a health check, restaurant and menu
-  routes, safe `{ ok, data }` / `{ ok, error }` envelopes, and in-process
-  integration tests. It reuses the shared composition and never exposes Prisma,
-  the agent, or management mutations,
+  shared HTTP envelope, health, menu, restaurant, session, and conversation
+  message Zod schemas,
+- a Fastify HTTP adapter (`src/http/`) with a health check, restaurant, menu,
+  guest session, and conversation routes, safe `{ ok, data }` / `{ ok, error }`
+  envelopes, and in-process integration tests. It reuses the shared composition
+  and never exposes Prisma, the agent, or management mutations,
 - signed-cookie browser guest identity with an opaque `guest_` identifier kept
   out of the response body, an HMAC-verified token, `HttpOnly`, `SameSite=Lax`,
   `Secure` in production, and create/get/reset session routes that resolve the
   session entirely server-side,
+- guest conversation turns through the same runner with per-session FIFO
+  serialization, a text-only history projection that drops tool payloads and
+  internal identifiers, and order confirmation still resolved by the existing
+  application approval workflow,
 
 The application persists conversation sessions and messages in PostgreSQL, so
 chat history survives restarts. Cart, draft, approval, and order state remain in
@@ -323,6 +328,8 @@ npm run dev:api
 | `POST` | `/api/v1/sessions` | Create or resume the caller's guest session and set the guest cookie. |
 | `GET` | `/api/v1/session` | Current guest session state; requires a valid cookie. |
 | `POST` | `/api/v1/session/reset` | Clear the guest's conversation and cart state, then allocate a fresh session. |
+| `POST` | `/api/v1/messages` | Send one customer turn through the shared runner; returns the assistant text. |
+| `GET` | `/api/v1/messages` | Text-only conversation history for the guest's active session. |
 
 Responses are `{ "ok": true, "data": ... }` or
 `{ "ok": false, "error": { "code", "message", "retryable" } }`. Errors are safe:
@@ -332,9 +339,32 @@ a query string cannot select another tenant. `API_PORT` defaults to `3001` and
 the listener binds `127.0.0.1`.
 
 The API process uses `createAppServices`, so it needs the same `.env` as the
-backend (Gemini key and `DATABASE_URL`) even though these routes do not call the
-model. It also requires `WEB_SESSION_SECRET`; the process fails fast with a safe
-message when it is missing.
+backend (Gemini key and `DATABASE_URL`) even though the read-only routes do not
+call the model. It also requires `WEB_SESSION_SECRET`; the process fails fast with
+a safe message when it is missing.
+
+#### Conversation
+
+`POST /api/v1/messages` accepts a strict body `{ "message": "..." }` of 1–2,000
+characters and requires a valid guest cookie. The server resolves the session from
+the cookie, serializes concurrent turns for that session in arrival order, and
+forwards the text to the same waiter runner used by the terminal and Telegram.
+Different guests run independently. Client-supplied session, guest, customer,
+restaurant, price, total, or confirmation fields are rejected with `400`. Runner
+failures map to safe envelopes: validation is `400`, an ended/invalid session is
+`401`, and model or turn-budget failures are `503`. The response never includes a
+turn ID, session ID, guest ID, or tool payload.
+
+`GET /api/v1/messages` requires a valid cookie and returns
+`{ "messages": [{ "role": "user" | "assistant", "text": "..." }] }` in
+chronological order. It returns an empty list without creating any state when the
+guest has no active session. The projection keeps only user and assistant prose;
+tool calls, tool results, reasoning, provider options, and internal identifiers
+never appear.
+
+Order confirmation is not a separate endpoint. Send `yes` or `no` to
+`/api/v1/messages`; the existing runner approval workflow handles it with the same
+single-use, session-and-order-bound grant (ADR-043).
 
 #### Guest sessions
 
@@ -348,8 +378,8 @@ so a client cannot supply a session, customer, or restaurant ID. The session
 state response is `{ active, startedAt, lastActivityAt }` and exposes no
 identifiers. `POST /api/v1/sessions` always re-issues a fresh cookie; a missing,
 malformed, tampered, or expired cookie is rejected with `401 UNAUTHORIZED`
-(create mints a new guest instead). Chat, cart, and order endpoints, CORS, and
-rate limiting are not implemented yet.
+(create mints a new guest instead). Cart, order, and confirmation endpoints, CORS,
+and rate limiting are not implemented yet.
 
 ## RAG evaluation
 
@@ -490,7 +520,7 @@ tests/
   integration/agent/  Mock-model tool execution tests
   integration/cli/    Mock-model customer workflows through the REPL
   integration/db/     PostgreSQL persistence, knowledge, ingestion, retrieval, seed, concurrency, and failure tests
-  integration/http/   In-process Fastify envelope, menu, restaurant, and error tests
+  integration/http/   In-process Fastify envelope, menu, restaurant, error, session, and message tests
   integration/telegram/ Mock-model Telegram continuity and isolation tests
   evaluation/         Deterministic dataset, metric, answer-check, report, and CLI tests
 ```
@@ -498,10 +528,10 @@ tests/
 `src/generated/prisma` is generated by `prisma generate` and is gitignored. Do
 not edit it by hand.
 
-Planned and approved but not yet implemented: `apps/customer-web`, chat, cart,
-order, and confirmation endpoints, CORS, and rate limiting. Guest identity and
-session management over the HTTP API are implemented. See
-`docs/ARCHITECTURE.md` and ADR-035–ADR-043 in `docs/TECHNICAL_DECISIONS.md`.
+Planned and approved but not yet implemented: `apps/customer-web`, cart, order,
+and confirmation endpoints, CORS, and rate limiting. Guest identity, session
+management, and conversation turn/history over the HTTP API are implemented. See
+`docs/ARCHITECTURE.md` and ADR-035–ADR-044 in `docs/TECHNICAL_DECISIONS.md`.
 
 ## Documentation
 

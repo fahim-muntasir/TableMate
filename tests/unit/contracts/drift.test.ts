@@ -4,9 +4,11 @@ import {
   CURRENCY as contractCurrency,
   DIETARY_TAGS as contractDietaryTags,
   MENU_CATEGORIES as contractMenuCategories,
+  MESSAGE_MAX_LENGTH,
   PREFERENCE_TAGS as contractPreferenceTags,
   WEEKDAYS as contractWeekdays,
 } from '@tablemate/contracts';
+import { MAX_INPUT_LENGTH } from '../../../src/agent/runner.js';
 import {
   ALLERGENS,
   CURRENCY,
@@ -39,5 +41,9 @@ describe('contract drift', () => {
 
   it('keeps weekdays aligned with the domain', () => {
     expect(contractWeekdays).toEqual([...weekdaySchema.options]);
+  });
+
+  it('keeps the message length limit aligned with the runner', () => {
+    expect(MESSAGE_MAX_LENGTH).toBe(MAX_INPUT_LENGTH);
   });
 });

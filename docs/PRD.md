@@ -5,13 +5,14 @@ deterministic menu, cart, order, approval, CLI, Telegram adapter, full MVP
 integration coverage, PostgreSQL conversation persistence, the multi-restaurant
 knowledge management base, RAG ingestion, a restaurant-scoped semantic retrieval
 service, the agent `search_restaurant_knowledge` tool, and an isolated RAG
-evaluation harness complete. Milestones 1A, 1B, and 1C are implemented: npm
+evaluation harness complete. Milestones 1A, 1B, 1C, and 1D are implemented: npm
 workspaces, shared HTTP contracts, a Fastify API for health, restaurant, and menu
-reads, and signed-cookie guest identity with server-side session create/get/reset.
-The customer web app and the chat, cart, and order endpoints remain approved but
-unimplemented (2026-12-12 scope amendment; see FR-15, FR-16, and the milestones in
+reads, signed-cookie guest identity with server-side session create/get/reset, and
+guest conversation turn plus text-only history endpoints. The customer web app and
+the cart and order endpoints remain approved but unimplemented (2026-12-12 scope
+amendment; see FR-15, FR-16, and the milestones in
 `docs/IMPLEMENTATION_PLAN.md`). Payment processing remains out of scope.
-**Version:** 1.10
+**Version:** 1.11
 **Date:** 2026-12-12
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
@@ -46,9 +47,9 @@ independent session per customer, mock menu data, PostgreSQL-persisted
 conversation history and
 restaurant knowledge management data, in-memory business state, one agent, and no
 payment processing. A customer-facing web app is approved to grow the same
-backend behind an HTTP API; its guest identity and session foundation is
-implemented, while the web app and chat, cart, and order endpoints remain in the
-planned milestones.
+backend behind an HTTP API; its guest identity, session, and conversation
+endpoints are implemented, while the web app and cart, order, and confirmation
+endpoints remain in the planned milestones.
 
 ---
 
@@ -168,12 +169,13 @@ administrators are not users of the MVP.
 - An HTTP API adapter in `src/http/` (Fastify) exposing the same runner and
   deterministic services to the web app. Session identity comes only from the
   signed guest cookie; the client cannot supply session, tenant, price, total, or
-  confirmation fields (FR-16). The health, restaurant, menu, and guest session
-  create/get/reset routes are implemented; chat, cart, and order routes are not
-  yet implemented.
+  confirmation fields (FR-16). The health, restaurant, menu, guest session
+  create/get/reset, and conversation message routes are implemented; cart and
+  order read routes are not yet implemented.
 - Shared HTTP DTO schemas in `packages/contracts`, used by both the API and the
-  web app (ADR-039). Implemented for the read-only routes and guest session state;
-  later milestones add the chat, cart, and order DTOs.
+  web app (ADR-039). Implemented for the read-only routes, guest session state,
+  and the text-only conversation message/reply/history shapes; later milestones
+  add the cart and order DTOs.
 - Structured logging to stderr and chat output to stdout.
 - Vitest unit, integration, tool, agent, security, CLI, HTTP, and web tests.
 - Documentation for setup, architecture, decisions, and testing.
@@ -509,7 +511,8 @@ them.
 - FR-15.6: The web app must present safe, customer-readable errors and must not
   display provider text, SQL, file paths, or stack traces.
 - FR-15.7: The web app is non-streaming initially; a turn returns one complete
-  response. Implementation is deferred to the approved milestones.
+  response. The HTTP conversation and history endpoints are implemented (Milestone
+  1D); the web app UI remains deferred to the approved milestones.
 
 ### FR-16 — HTTP API boundary
 
@@ -530,8 +533,9 @@ them.
   runner/approval workflow. There must be no separate confirmation endpoint and
   no client-supplied confirmation token (ADR-043).
 - FR-16.8: Guest identity and session create/get/reset are implemented (Milestone
-  1C). Chat, cart, order, and confirmation endpoints remain deferred to the
-  approved milestones; this requirement defines the contract, not the complete
+  1C). Conversation turn and text-only history endpoints are implemented
+  (Milestone 1D). Cart, order read, and confirmation endpoints remain deferred to
+  the approved milestones; this requirement defines the contract, not the complete
   implemented endpoint set.
 
 ---

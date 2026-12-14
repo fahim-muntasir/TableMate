@@ -2,8 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import { createHttpServer } from '../../src/http/server.js';
 import { createLogger } from '../../src/logging/logger.js';
 import type { GuestCookieCodec } from '../../src/http/guest-cookie.js';
+import type { TurnRunner } from '../../src/http/message-routes.js';
 import type { WebGuestSessionService } from '../../src/http/session-routes.js';
 import type { RestaurantProfileFields } from '../../src/domain/knowledge.js';
+import type { ConversationHistoryService } from '../../src/services/conversation-history.service.js';
 import { createMenuService, type MenuService } from '../../src/services/menu.service.js';
 import {
   createRestaurantService,
@@ -43,6 +45,8 @@ export interface TestHttpAppOptions {
   readonly seedRestaurant?: boolean;
   readonly webGuestSessions?: WebGuestSessionService;
   readonly guestCookie?: GuestCookieCodec;
+  readonly runner?: TurnRunner;
+  readonly conversationHistory?: ConversationHistoryService;
 }
 
 export interface TestHttpApp {
@@ -92,6 +96,11 @@ export async function createTestHttpApp(
     restaurantReader,
     webGuestSessions: options.webGuestSessions ?? fallbackWebGuests.service,
     guestCookie: options.guestCookie ?? fallbackWebGuests.cookie,
+    runner: options.runner ?? {
+      runTurn: async () => ({ ok: true, text: 'Test reply.' }),
+    },
+    conversationHistory:
+      options.conversationHistory ?? fallbackWebGuests.conversationHistory,
     restaurantId: options.restaurantId ?? TEST_RESTAURANT_ID,
     logger,
   });

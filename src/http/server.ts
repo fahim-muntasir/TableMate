@@ -11,6 +11,7 @@ import { fastify, type FastifyInstance } from 'fastify';
 import { DomainError } from '../domain/errors.js';
 import type { MenuItem } from '../domain/types.js';
 import type { Logger } from '../logging/logger.js';
+import type { ConversationHistoryService } from '../services/conversation-history.service.js';
 import type { MenuService } from '../services/menu.service.js';
 import type {
   RestaurantProfile,
@@ -19,6 +20,10 @@ import type {
 import { envelope } from './envelope.js';
 import { notFoundError, toHttpError } from './errors.js';
 import type { GuestCookieCodec } from './guest-cookie.js';
+import {
+  registerMessageRoutes,
+  type TurnRunner,
+} from './message-routes.js';
 import { registerSessionRoutes, type WebGuestSessionService } from './session-routes.js';
 
 const SERVICE_NAME = 'tablemate-api';
@@ -28,6 +33,8 @@ export interface HttpDependencies {
   readonly restaurantReader: Pick<RestaurantService, 'getProfile'>;
   readonly webGuestSessions: WebGuestSessionService;
   readonly guestCookie: GuestCookieCodec;
+  readonly runner: TurnRunner;
+  readonly conversationHistory: ConversationHistoryService;
   /** Trusted tenant from configuration; never read from a request. */
   readonly restaurantId: string;
   readonly logger: Logger;
@@ -131,6 +138,13 @@ export function createHttpServer(deps: HttpDependencies): FastifyInstance {
   registerSessionRoutes(app, {
     webGuestSessions: deps.webGuestSessions,
     guestCookie: deps.guestCookie,
+  });
+
+  registerMessageRoutes(app, {
+    webGuestSessions: deps.webGuestSessions,
+    guestCookie: deps.guestCookie,
+    runner: deps.runner,
+    conversationHistory: deps.conversationHistory,
   });
 
   app.setNotFoundHandler((_request, reply) => {

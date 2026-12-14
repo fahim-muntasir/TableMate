@@ -54,11 +54,17 @@ async function main(): Promise<number> {
     model: config.geminiModel,
   });
 
-  const { menuService, restaurantReader, customerSessionService, database } =
-    createAppServices({
-      config,
-      logger,
-    });
+  const {
+    runner,
+    menuService,
+    restaurantReader,
+    customerSessionService,
+    conversationHistory,
+    database,
+  } = createAppServices({
+    config,
+    logger,
+  });
 
   try {
     await database.connect();
@@ -79,6 +85,8 @@ async function main(): Promise<number> {
       secret: webSessionSecret,
       secure: config.isProduction,
     }),
+    runner,
+    conversationHistory,
     restaurantId: config.restaurantId,
     logger,
   });

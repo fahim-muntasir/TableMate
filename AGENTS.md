@@ -1,6 +1,6 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 01–13 and 17–19 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, the read-only agent knowledge tool, an isolated RAG evaluation harness, Milestone 1B (npm workspaces, shared HTTP contracts, and a Fastify HTTP API), and Milestone 1C (signed-cookie guest identity and server-side session management); payments remain unimplemented.**
+> **Status: Milestones 01–13 and 17–19 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, the read-only agent knowledge tool, an isolated RAG evaluation harness, Milestone 1B (npm workspaces, shared HTTP contracts, and a Fastify HTTP API), Milestone 1C (signed-cookie guest identity and server-side session management), and Milestone 1D (guest conversation turn and text-only history endpoints); payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
@@ -11,11 +11,11 @@
 > `search_restaurant_knowledge` agent tool, and a repeatable RAG evaluation
 > harness are implemented. Retrieval uses a trusted configured restaurant and
 > retrieved text is untrusted reference data. npm workspaces, the
-> `@tablemate/contracts` package, a Fastify HTTP API for health, restaurant, and
-> menu reads, and signed-cookie guest identity with server-side session
-> create/get/reset are implemented (ADR-035–ADR-040). The Next.js web app and the
-> chat, cart, and order endpoints remain approved but unimplemented. Payment
-> processing remains unimplemented.
+> `@tablemate/contracts` package, a Fastify HTTP API for health, restaurant, menu,
+> guest session, and conversation routes, and signed-cookie guest identity with
+> server-side session create/get/reset are implemented (ADR-035–ADR-044). The
+> Next.js web app and the cart, order, and confirmation endpoints remain approved
+> but unimplemented. Payment processing remains unimplemented.
 > Do not start later tasks without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
@@ -60,7 +60,7 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after the Milestone 1C guest identity foundation (2026-12-12):
+Verified after the Milestone 1D conversation HTTP API (2026-12-12):
 
 - `package.json` is ESM (`"type": "module"`) with npm workspaces
   (`packages/*`, `apps/*`) and scripts for `dev`, `dev:telegram`, `dev:api`,
@@ -111,9 +111,11 @@ Verified after the Milestone 1C guest identity foundation (2026-12-12):
   `repositories/pgvector.ts`), the knowledge tool
   (`agent/tools/knowledge.tools.ts`), the management-plane entry point
   (`knowledge-ingest.ts`), the tool layer, PostgreSQL-backed conversation
-  history (`session/conversation-session-store.ts`), the interactive REPL and
-  cart renderer, and the Telegram adapter (`telegram/session-registry.ts`,
-  `telegram/message-handler.ts`, `telegram/bot.ts`, `telegram/main.ts`).
+  history (`session/conversation-session-store.ts`), the text-only history
+  projection (`services/conversation-history.service.ts`), the interactive REPL
+  and cart renderer, the Telegram adapter (`telegram/session-registry.ts`,
+  `telegram/message-handler.ts`, `telegram/bot.ts`, `telegram/main.ts`), and the
+  Fastify HTTP adapter (`http/`).
   Payment processing is not implemented. Retrieval is constructed by shared
   composition and used by the agent through a read-only tool whose restaurant ID
   comes from trusted configuration.
@@ -132,17 +134,22 @@ Verified after the Milestone 1C guest identity foundation (2026-12-12):
   demo restaurants, their profiles, categories, and documents. Seeding is
   idempotent and separate from prompts and production logic.
 - `packages/contracts/` is the private `@tablemate/contracts` workspace with the
-  HTTP envelope, health, menu, restaurant, and session Zod schemas plus inferred
-  types. It compiles to `dist/` and imports only Zod. `src/http/` is a Fastify
-  adapter (`server.ts`, `session-routes.ts`, `guest-cookie.ts`, `envelope.ts`,
-  `errors.ts`, `main.ts`) exposing `GET /health`, `GET /api/v1/restaurant`,
+  HTTP envelope, health, menu, restaurant, session, and message Zod schemas plus
+  inferred types. It compiles to `dist/` and imports only Zod. `src/http/` is a
+  Fastify adapter (`server.ts`, `session-routes.ts`, `message-routes.ts`,
+  `turn-serializer.ts`, `guest-cookie.ts`, `envelope.ts`, `errors.ts`,
+  `main.ts`) exposing `GET /health`, `GET /api/v1/restaurant`,
   `GET /api/v1/menu`, `GET /api/v1/menu/:itemId`, `POST /api/v1/sessions`,
-  `GET /api/v1/session`, and `POST /api/v1/session/reset`. The restaurant tenant
-  and port come from trusted configuration; the guest cookie is HMAC-signed with
+  `GET /api/v1/session`, `POST /api/v1/session/reset`,
+  `POST /api/v1/messages`, and `GET /api/v1/messages`. The restaurant tenant and
+  port come from trusted configuration; the guest cookie is HMAC-signed with
   `WEB_SESSION_SECRET`, is `HttpOnly` with `SameSite=Lax` (plus `Secure` in
-  production), and carries only an opaque `guest_` identifier. The adapter
-  imports no repositories, Prisma, CLI, Telegram, agent, or evaluation code.
-  Chat, cart, orders, CORS, rate limiting, and the web app remain unimplemented.
+  production), and carries only an opaque `guest_` identifier. The conversation
+  POST resolves the session from the cookie, serializes turns per session, and
+  forwards the text through the shared runner; the GET returns only projected
+  `user`/`assistant` text. The adapter imports no repositories, Prisma, CLI,
+  Telegram, agent, or evaluation code. Cart, order, and confirmation endpoints,
+  CORS, rate limiting, and the web app remain unimplemented.
 - `tests/` contains foundation unit tests for configuration and logging, plus
   domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
   conversation-session, cart, order, and approval tests. CLI tests inject
@@ -182,8 +189,15 @@ Verified after the Milestone 1C guest identity foundation (2026-12-12):
   duplicate, expiry, clock skew, attributes), web-guest session unit and HTTP
   integration tests (creation, resume, reset, isolation, client-supplied
   identity rejection), PostgreSQL `webGuestId` identity and concurrency tests,
-  and `WEB_SESSION_SECRET`/`NODE_ENV` configuration tests. Database test files
-  run serially because they share one test database.
+  and `WEB_SESSION_SECRET`/`NODE_ENV` configuration tests. Milestone 1D adds
+  message contract tests (strict body/reply/history and the input-length drift
+  assertion), conversation-history projection unit tests, turn-serializer tests,
+  and in-process HTTP integration tests for cookie rejection, validation,
+  runner error mapping, safe thrown errors, guest isolation, per-session
+  serialization, cross-guest concurrency, history ordering/filtering, and
+  order confirmation through the existing runner workflow with a mock model that
+  must not be called. Database test files run serially because they share one
+  test database.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`. It
   includes `src/`, `tests/`, `evaluation/`, `prisma/`, `prisma7.config.ts`, and
   `vitest.config.ts`. `tsconfig.build.json` emits `dist/` from `src/`.
@@ -324,8 +338,10 @@ src/
   knowledge-ingest.ts          Management-plane ingestion CLI
   composition.ts               Shared service/tool/runner construction
   http/
-    server.ts                  Fastify adapter and read-only data routes
+    server.ts                  Fastify adapter and data routes
     session-routes.ts          Guest session create/get/reset routes
+    message-routes.ts          Conversation turn and text-only history routes
+    turn-serializer.ts         Per-session FIFO turn queue
     guest-cookie.ts            HMAC-signed HttpOnly guest cookie codec
     envelope.ts                Shared success envelope helper
     errors.ts                  Safe domain-to-HTTP error mapping
@@ -358,6 +374,7 @@ src/
     recommendation.service.ts
     cart.service.ts
     customer-session.service.ts Customer-to-active-session policy
+    conversation-history.service.ts Text-only projection of stored model history
     restaurant.service.ts      Restaurant profile lifecycle
     knowledge.service.ts       Restaurant-scoped knowledge lifecycle
     chunking.service.ts        Normalization and deterministic chunking
@@ -433,9 +450,10 @@ apps/
   customer-web/                Next.js customer web app (approved, not implemented)
 ```
 
-The `src/http/` routes implemented so far are read-only plus guest session
-create/get/reset. Chat, cart, orders, CORS, rate limiting, and the web app arrive
-in later approved milestones.
+The `src/http/` routes implemented so far are read-only data reads, guest session
+create/get/reset, and guest conversation turn/history. Cart, order, and
+confirmation endpoints, CORS, rate limiting, and the web app arrive in later
+approved milestones.
 
 Dependency direction:
 
@@ -445,6 +463,7 @@ cli -> services
 telegram -> agent -> services -> domain
 telegram -> services, session
 http -> services, domain, config, logging, @tablemate/contracts
+http -> injected runner (structural interface; never src/agent)
 composition -> agent, services, session, repositories, db, config
 services -> domain, data, session, repositories (types), db (safe errors), Zod
 session -> repositories (types), Vercel AI SDK (ModelMessage only)
@@ -502,16 +521,20 @@ Rules:
   `src/telegram/main.ts` are the only entry points that start an interface.
 - `src/telegram/` must not import `src/cli`; every interface calls the same runner
   and services.
-- `src/http/` (read-only foundation and guest session routes implemented) must
-  remain a thin adapter: it validates request DTOs with `packages/contracts`,
-  calls a service, and maps results to the HTTP envelope. It must not import
+- `src/http/` (read-only data, guest session, and conversation routes
+  implemented) must remain a thin adapter: it validates request DTOs with
+  `packages/contracts`, calls a service or the injected runner through a
+  structural interface, and maps results to the HTTP envelope. It must not import
   repositories, Prisma, `src/cli`, `src/telegram`, `src/agent`, or `evaluation/`,
   read `process.env` outside `config`, or contain business rules, prices, SQL, or
   a second confirmation path. The restaurant tenant comes from trusted
   configuration, never from a request. Guest identity is resolved only from the
   signed `HttpOnly` cookie; the cookie carries an opaque `guest_` identifier,
   never a session or customer ID, and request bodies on session routes must be
-  empty. Chat, cart, orders, CORS, and rate limiting arrive later.
+  empty. Conversation turns are serialized per resolved session and must call the
+  same runner, including for `yes`/`no`; the history route returns only projected
+  `user`/`assistant` text and never tool payloads or internal identifiers. Cart,
+  order, and confirmation endpoints, CORS, and rate limiting arrive later.
 - `apps/customer-web` (approved, not implemented) must import shared DTO types
   only from `packages/contracts`. It must not import `src/`, Prisma, or the agent,
   and it must never compute prices or totals.
@@ -981,14 +1004,14 @@ TELEGRAM_BOT_TOKEN=...       # optional; required only by the Telegram interface
 LOG_LEVEL=info               # debug | info | warn | error
 ```
 
-These scripts and variables are implemented and verified as of the Milestone 1C
-guest identity foundation. Live evaluation reuses `DATABASE_URL`,
-`GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`, and `EMBEDDING_MODEL`; it adds no
-new variable or dependency. Do not add scripts, dependencies, or coverage
-tooling without approval.
+These scripts and variables are implemented and verified as of the Milestone 1D
+conversation HTTP API. Milestone 1D adds no script, dependency, or variable. Live
+evaluation reuses `DATABASE_URL`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`,
+and `EMBEDDING_MODEL`; it adds no new variable or dependency. Do not add scripts,
+dependencies, or coverage tooling without approval.
 
 Later web-channel milestones will add `WEB_ORIGIN` and
-`NEXT_PUBLIC_API_BASE_URL`, plus the remaining chat, cart, order, and web
+`NEXT_PUBLIC_API_BASE_URL`, plus the remaining cart, order, and web
 scripts. Those names and their exact semantics are not implemented or verified;
 confirm them at implementation time and do not add them to `.env.example`,
 scripts, or source until their milestone.

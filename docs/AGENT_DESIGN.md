@@ -1,16 +1,16 @@
 # TableMate — Agent Design
 
-**Status:** Milestones 05–13 and 17 implemented plus PostgreSQL conversation
+**Status:** Milestones 05–13, 17, and 1D implemented plus PostgreSQL conversation
 persistence, the multi-restaurant knowledge management base, the RAG document
 ingestion pipeline, and agent-integrated restaurant-scoped semantic retrieval:
 menu/cart tools, order preparation, a read-only knowledge tool, session-scoped
-history, application-owned confirmation, an interactive CLI, a Telegram adapter
-over the same runner, and deterministic full MVP integration coverage. Knowledge
-documents are chunked, embedded into pgvector, and searched through
-`search_restaurant_knowledge`, whose restaurant ID comes from trusted
-configuration. Payment remains future work.
-**Version:** 2.2
-**Date:** 2026-12-09
+history, application-owned confirmation, an interactive CLI, a Telegram adapter,
+and an HTTP conversation turn/history adapter over the same runner, with
+deterministic full MVP integration coverage. Knowledge documents are chunked,
+embedded into pgvector, and searched through `search_restaurant_knowledge`, whose
+restaurant ID comes from trusted configuration. Payment remains future work.
+**Version:** 2.3
+**Date:** 2026-12-12
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/IMPLEMENTATION_PLAN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -808,9 +808,11 @@ session's array or message objects from being shared with another session.
 Conversation history is separate from business state. Sessions and messages
 survive process restarts; carts, drafts, approvals, and orders remain in memory
 and are cleared when the process exits. `CustomerSessionService` maps a Telegram
-user to one active persisted session, and a partial unique index enforces one
-`ACTIVE` session per customer. A new `turnId` is still generated per user input
-for log correlation.
+user to one active persisted session, and separately maps an opaque web guest to
+one active persisted session. A partial unique index enforces one `ACTIVE` session
+per customer. A new `turnId` is still generated per user input for log
+correlation. The HTTP history route exposes only a text projection of the stored
+history; tool payloads and identifiers stay internal.
 
 ### 7.1 Restaurant knowledge, ingestion, and retrieval
 
@@ -898,25 +900,30 @@ Known limitations for this milestone:
 
 ## 8. Turn lifecycle
 
-1. The interface reads one line of input (terminal) or one Telegram text message.
-2. It rejects empty input and input over 2,000 characters.
+1. The interface reads one line of input (terminal), one Telegram text message,
+   or one validated `{ message }` HTTP body.
+2. It rejects empty input and input over 2,000 characters. The HTTP route enforces
+   the same bound with the shared contract before the runner.
 3. It creates a `turnId` and logs `turn.start`.
 4. It calls `runner.runTurn(input, sessionId)` for the active conversation. The
    terminal uses its process session; Telegram uses the session mapped to the
-   Telegram user.
+   Telegram user; HTTP uses the session resolved from the signed guest cookie and
+   serializes turns per session.
 5. The runner retrieves that session's history and calls
    `ToolLoopAgent.generate({ messages })` with the stored messages and new user
    message, bounded by 12 model steps.
 6. Tool calls execute sequentially (`toolCallConcurrency: 1`).
 7. If the application has a pending order for this session, the runner handles
-   the direct customer response through section 9 without calling Gemini.
+   the direct customer response through section 9 without calling Gemini. This is
+   the only confirmation path for every interface, including HTTP.
 8. After successful generation, the runner appends the user message and SDK
    `responseMessages` to that session, then returns final text. Otherwise it
    returns a safe error message without changing history.
 9. The terminal prints the text and renders the authoritative cart if the turn
    changed cart state; Telegram sends the same text (chunked at 4096
-   characters). The runner presents the backend order summary when an order
-   enters pending confirmation.
+   characters); HTTP returns the text in the reply envelope and projects history
+   to user/assistant text only. The runner presents the backend order summary when
+   an order enters pending confirmation.
 10. The runner logs `turn.end` with duration and outcome.
 
 The runner never streams in the MVP. It returns a complete string.

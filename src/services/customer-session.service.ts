@@ -33,6 +33,8 @@ export interface CustomerSessionService {
   getSessionId(telegramUserId: number): Promise<string>;
   reset(telegramUserId: number): Promise<string>;
   getSessionIdForWebGuest(webGuestId: string): Promise<string>;
+  /** Read-only lookup used by history reads; never creates a customer or session. */
+  findSessionIdForWebGuest(webGuestId: string): Promise<string | null>;
   getWebGuestSession(webGuestId: string): Promise<WebGuestSessionState>;
   resetWebGuestSession(webGuestId: string): Promise<string>;
 }
@@ -158,6 +160,17 @@ export function createCustomerSessionService({
         toWebGuestId(webGuestId),
       );
       return createOrGetActiveSession(customer.id);
+    },
+
+    async findSessionIdForWebGuest(webGuestId) {
+      const customer = await customerRepository.findByWebGuestId(
+        toWebGuestId(webGuestId),
+      );
+      if (customer === null) {
+        return null;
+      }
+
+      return sessionRepository.findActiveSessionIdByCustomer(customer.id);
     },
 
     async getWebGuestSession(webGuestId) {

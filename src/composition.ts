@@ -10,6 +10,10 @@ import { createKnowledgeRepository } from './repositories/knowledge.repository.j
 import { createRestaurantRepository } from './repositories/restaurant.repository.js';
 import { createMenuService, type MenuService } from './services/menu.service.js';
 import { createCartService, type CartService } from './services/cart.service.js';
+import {
+  createConversationHistoryService,
+  type ConversationHistoryService,
+} from './services/conversation-history.service.js';
 import { createCustomerSessionService, type CustomerSessionService } from './services/customer-session.service.js';
 import { createKnowledgeIngestionService } from './services/knowledge-ingestion.service.js';
 import {
@@ -38,6 +42,7 @@ export interface AppServices {
   readonly runner: WaiterRunner;
   readonly cartService: CartService;
   readonly sessionStore: ConversationSessionStore;
+  readonly conversationHistory: ConversationHistoryService;
   readonly customerSessionService: CustomerSessionService;
   readonly menuService: MenuService;
   /**
@@ -88,6 +93,7 @@ export function createAppServices({
   const orderService = createOrderService({ cartService, menuService, approvalService });
   const approvalWorkflow = createOrderApprovalWorkflow({ orderService, approvalService });
   const sessionStore = createConversationSessionStore({ repository: sessionRepository });
+  const conversationHistory = createConversationHistoryService({ sessionStore });
   const customerSessionService = createCustomerSessionService({
     customerRepository,
     sessionRepository,
@@ -124,6 +130,7 @@ export function createAppServices({
     runner,
     cartService,
     sessionStore,
+    conversationHistory,
     customerSessionService,
     menuService,
     restaurantReader: {

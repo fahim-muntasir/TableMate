@@ -69,6 +69,9 @@ describe('web guest sessions', () => {
     await expect(service.getSessionIdForWebGuest(id)).rejects.toThrow(
       InvalidWebGuestIdError,
     );
+    await expect(service.findSessionIdForWebGuest(id)).rejects.toThrow(
+      InvalidWebGuestIdError,
+    );
     await expect(service.resetWebGuestSession(id)).rejects.toThrow(
       InvalidWebGuestIdError,
     );
@@ -89,6 +92,33 @@ describe('web guest sessions', () => {
     });
     expect(customerRepository.customers.size).toBe(0);
     expect(sessionRepository.sessions.size).toBe(0);
+  });
+
+  it('finds the active session id read-only for a known guest', async () => {
+    const { service, customerRepository, sessionRepository } =
+      createWebGuestHarness();
+    const sessionId = await service.getSessionIdForWebGuest(GUEST_A);
+
+    await expect(service.findSessionIdForWebGuest(GUEST_A)).resolves.toBe(
+      sessionId,
+    );
+    expect(customerRepository.customers.size).toBe(1);
+    expect(sessionRepository.sessions.size).toBe(1);
+
+    await expect(
+      service.findSessionIdForWebGuest('guest_cccccccccccccccccccc'),
+    ).resolves.toBeNull();
+    expect(customerRepository.customers.size).toBe(1);
+    expect(sessionRepository.sessions.size).toBe(1);
+  });
+
+  it('rejects an invalid guest identifier in the read-only lookup', async () => {
+    const { service, customerRepository } = createWebGuestHarness();
+
+    await expect(
+      service.findSessionIdForWebGuest('session_00000000-0000-4000-8000-000000000001'),
+    ).rejects.toThrow(InvalidWebGuestIdError);
+    expect(customerRepository.customers.size).toBe(0);
   });
 
   it('reports active state timestamps from the session row', async () => {

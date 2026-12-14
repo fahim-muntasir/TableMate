@@ -37,8 +37,10 @@ describe('HTTP adapter boundaries', () => {
       'errors.ts',
       'guest-cookie.ts',
       'main.ts',
+      'message-routes.ts',
       'server.ts',
       'session-routes.ts',
+      'turn-serializer.ts',
     ]);
   });
 

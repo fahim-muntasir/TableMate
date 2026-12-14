@@ -4,6 +4,10 @@ import {
 } from '../../src/http/guest-cookie.js';
 import { createCartService, type CartService } from '../../src/services/cart.service.js';
 import {
+  createConversationHistoryService,
+  type ConversationHistoryService,
+} from '../../src/services/conversation-history.service.js';
+import {
   createCustomerSessionService,
   type CustomerSessionService,
 } from '../../src/services/customer-session.service.js';
@@ -34,6 +38,7 @@ export interface WebGuestHarness {
   readonly customerRepository: InMemoryCustomerRepository;
   readonly sessionRepository: InMemorySessionRepository;
   readonly sessionStore: ConversationSessionStore;
+  readonly conversationHistory: ConversationHistoryService;
   readonly cartService: CartService;
   readonly clock: TestClock;
 }
@@ -69,6 +74,7 @@ export function createWebGuestHarness(
     createId: () =>
       `00000000-0000-4000-8000-${String(nextId++).padStart(12, '0')}`,
   });
+  const conversationHistory = createConversationHistoryService({ sessionStore });
   const cartService = createCartService(createMenuService());
   const service = createCustomerSessionService({
     customerRepository,
@@ -88,6 +94,7 @@ export function createWebGuestHarness(
     customerRepository,
     sessionRepository,
     sessionStore,
+    conversationHistory,
     cartService,
     clock,
   };

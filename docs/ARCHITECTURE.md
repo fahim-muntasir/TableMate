@@ -12,12 +12,12 @@ vectors are stored in PostgreSQL; chunk vectors use pgvector through parameteriz
 SQL. Retrieval is exposed to the agent through `search_restaurant_knowledge` with
 a trusted configured restaurant ID. Cart, draft, approval, and order state remain
 in memory. npm workspaces, the `@tablemate/contracts` package, a Fastify HTTP API,
-and signed-cookie guest identity with server-side session create/get/reset are
-implemented (ADR-035–ADR-040). The Next.js customer web app and the chat, cart,
-and order endpoints are approved in scope but not implemented; this document
-describes that planned interface boundary. Payment processing remains future
-work.
-**Version:** 3.7
+signed-cookie guest identity with server-side session create/get/reset, and guest
+conversation turn/history endpoints are implemented (ADR-035–ADR-044). The Next.js
+customer web app and the cart and order endpoints are approved in scope but not
+implemented; this document describes that planned interface boundary. Payment
+processing remains future work.
+**Version:** 3.8
 **Date:** 2026-12-12
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -271,7 +271,7 @@ flowchart TB
 | --- | --- | --- |
 | `src/index.ts` | Load config, construct the shared application, wire the terminal REPL, start the terminal interface | Contain business rules or prompt logic |
 | `src/composition.ts` | Construct services, tools, the conversation store, and the Gemini-backed runner once for all interfaces | Start an interface or read terminal/Telegram input |
-| `src/http/` (health, menu, restaurant, and guest session routes implemented) | Validate request DTOs with `packages/contracts`, verify the signed guest cookie, call the existing services, and map results to the `{ ok, data }` / `{ ok, error }` envelope | Import repositories, Prisma, CLI, Telegram, agent, or evaluation code; contain business rules, prices, SQL, or a second confirmation path |
+| `src/http/` (health, menu, restaurant, guest session, and conversation routes implemented) | Validate request DTOs with `packages/contracts`, verify the signed guest cookie, call the existing services/runner, and map results to the `{ ok, data }` / `{ ok, error }` envelope | Import repositories, Prisma, CLI, Telegram, agent, or evaluation code; contain business rules, prices, SQL, or a second confirmation path |
 | `apps/customer-web/` (approved, not implemented) | Next.js customer app for menu, chat, cart, and confirmation that consumes the HTTP API | Import `src/`, Prisma, or the agent; compute prices or totals; inject agent output as HTML |
 | `packages/contracts/` (implemented) | Shared Zod envelope/DTO schemas and inferred types for the HTTP contract | Contain business logic, import the backend runtime, or import Node APIs |
 | `src/config/env.ts` | Load `.env`, validate variables with Zod (including `DATABASE_URL`), return typed config | Log secrets or read business state |
@@ -379,13 +379,16 @@ packages/contracts -> zod only
 - `agent/tools/` must not import `src/cli` or `src/telegram`.
 - `telegram/` must not import `src/cli`, and neither interface may own business
   rules or a second agent.
-- `src/http/` (health, menu, restaurant, and guest session routes implemented)
-  must not import `src/cli`, `src/telegram`, `src/agent`, repositories, Prisma, or
-  `evaluation/`. It validates DTOs with `packages/contracts`, verifies the signed
-  guest cookie, calls a service, and maps the result to the HTTP envelope. It
-  contains no business rules, no SQL, and no second confirmation path. The tenant
-  comes from trusted configuration, never from a request; guest identity comes
-  only from the cookie, never from the body or query string.
+- `src/http/` (health, menu, restaurant, guest session, and conversation routes
+  implemented) must not import `src/cli`, `src/telegram`, `src/agent`,
+  repositories, Prisma, or `evaluation/`. It validates DTOs with
+  `packages/contracts`, verifies the signed guest cookie, calls a service or the
+  injected runner through a structural interface, and maps the result to the HTTP
+  envelope. It contains no business rules, no SQL, and no second confirmation
+  path. The tenant comes from trusted configuration, never from a request; guest
+  identity comes only from the cookie, never from the body or query string. The
+  conversation route returns only the projected text history and mapped runner
+  results; it never exposes tool payloads or internal identifiers.
 - `apps/customer-web/` (approved, not implemented) must not import `src/`,
   Prisma, or the agent. It imports shared DTO types only from `packages/contracts`
   and treats all values from the API as untrusted input.
@@ -875,6 +878,15 @@ index keeps one active session per customer. Clearing a session deletes it and
 cascades its messages; missing, ended, and expired sessions are reported as
 `SESSION_NOT_FOUND`. Conversation history remains separate from business state
 such as a cart or order.
+
+The HTTP history route never returns stored model messages directly.
+`ConversationHistoryService` projects them onto `{ role, text }` entries for the
+`user` and `assistant` roles only. It keeps string content and `text` parts,
+drops tool calls, tool results, reasoning, files, images, custom parts, provider
+options, and empty text, and preserves order. A missing session yields an empty
+history for the read route instead of an error. Internal session, customer,
+guest, tool-call, document, and similarity identifiers never cross this
+projection.
 
 ### 8.5 Cart state
 
@@ -1477,10 +1489,13 @@ Boundaries:
 - Conversation persistence is asynchronous. Message appends run in a Prisma
   transaction that locks the session row and allocates sequences atomically.
   The partial unique index resolves concurrent active-session creation.
-- The guest-enabled HTTP API must serialize turns per guest session across
-  requests. Business state stays in one process, so the API must run as a single
-  long-lived instance; serverless and horizontally scaled deployment are not
-  allowed without a new decision.
+- The guest-enabled HTTP API serializes turns per guest session across requests
+  with an in-process FIFO keyed by the resolved `sessionId`. Different sessions
+  run independently. The conversation route forwards customer text, including
+  `yes`/`no`, through the shared runner; no cart, order, or confirmation logic is
+  reimplemented in the adapter. Business state stays in one process, so the API
+  must run as a single long-lived instance; serverless and horizontally scaled
+  deployment are not allowed without a new decision.
 - Do not rely on timing or `setTimeout` for correctness.
 
 ---
@@ -1555,7 +1570,7 @@ TableMate-agent/
   package.json
   apps/customer-web/           # Next.js app (approved, not implemented)
   packages/contracts/          # shared HTTP envelope/DTO Zod schemas (implemented)
-    src/{envelope,health,menu,restaurant,index}.ts
+    src/{envelope,health,menu,messages,restaurant,session,index}.ts
     test/                      # strict-schema and boundary tests
   tsconfig.json
   tsconfig.build.json          # Phase 0
@@ -1595,6 +1610,8 @@ TableMate-agent/
     http/                       # Fastify HTTP adapter (implemented)
       server.ts
       session-routes.ts         # guest session create/get/reset
+      message-routes.ts         # conversation turn and text-only history
+      turn-serializer.ts        # per-session FIFO turn queue
       guest-cookie.ts           # signed HttpOnly guest cookie codec
       envelope.ts
       errors.ts
@@ -1606,7 +1623,7 @@ TableMate-agent/
     repositories/pgvector.ts    # validated vector literal serializer
     domain/{types,errors,knowledge,ingestion,retrieval,web-guest}.ts
     data/menu.ts
-    services/{menu,cart,order,order-approval,customer-session,restaurant,knowledge,chunking,embedding,knowledge-ingestion,knowledge-retrieval}.service.ts
+    services/{menu,cart,order,order-approval,customer-session,conversation-history,restaurant,knowledge,chunking,embedding,knowledge-ingestion,knowledge-retrieval}.service.ts
     services/order-approval-workflow.ts
     embeddings/gemini-embedding.ts
     session/conversation-session-store.ts

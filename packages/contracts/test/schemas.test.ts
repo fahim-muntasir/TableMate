@@ -4,9 +4,14 @@ import {
   apiErrorEnvelopeSchema,
   emptyBodySchema,
   healthDataSchema,
+  MESSAGE_MAX_LENGTH,
+  MESSAGE_TEXT_MAX_LENGTH,
   menuItemDtoSchema,
   menuListDataSchema,
+  messageHistoryDataSchema,
+  messageReplyDataSchema,
   restaurantDataSchema,
+  sendMessageBodySchema,
   sessionStateDataSchema,
   successEnvelopeSchema,
 } from '../src/index.js';
@@ -227,5 +232,96 @@ describe('session contract', () => {
     expect(emptyBodySchema.parse({})).toEqual({});
     expect(() => emptyBodySchema.parse({ sessionId: 'session_x' })).toThrow();
     expect(() => emptyBodySchema.parse({ customerId: 'customer_1' })).toThrow();
+  });
+});
+
+describe('message contracts', () => {
+  it('trims and accepts a valid customer message', () => {
+    expect(sendMessageBodySchema.parse({ message: '  Hello there  ' })).toEqual({
+      message: 'Hello there',
+    });
+  });
+
+  it('rejects empty, oversized, and non-string messages', () => {
+    expect(() => sendMessageBodySchema.parse({ message: '   ' })).toThrow();
+    expect(() =>
+      sendMessageBodySchema.parse({
+        message: 'a'.repeat(MESSAGE_MAX_LENGTH + 1),
+      }),
+    ).toThrow();
+    expect(() => sendMessageBodySchema.parse({ message: 42 })).toThrow();
+    expect(() => sendMessageBodySchema.parse({})).toThrow();
+  });
+
+  it('rejects client-supplied identity, tenant, price, and confirmation fields', () => {
+    for (const extra of [
+      { sessionId: 'session_00000000-0000-4000-8000-000000000001' },
+      { customerId: 'customer_1' },
+      { guestId: 'guest_aaaaaaaaaaaaaaaaaaaa' },
+      { restaurantId: 'tablemate_bistro' },
+      { priceCents: 1_000 },
+      { totalCents: 1_000 },
+      { confirmationId: 'conf_00000000-0000-4000-8000-000000000001' },
+    ]) {
+      expect(() =>
+        sendMessageBodySchema.parse({ message: 'Hello', ...extra }),
+      ).toThrow();
+    }
+  });
+
+  it('accepts a strict assistant reply', () => {
+    expect(
+      messageReplyDataSchema.parse({
+        message: { role: 'assistant', text: 'Welcome to TableMate Bistro.' },
+      }),
+    ).toEqual({
+      message: { role: 'assistant', text: 'Welcome to TableMate Bistro.' },
+    });
+  });
+
+  it('rejects unknown fields, invalid roles, and empty reply text', () => {
+    expect(() =>
+      messageReplyDataSchema.parse({
+        message: { role: 'assistant', text: 'Hi', turnId: 'turn_1' },
+      }),
+    ).toThrow();
+    expect(() =>
+      messageReplyDataSchema.parse({
+        message: { role: 'system', text: 'Hi' },
+      }),
+    ).toThrow();
+    expect(() =>
+      messageReplyDataSchema.parse({ message: { role: 'assistant', text: '  ' } }),
+    ).toThrow();
+  });
+
+  it('accepts only user and assistant text in history', () => {
+    const history = {
+      messages: [
+        { role: 'user', text: 'Hello' },
+        { role: 'assistant', text: 'Welcome to TableMate Bistro.' },
+      ],
+    };
+    expect(messageHistoryDataSchema.parse(history)).toEqual(history);
+  });
+
+  it('rejects tool payloads, extra roles, identifiers, and oversized text', () => {
+    expect(() =>
+      messageHistoryDataSchema.parse({
+        messages: [{ role: 'tool', text: '{"ok":true}' }],
+      }),
+    ).toThrow();
+    expect(() =>
+      messageHistoryDataSchema.parse({
+        messages: [{ role: 'user', text: 'Hello', toolCallId: 'call_1' }],
+      }),
+    ).toThrow();
+    expect(() =>
+      messageHistoryDataSchema.parse({
+        messages: [
+          { role: 'assistant', text: 'a'.repeat(MESSAGE_TEXT_MAX_LENGTH + 1) },
+        ],
+      }),
+    ).toThrow();
   });
 });

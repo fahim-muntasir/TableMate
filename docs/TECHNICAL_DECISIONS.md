@@ -1523,7 +1523,8 @@ existing root scripts. A build graph, remote cache, or daemon is not justified.
 
 **Status.** Implemented in Milestone 1B (2026-12-12) with `fastify@5.12.9`,
 initially for read-only health, restaurant, and menu routes. Guest identity,
-chat, cart, orders, CORS, and rate limiting remain planned.
+session management, and conversation turn/history routes are implemented
+(ADRs 040 and 044); cart, orders, CORS, and rate limiting remain planned.
 
 **Context.** The web app needs an HTTP API over the existing runner and services.
 The backend had no HTTP layer before this milestone.
@@ -1553,9 +1554,9 @@ second confirmation path.
 
 ## 45. ADR-039 — `packages/contracts` for shared HTTP DTO schemas
 
-**Status.** Implemented in Milestone 1B (2026-12-12). The package currently
-contains the HTTP envelope, health, menu, and restaurant schemas; later milestones
-add guest, chat, cart, and order DTOs.
+**Status.** Implemented in Milestone 1B (2026-12-12). The package contains the
+HTTP envelope, health, menu, restaurant, session, and conversation message
+schemas; later milestones add cart and order DTOs.
 
 **Context.** The API and the web app both need the request/response shapes. If each
 defines its own types, they drift.
@@ -1645,7 +1646,8 @@ picker, and the client cannot supply a restaurant ID.
 
 ## 48. ADR-042 — Non-streaming HTTP request/response initially
 
-**Status.** Accepted by the human owner on 2026-12-12.
+**Status.** Accepted by the human owner on 2026-12-12; the non-streaming message
+endpoint is implemented in Milestone 1D.
 
 **Context.** Streaming improves perceived latency but complicates the approval
 flow, authoritative rendering, and testing. ADR-013 already defers streaming for
@@ -1697,3 +1699,61 @@ grant. There is no separate confirmation endpoint, no client-supplied
 - Confirmation invariants and their tests apply unchanged to the web channel.
 - The authoritative summary formatter may need extraction when the web
   confirmation UI is implemented, to avoid two renderers drifting.
+
+---
+
+## 50. ADR-044 — HTTP conversation turns reuse the runner; history is a text-only projection
+
+**Status.** Accepted by the human owner and implemented in Milestone 1D
+(2026-12-12).
+
+**Context.** The web channel needs to send customer turns and read conversation
+history without duplicating the agent, the approval workflow, retrieval, or the
+deterministic business services. The stored `ModelMessage[]` history contains tool
+calls, tool results, reasoning, provider options, and internal identifiers that
+must not become a public HTTP shape.
+
+**Decision.**
+
+- `POST /api/v1/messages` validates `{ message }` with a strict shared contract of
+  1–2,000 characters, resolves the session only from the signed guest cookie, and
+  calls the existing `WaiterRunner.runTurn(text, sessionId)`. There is no second
+  agent, instruction set, or RAG path.
+- Turns are serialized per resolved `sessionId` with an in-process FIFO queue
+  adapted from the Telegram handler. Different sessions run independently. The
+  adapter uses a structural `TurnRunner` interface instead of importing
+  `src/agent/`, preserving the HTTP boundary.
+- `GET /api/v1/messages` resolves the active session read-only (never creates one)
+  and projects stored history with `ConversationHistoryService` onto
+  `{ role: 'user' | 'assistant', text }[]`. Only string content and `text` parts
+  survive; tool calls, tool results, reasoning, files, images, custom parts,
+  provider options, and empty text are dropped, and order is preserved.
+- Runner-handled failures map to safe envelopes: `INVALID_INPUT` → `400`,
+  `INVALID_SESSION`/`SESSION_NOT_FOUND` → `401`, `MAX_TURNS`/`MODEL_ERROR` → `503`,
+  and `INTERNAL_ERROR` or an unknown code → `500`. Thrown errors use the existing
+  global safe error handler.
+- `yes`/`no` remain ordinary conversation turns resolved by the existing runner
+  approval workflow (ADR-043). No confirmation endpoint or client token exists.
+
+**Alternatives considered.**
+
+- Returning stored `ModelMessage[]` directly: rejected. It exposes tool payloads,
+  provider options, and internal identifiers, and couples the web client to the
+  AI SDK message format.
+- Constructing a second agent or prompt in the HTTP adapter: rejected. It would
+  duplicate instructions and bypass the shared approval path.
+- Reusing one global turn queue: rejected. It would serialize unrelated guests.
+- Adding a cart/order read endpoint in this milestone: deferred. They belong to a
+  later approved milestone and were not part of the approved 1D scope.
+
+**Consequences.**
+
+- The web channel and the terminal/Telegram share one runner and one approval
+  authority; fixing agent behavior once fixes every interface.
+- History is intentionally lossy: clients cannot inspect tool calls or retrieved
+  documents, which also limits accidental data exposure.
+- A draft-confirmation turn can store both the model response and the
+  application-authored summary; the projection may show both as assistant text.
+  Changing stored history is out of scope.
+- The API remains single-process because the turn queue and business state are in
+  memory, consistent with ADR-008 and ADR-029.

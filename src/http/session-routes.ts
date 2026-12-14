@@ -9,7 +9,10 @@ import type { GuestCookieCodec } from './guest-cookie.js';
 /** Only the web-guest identity operations; Telegram and management stay out. */
 export type WebGuestSessionService = Pick<
   CustomerSessionService,
-  'getSessionIdForWebGuest' | 'getWebGuestSession' | 'resetWebGuestSession'
+  | 'getSessionIdForWebGuest'
+  | 'findSessionIdForWebGuest'
+  | 'getWebGuestSession'
+  | 'resetWebGuestSession'
 >;
 
 export interface SessionRouteDependencies {

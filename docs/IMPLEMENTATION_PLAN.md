@@ -5,11 +5,12 @@ Gemini provider, order approval workflow, interactive terminal, Telegram adapter
 PostgreSQL persistence, multi-restaurant knowledge management, ingestion,
 restaurant-scoped semantic retrieval, the agent knowledge tool, and the RAG
 evaluation harness. Milestones 1A (documentation and ADRs), 1B (workspaces,
-contracts, and the HTTP API foundation), and 1C (guest identity and sessions) are
-implemented. The customer web app and the chat, cart, and order endpoints
-(Milestones 1D–1G) are not implemented. Historical tasks below describe the
-original plan and may be superseded by approved milestone decisions.
-**Version:** 1.8
+contracts, and the HTTP API foundation), 1C (guest identity and sessions), and 1D
+(conversation turn and history endpoints) are implemented. The customer web app
+and the cart, order, and confirmation endpoints (Milestones 1E–1G) are not
+implemented. Historical tasks below describe the original plan and may be
+superseded by approved milestone decisions.
+**Version:** 1.9
 **Date:** 2026-12-12
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
@@ -1487,33 +1488,57 @@ Deliberately out of scope: accounts, OAuth, cross-device resume, and chat.
 
 ## 29. Milestone 1D — Conversation and cart endpoints
 
+**Status:** Conversation turn/history implemented (2026-12-12). Cart endpoints
+deferred to a later approved milestone.
+
 **Goal:** Let a web guest hold the same conversation and cart flow as the terminal.
 
-**Changes:**
+**Changes (implemented):**
 
-- Add a message endpoint that sends one turn through the existing runner and
-  returns the complete response.
-- Project conversation history for the web client without leaking tool internals
-  or another session's data.
-- Add cart read, add, update, remove, and clear endpoints that call the cart
-  service with the cookie-derived session.
-- Serialize turns per guest session across requests.
-- Add mock-model HTTP integration tests for continuity, cart mutation, and
-  isolation.
+- Added `POST /api/v1/messages`, which sends one turn through the existing runner
+  and returns the complete assistant text (ADR-044).
+- Added `GET /api/v1/messages`, which projects conversation history for the web
+  client as `user`/`assistant` text without leaking tool internals or another
+  session's data.
+- Added a read-only guest-to-active-session lookup so history reads never create a
+  session.
+- Serialize turns per guest session across requests with an in-process FIFO queue;
+  different sessions stay independent.
+- Added strict message/reply/history contracts and mock-model HTTP integration
+  tests for validation, error mapping, continuity, history filtering, concurrency,
+  and order confirmation through the existing runner approval workflow.
 
-**Acceptance criteria:**
+**Changes (deferred, cart):**
+
+- Cart read, add, update, remove, and clear endpoints that call the cart service
+  with the cookie-derived session.
+
+**Acceptance criteria (conversation):**
+
+- Turns persist across requests for the life of the process and history is
+  isolated per guest.
+- Concurrent turns from one guest do not interleave; different guests are
+  independent.
+- Client-supplied session, price, total, tenant, or confirmation fields are
+  rejected.
+- History contains only user/assistant text, never tool payloads or internal IDs.
+- A direct `yes`/`no` is handled by the existing runner approval workflow with no
+  separate confirmation endpoint.
+
+**Acceptance criteria (cart, deferred):**
 
 - A guest can add, update, and remove items and see authoritative totals.
-- History persists across requests for the life of the process and is isolated
-  per guest.
 - Concurrent turns from one guest do not interleave cart mutations.
-- Client-supplied session, price, total, or tenant fields are rejected.
 
-Deliberately out of scope: order drafts, confirmation, and the web app UI.
+Deliberately out of scope: order read endpoints, confirmation endpoints, and the
+web app UI.
 
 ---
 
 ## 30. Milestone 1E — Order and confirmation endpoints
+
+**Status:** Pending. The message route already forwards `yes`/`no` to the runner
+workflow (Milestone 1D); the order read endpoints remain unimplemented.
 
 **Goal:** Expose draft validation and order status while keeping confirmation in
 the runner workflow.
