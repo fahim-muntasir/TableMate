@@ -14,11 +14,12 @@ a trusted configured restaurant ID. Cart, draft, approval, and order state remai
 in memory. npm workspaces, the `@tablemate/contracts` package, a Fastify HTTP API,
 signed-cookie guest identity with server-side session create/get/reset, guest
 conversation turn/history, guest cart CRUD, and guest order reads are implemented
-(ADR-035–ADR-045). The Next.js customer web app, CORS, rate limiting, and any
-separate confirmation endpoint are approved in scope but not implemented; this
-document describes that planned interface boundary. Payment processing remains
-future work.
-**Version:** 3.9
+(ADR-035–ADR-046). The Next.js customer web app's restaurant and menu landing page
+is implemented in `apps/customer-web`; its chat, cart, order, and confirmation
+views, CORS, rate limiting, and any separate confirmation endpoint are approved in
+scope but not implemented; this document describes that planned interface
+boundary. Payment processing remains future work.
+**Version:** 3.10
 **Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -76,8 +77,8 @@ operator-only; there is no admin UI.
 
 ## 1. Architectural overview
 
-TableMate is a layered multi-interface application (terminal, Telegram, and an
-approved customer web app over HTTP) with a single LLM agent and a deterministic
+TableMate is a layered multi-interface application (terminal, Telegram, and a
+customer web app over HTTP) with a single LLM agent and a deterministic
 service core.
 
 The architecture exists to enforce one rule:
@@ -92,8 +93,8 @@ The design therefore separates:
 - **Business services** — menu (including availability and recommendation
   filtering), cart, order lifecycle, and application-owned approval.
 - **Domain model** — types, money rules, state transitions, and errors.
-- **Interfaces** — terminal REPL, Telegram adapter, and a Fastify HTTP adapter
-  over the shared services. The Next.js web app is approved but not implemented.
+- **Interfaces** — terminal REPL, Telegram adapter, a Fastify HTTP adapter over
+  the shared services, and a Next.js menu landing page for the web channel.
 - **Infrastructure** — mock menu data, PostgreSQL conversation persistence
   through Prisma, interface I/O, and logging.
 - **Composition root** — a single entry point that wires everything together.
@@ -146,9 +147,10 @@ flowchart LR
     Renderer --> CartSvc[Cart Service]
 ```
 
-> The web node is approved but not implemented. The HTTP node serves read-only
-> data routes, guest session create/get/reset, conversation turn/history, cart
-> CRUD, and order reads; the remaining nodes are implemented.
+> The web app currently renders the restaurant and menu landing page only. The
+> HTTP node serves read-only data routes, guest session create/get/reset,
+> conversation turn/history, cart CRUD, and order reads; the remaining nodes are
+> implemented.
 
 ### 2.1 External dependencies
 
@@ -162,9 +164,11 @@ flowchart LR
   chunk embeddings. Customer conversation sessions and messages, restaurant
   profiles, knowledge categories, documents, ingestion state, and chunks are
   persisted. Menu, cart, draft, approval, and order state remain in memory.
-- No cache, queue, or external restaurant system. The approved web channel adds
-  Fastify (`fastify@5.12.9`, installed for the HTTP API foundation) and
-  Next.js/React (`apps/customer-web`, not installed yet) (ADR-035, ADR-038).
+- No cache, queue, or external restaurant system. The web channel adds Fastify
+  (`fastify@5.12.9`) for the HTTP API, Next.js 16 (`next@16.5.1`) with React 19
+  (`react@19.3.1`) in `apps/customer-web`, and Tailwind CSS 4
+  (`tailwindcss@4.3.5`, `@tailwindcss/postcss@4.3.5`) for styling
+  (ADR-035, ADR-038, ADR-046).
 
 ---
 
@@ -186,7 +190,7 @@ flowchart TB
         TelegramHandler[src/telegram/message-handler.ts]
         TelegramRegistry[src/telegram/session-registry.ts]
         HttpApi[src/http/<br/>Fastify HTTP API]
-        WebApp[apps/customer-web<br/>Next.js app (approved)]
+        WebApp[apps/customer-web<br/>Next.js menu landing page]
         Logger[src/logging/logger.ts]
     end
 
@@ -273,7 +277,7 @@ flowchart TB
 | `src/index.ts` | Load config, construct the shared application, wire the terminal REPL, start the terminal interface | Contain business rules or prompt logic |
 | `src/composition.ts` | Construct services, tools, the conversation store, and the Gemini-backed runner once for all interfaces | Start an interface or read terminal/Telegram input |
 | `src/http/` (health, menu, restaurant, guest session, and conversation routes implemented) | Validate request DTOs with `packages/contracts`, verify the signed guest cookie, call the existing services/runner, and map results to the `{ ok, data }` / `{ ok, error }` envelope | Import repositories, Prisma, CLI, Telegram, agent, or evaluation code; contain business rules, prices, SQL, or a second confirmation path |
-| `apps/customer-web/` (approved, not implemented) | Next.js customer app for menu, chat, cart, and confirmation that consumes the HTTP API | Import `src/`, Prisma, or the agent; compute prices or totals; inject agent output as HTML |
+| `apps/customer-web/` (menu landing page implemented) | Next.js customer app for browsing the restaurant profile and menu; later chat, cart, and confirmation consume the same HTTP API | Import `src/`, Prisma, the AI SDK, or the agent; compute prices or totals from its own data; inject API or agent output as HTML |
 | `packages/contracts/` (implemented) | Shared Zod envelope/DTO schemas and inferred types for the HTTP contract | Contain business logic, import the backend runtime, or import Node APIs |
 | `src/config/env.ts` | Load `.env`, validate variables with Zod (including `DATABASE_URL`), return typed config | Log secrets or read business state |
 | `src/db/client.ts` | Create one Prisma client with the PostgreSQL driver adapter, verify connectivity, and disconnect on shutdown | Contain business rules or accept a model-supplied URL |
@@ -393,9 +397,12 @@ packages/contracts -> zod only
   order reads never create a session, cart mutations use the existing
   create-or-get policy, and order DTOs omit the session ID, cart fingerprint, and
   confirmation identifiers.
-- `apps/customer-web/` (approved, not implemented) must not import `src/`,
-  Prisma, or the agent. It imports shared DTO types only from `packages/contracts`
-  and treats all values from the API as untrusted input.
+- `apps/customer-web/` must not import `src/`, Prisma, the AI SDK, or the agent.
+  It imports shared DTO types only from `packages/contracts` and treats all values
+  from the API as untrusted input. `API_BASE_URL` is server-only and read only in
+  `lib/api/base-url.ts`; browser requests use the same-origin `/api` proxy, and
+  every response is validated with the shared contracts before rendering. Do not
+  use `NEXT_PUBLIC_*` variables or compute prices or totals in the client.
 - Only the composition roots (`src/index.ts`, `src/telegram/main.ts`,
   `src/http/main.ts`) construct concrete services; `src/composition.ts` holds the
   shared construction.
@@ -1517,6 +1524,7 @@ Configuration is loaded once at startup and validated with Zod.
 | `EMBEDDING_TIMEOUT_MS` | No | `60000` | Timeout for one embedding batch request |
 | `DATABASE_URL` | Yes | none | PostgreSQL connection URL for application persistence |
 | `API_PORT` | No | `3001` | HTTP API listen port (binds `127.0.0.1`) |
+| `API_BASE_URL` | Web only | `http://127.0.0.1:3001` | Server-side backend target for the Next.js `/api` proxy; never exposed to the browser |
 | `NODE_ENV` | No | `development` | `development`, `test`, or `production`; production adds the `Secure` cookie attribute |
 | `RESTAURANT_ID` | No | `tablemate_bistro` | Trusted knowledge tenant for agent retrieval and the API restaurant route; never model or client supplied |
 | `WEB_SESSION_SECRET` | HTTP API only | none | At least 32 characters; signs and verifies the guest cookie |
@@ -1530,16 +1538,19 @@ proposed and must be confirmed at implementation time):
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `WEB_ORIGIN` | Yes for HTTP | none | Allowed browser origin for origin/CSRF checks |
-| `NEXT_PUBLIC_API_BASE_URL` | Yes for the web build | none | Browser-visible API base URL |
+
+The web app uses a server-only `API_BASE_URL` and a same-origin `/api` proxy
+(ADR-046) rather than the earlier planned `NEXT_PUBLIC_API_BASE_URL`.
 
 Rules:
 
-- Do not read `process.env` directly outside `src/config/env.ts`.
+- Do not read `process.env` directly outside `src/config/env.ts` and
+  `apps/customer-web/lib/api/base-url.ts`.
 - Do not print the API key or database URLs, even when validation fails.
 - Do not hardcode a model name in source.
 - Unit tests construct services directly and do not require provider credentials.
   Database integration tests require `TEST_DATABASE_URL` and fail fast without it.
-- Do not add the planned web variables, scripts, or packages until their milestone.
+- Do not add `WEB_ORIGIN` or CORS/rate-limiting configuration until its milestone.
 
 ---
 
@@ -1555,7 +1566,7 @@ existing boundaries:
 | Multiple restaurants | Restaurant ID in trusted session context, menu service, and knowledge services | Replace the process-wide `RESTAURANT_ID` with a per-customer binding; knowledge tables are already multi-tenant |
 | Real inventory | Availability service + reservation service | Reservation semantics and expiry |
 | Payment | New service behind a new approved tool | New security review |
-| Web/mobile client | `src/http/` Fastify adapter plus `apps/customer-web` Next.js app over the same runner/services | Approved for the web channel (ADR-035–ADR-045); implement in the planned milestones; do not move business rules into the client |
+| Web/mobile client | `src/http/` Fastify adapter plus `apps/customer-web` Next.js app over the same runner/services | Menu landing page implemented (Milestone 2A); add chat, cart, and confirmation views in the approved milestones; do not move business rules into the client |
 | Streaming | Runner streaming API + CLI renderer | Preserve authoritative panels |
 | Multi-agent | Agent orchestration layer | Do not let specialists bypass services |
 | MCP integration | Tool adapter layer | Treat external data as untrusted |
@@ -1572,9 +1583,15 @@ TableMate-agent/
   AGENTS.md
   README.md
   package.json
-  apps/customer-web/           # Next.js app (approved, not implemented)
+  apps/customer-web/           # Next.js menu landing page (implemented)
+    app/                       # layout, landing page, loading, error, and 404
+    components/                # header, hero, category nav, menu, and states
+    lib/api/                   # base URL, contract-validated client, loader
+    lib/format/                # integer money and opening-hours helpers
+    lib/menu/                  # category grouping and labels
+    tests/                     # jsdom component, client, boundary, proxy tests
   packages/contracts/          # shared HTTP envelope/DTO Zod schemas (implemented)
-    src/{envelope,health,menu,messages,restaurant,session,index}.ts
+    src/{envelope,health,menu,messages,orders,restaurant,session,cart,index}.ts
     test/                      # strict-schema and boundary tests
   tsconfig.json
   tsconfig.build.json          # Phase 0
@@ -1706,10 +1723,11 @@ The following capabilities were verified in installed `ai@7.0.179` and
   remains functional. Evaluation tests use `MockLanguageModelV4`; no live judge
   call is required.
 - Vitest `5.1.1` runs on Node `v22.23.1` with TypeScript `7.0.2`.
-- Fastify `5.12.9` is installed for the HTTP API foundation. Next.js,
-  React, and `apps/customer-web` are not installed or version-verified; their
-  versions are pinned at implementation time (ADR-035, ADR-038, ADR-039). Do not
-  describe them as installed.
+- Fastify `5.12.9` is installed for the HTTP API. Next.js `16.5.1`, React
+  `19.3.1`, and Tailwind CSS `4.3.5` are installed for `apps/customer-web`; the
+  production build succeeds without a running backend because the landing page is
+  dynamic and fetched at request time. jsdom `31.3.0` and Testing Library run the
+  web component tests without a browser (ADR-035, ADR-038, ADR-046).
 
 The application-owned order approval workflow is verified by deterministic
 service and runner integration tests. No provider-specific approval API is

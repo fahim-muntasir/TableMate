@@ -1,6 +1,6 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 01–13 and 17–19 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, the read-only agent knowledge tool, an isolated RAG evaluation harness, Milestone 1B (npm workspaces, shared HTTP contracts, and a Fastify HTTP API), Milestone 1C (signed-cookie guest identity and server-side session management), Milestone 1D (guest conversation turn and text-only history endpoints), and Milestone 1E (guest cart CRUD and order read endpoints); payments remain unimplemented.**
+> **Status: Milestones 01–13 and 17–19 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, the read-only agent knowledge tool, an isolated RAG evaluation harness, Milestone 1B (npm workspaces, shared HTTP contracts, and a Fastify HTTP API), Milestone 1C (signed-cookie guest identity and server-side session management), Milestone 1D (guest conversation turn and text-only history endpoints), Milestone 1E (guest cart CRUD and order read endpoints), and Milestone 2A (the Next.js customer web menu foundation); payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
@@ -14,9 +14,10 @@
 > `@tablemate/contracts` package, a Fastify HTTP API for health, restaurant, menu,
 > guest session, conversation, cart, and order-read routes, and signed-cookie guest
 > identity with server-side session create/get/reset are implemented
-> (ADR-035–ADR-045). The Next.js web app, CORS, rate limiting, and any separate
-> confirmation endpoint remain approved but unimplemented. Payment processing
-> remains unimplemented.
+> (ADR-035–ADR-046). The Next.js customer web app's restaurant and menu landing
+> page is implemented in `apps/customer-web`; its chat, cart, order, and
+> confirmation views, CORS, rate limiting, and any separate confirmation endpoint
+> remain approved but unimplemented. Payment processing remains unimplemented.
 > Do not start later tasks without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
@@ -28,7 +29,7 @@ and ask the human owner which instruction should win.
 ## 1. Mission
 
 TableMate is an AI-powered restaurant waiter available in the terminal, on
-Telegram, and (approved, pending implementation) through a customer web app. A
+Telegram, and, for menu browsing, through a customer web app. A
 customer talks to it in natural language to explore a menu, get recommendations,
 manage a cart, and place an order after explicit confirmation.
 
@@ -61,21 +62,27 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after the Milestone 1E cart and order HTTP API (2026-12-14):
+Verified after the Milestone 2A customer web menu foundation (2026-12-14):
 
 - `package.json` is ESM (`"type": "module"`) with npm workspaces
   (`packages/*`, `apps/*`) and scripts for `dev`, `dev:telegram`, `dev:api`,
-  `api`, `build`, `build:contracts`, `start`, `telegram`, `typecheck`,
-  `typecheck:contracts`, `test`, `test:contracts`, `test:watch`, `test:db`,
-  `check`, `db:generate`, `db:migrate`, `db:migrate:deploy`, `db:seed`,
-  `knowledge:ingest`, `eval:rag`, and `postinstall`.
+  `dev:web`, `api`, `build`, `build:contracts`, `build:web`, `start`, `telegram`,
+  `typecheck`, `typecheck:contracts`, `typecheck:web`, `test`, `test:contracts`,
+  `test:web`, `test:watch`, `test:db`, `check`, `db:generate`, `db:migrate`,
+  `db:migrate:deploy`, `db:seed`, `knowledge:ingest`, `eval:rag`, and
+  `postinstall`.
 - Installed: `ai@7.0.179`, `@ai-sdk/google@4.0.124`, `grammy@1.48.0`,
   `fastify@5.12.9`, `@prisma/client@7.10.1`, `@prisma/adapter-pg@7.10.1`,
   `pg@8.23.1`, `zod@4.6.7`, `dotenv@18.0.10`, `typescript@7.0.2`, `tsx`,
   `@types/node@^22.12.0`, `@types/pg@8.23.1`, `prisma@7.10.1`, and
   `vitest@5.1.1`. An npm override pins `effect@3.22.6` for a clean audit.
-  The private `@tablemate/contracts` workspace package compiles to `dist/` and
-  is consumed by the backend and the future web app.
+  The web workspace adds `next@16.5.1`, `react@19.3.1`, `react-dom@19.3.1`,
+  `tailwindcss@4.3.5`, `@tailwindcss/postcss@4.3.5`, `postcss@8.5.35`,
+  `jsdom@31.3.0`, `@testing-library/react@16.3.3`,
+  `@testing-library/dom@10.4.2`, `@testing-library/jest-dom@8.0.0`,
+  `@vitejs/plugin-react@6.3.1`, `@types/react@19.3.3`, and
+  `@types/react-dom@19.3.0`. The private `@tablemate/contracts` workspace package
+  compiles to `dist/` and is consumed by the backend and the customer web app.
 - `prisma/schema.prisma` defines `Customer` with nullable unique
   `telegramUserId` and `webGuestId` identity columns, `ConversationSession`,
   `ConversationMessage`, `SessionStatus`, and `MessageRole`, plus
@@ -157,7 +164,20 @@ Verified after the Milestone 1E cart and order HTTP API (2026-12-14):
   ownership-checked `getOrder` read and the approval workflow's pending read. The
   adapter imports no repositories, Prisma, CLI, Telegram, agent, or evaluation
   code. There is no confirmation, draft, validation, or cancellation endpoint;
-  CORS, rate limiting, and the web app remain unimplemented.
+  CORS, rate limiting, and the web chat/cart/order views remain unimplemented.
+- `apps/customer-web/` is the `@tablemate/customer-web` Next.js 16 App Router
+  workspace. It renders a mobile-first restaurant landing page from the same HTTP
+  API: restaurant profile, opening hours in the restaurant time zone, contact
+  links, category navigation, availability-aware menu cards, and the allergen
+  disclaimer. `app/page.tsx` is a thin server-side loader; `components/` holds pure
+  render components; `lib/api/` holds the server-only `API_BASE_URL` resolver, a
+  contract-validated API client with safe `WebApiError` messages, and the parallel
+  landing loader; `lib/format/` formats integer poisha and opening hours; and
+  `lib/menu/` groups items and maps display labels. `next.config.ts` proxies
+  browser `/api/*` requests to `API_BASE_URL`, so no CORS or public API environment
+  variable is needed. Tests use Vitest with jsdom and Testing Library. The app
+  imports only `@tablemate/contracts` from the backend; it has no chat, cart,
+  order, or confirmation UI yet, and it computes no prices or totals.
 - `tests/` contains foundation unit tests for configuration and logging, plus
   domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
   conversation-session, cart, order, and approval tests. CLI tests inject
@@ -209,16 +229,21 @@ Verified after the Milestone 1E cart and order HTTP API (2026-12-14):
   semantics, CRUD, validation, price-tampering rejection, guest isolation, reset,
   and query rejection), and order-read HTTP tests (pending and by-ID reads,
   ownership, missing state, stale drafts, and confirmation through
-  `POST /messages`). Database test files run serially because they share one
-  test database.
+  `POST /messages`). Milestone 2A adds the web workspace's strict typecheck,
+  integer-money and opening-hours unit tests, contract-validation and loader
+  tests, jsdom component tests for the landing page, category navigation, and item
+  cards, an import/environment boundary test, and a `/api` proxy configuration
+  test. Database test files run serially because they share one test database.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`. It
   includes `src/`, `tests/`, `evaluation/`, `prisma/`, `prisma7.config.ts`, and
   `vitest.config.ts`. `tsconfig.build.json` emits `dist/` from `src/`.
+  `apps/customer-web/tsconfig.json` mirrors the strict flags for the web app and
+  is checked by `npm run typecheck:web`.
 - `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`,
   `EMBEDDING_MODEL`, `EMBEDDING_MAX_RETRIES`, `EMBEDDING_TIMEOUT_MS`,
-  `DATABASE_URL`, `API_PORT`, `RESTAURANT_ID`, `WEB_SESSION_SECRET` (HTTP only),
-  `NODE_ENV`, `TEST_DATABASE_URL` (tests only), `TELEGRAM_BOT_TOKEN` (Telegram
-  only), and `LOG_LEVEL`.
+  `DATABASE_URL`, `API_PORT`, `API_BASE_URL` (web only), `RESTAURANT_ID`,
+  `WEB_SESSION_SECRET` (HTTP only), `NODE_ENV`, `TEST_DATABASE_URL` (tests only),
+  `TELEGRAM_BOT_TOKEN` (Telegram only), and `LOG_LEVEL`.
 - Generated Prisma Client lives in `src/generated/prisma` and is gitignored.
   `typecheck`, `build`, and `postinstall` run `prisma generate`.
 - The repository is a git repository. A local `.env` exists and is ignored;
@@ -246,7 +271,7 @@ the repository or in the installed package's type definitions.
   operation.
 - The terminal interface uses one customer session per process. The Telegram
   interface maps each Telegram user to an independent session in the same
-  process. The approved web interface maps each browser guest, resolved from a
+  process. The web interface maps each browser guest, resolved from a
   signed HttpOnly cookie, to an independent session in the same process. The
   store API must stay session-scoped so isolation can be tested. Sessions are not
   portable across channels: a web session cannot be continued on Telegram or the
@@ -333,6 +358,17 @@ These invariants are mandatory and must be covered by tests:
 ## 5. Module layout and dependency rules
 
 ```text
+apps/
+  customer-web/                @tablemate/customer-web Next.js 16 App Router app
+    package.json
+    next.config.ts             Same-origin /api proxy from server-only API_BASE_URL
+    postcss.config.mjs         Tailwind CSS PostCSS plugin
+    app/                       Root layout, landing page, loading, error, and 404
+    components/                Header, hero, category nav, menu, and error states
+    lib/api/                   Base URL, contract-validated client, landing loader
+    lib/format/                Integer-poisha money and opening-hours helpers
+    lib/menu/                  Category grouping and display labels
+    tests/                     Vitest jsdom component, client, boundary, proxy tests
 packages/
   contracts/                   @tablemate/contracts HTTP DTO schemas (Zod)
     package.json
@@ -458,18 +494,12 @@ tests/
   evaluation/                  Deterministic evaluation tests
 ```
 
-Approved future structure (planned; not yet implemented):
-
-```text
-apps/
-  customer-web/                Next.js customer web app (approved, not implemented)
-```
-
 The `src/http/` routes implemented so far are read-only data reads, guest session
 create/get/reset, guest conversation turn/history, guest cart CRUD, and guest
 pending/order-by-ID reads. Confirmation remains a `POST /api/v1/messages` turn;
-there is no confirmation endpoint. CORS, rate limiting, and the web app arrive in
-later approved milestones.
+there is no confirmation endpoint. The customer web app renders the restaurant
+and menu landing page only. Its chat, cart, order, and confirmation views, CORS,
+and rate limiting arrive in later approved milestones.
 
 Dependency direction:
 
@@ -554,9 +584,13 @@ Rules:
   create a session, and cart mutations may only use the create-or-get session
   policy. Order DTOs must omit the session ID, cart fingerprint, and every
   confirmation identifier. CORS and rate limiting arrive later.
-- `apps/customer-web` (approved, not implemented) must import shared DTO types
-  only from `packages/contracts`. It must not import `src/`, Prisma, or the agent,
-  and it must never compute prices or totals.
+- `apps/customer-web` is implemented for menu browsing. It must import shared DTO
+  types only from `packages/contracts`. It must not import `src/`, Prisma, the AI
+  SDK, or the agent, and it must never compute prices or totals from its own data.
+  `API_BASE_URL` is server-only and read only in `lib/api/base-url.ts`; the app
+  must not use `NEXT_PUBLIC_*` variables. Browser data access goes through the
+  same-origin `/api` proxy, and every API response is validated with the shared
+  contracts before rendering. Render all API text as text, never as HTML.
 - No circular imports. If a cycle appears, move shared types to `domain/`.
 - Do not create a generic "utils" dumping ground. Add a focused module only when
   at least two real call sites justify it.
@@ -600,12 +634,13 @@ Do not install a dependency without:
 
 The approved stack is TypeScript, Node.js, Vercel AI SDK, Google Gemini provider,
 grammY, Zod, Vitest, npm workspaces, PostgreSQL, Prisma ORM 7 with the `pg` driver
-adapter, and in-memory business state. For the approved customer web channel, the
-stack adds Fastify (backend HTTP adapter), Next.js and React (`apps/customer-web`),
-and a `packages/contracts` workspace for shared Zod DTO schemas (ADR-035–ADR-039).
-Versions are pinned at implementation time after checking the registry; none are
-recorded here. `dotenv` and `tsx` are already present and may be used for local
-configuration and development execution.
+adapter, and in-memory business state. For the customer web channel, the stack adds
+Fastify (backend HTTP adapter), Next.js and React (`apps/customer-web`), Tailwind
+CSS with its PostCSS plugin for styling, jsdom with Testing Library for web
+component tests, and a `packages/contracts` workspace for shared Zod DTO schemas
+(ADR-035–ADR-039, ADR-046). Versions are pinned in the package manifests after
+checking the registry. `dotenv` and `tsx` are already present and may be used for
+local configuration and development execution.
 
 Do not add Express, a second web framework, Redis, a second ORM or database,
 LangGraph, MCP servers, Docker, a build orchestrator such as Turborepo or Nx, or
@@ -676,11 +711,20 @@ multi-agent frameworks to the MVP.
   API still needs integration tests for per-session turn serialization, foreign
   identifiers, rate limits, and origin rejection, using an injected runner and
   mock model rather than a live provider.
-- The customer web app (approved, not implemented) needs its own test setup and
-  component tests for menu, chat, cart, and confirmation rendering. Tests must not
-  require a live Gemini key, a real browser, or a database in `npm test`, must not
-  import Prisma or `src/`, and must assert that agent output is rendered as text,
-  never injected as HTML.
+- The customer web app has its own Vitest + jsdom setup under
+  `apps/customer-web/tests/`. It covers integer-poisha money formatting,
+  opening-hours grouping and open/closed evaluation, strict `API_BASE_URL`
+  validation, contract-validated API responses with safe errors, the parallel
+  landing loader, the landing page, category navigation, and menu item cards. An
+  import and environment boundary test proves the app never imports `src/`,
+  Prisma, the AI SDK, or a non-contracts `@tablemate/*` package, never uses
+  `NEXT_PUBLIC_*`, reads `process.env` only in `lib/api/base-url.ts`, and keeps
+  client components away from server API modules. A configuration test proves the
+  `/api` proxy rewrites to the configured backend. Tests must not require a live
+  Gemini key, a real browser, a live API, or a database in `npm test`, must not
+  import Prisma or `src/`, and must assert that API and agent text is rendered as
+  text, never injected as HTML. Future web chat, cart, and confirmation views need
+  component and integration tests added with those milestones.
 - Embedding tests use `MockEmbeddingModelV4` from `ai/test` and must not call a
   live provider. They must prove batch ordering, dimension/task-type forwarding,
   vector validation, query `RETRIEVAL_QUERY` forwarding, and that provider error
@@ -709,6 +753,13 @@ For evaluation changes, also run:
 
 ```bash
 npm run eval:rag -- --dry-run
+```
+
+For customer web changes, also run the web suite and production build:
+
+```bash
+npm run test:web
+npm run build:web
 ```
 
 If a build script exists, also run:
@@ -983,14 +1034,18 @@ Implemented scripts:
 npm run dev          # tsx src/index.ts (terminal)
 npm run dev:telegram # tsx src/telegram/main.ts (Telegram long polling)
 npm run dev:api      # build contracts, then tsx src/http/main.ts (HTTP API)
+npm run dev:web      # next dev: customer web app on http://localhost:3000
 npm run api          # node dist/http/main.js (built API)
 npm run build        # build contracts + prisma generate + tsc -p tsconfig.build.json
 npm run build:contracts # compile @tablemate/contracts to its dist/
+npm run build:web    # build contracts, then next build for the customer web app
 npm run start        # node dist/index.js (terminal)
 npm run telegram     # node dist/telegram/main.js (Telegram)
-npm run typecheck    # build/typecheck contracts + prisma generate + tsc --noEmit
-npm test             # build contracts + vitest run + contracts tests (requires TEST_DATABASE_URL)
+npm run typecheck    # build/typecheck contracts + prisma generate + tsc --noEmit + web typecheck
+npm test             # build contracts + vitest run + contracts tests + web tests (requires TEST_DATABASE_URL)
 npm run test:contracts # run the contracts workspace tests only
+npm run test:web     # build contracts, then run the customer web app tests only
+npm run typecheck:web # build contracts, then type-check the customer web app only
 npm run test:watch   # build contracts once, then vitest
 npm run test:db      # build contracts, then vitest run tests/integration/db
 npm run check        # typecheck + test
@@ -1015,6 +1070,7 @@ EMBEDDING_MAX_RETRIES=2      # optional; 0-5, SDK retries per embedding batch
 EMBEDDING_TIMEOUT_MS=60000   # optional; one batch request timeout
 DATABASE_URL=postgresql://... # required; never commit or print
 API_PORT=3001                # optional; HTTP API listener port, defaults to 3001
+API_BASE_URL=http://127.0.0.1:3001 # web only; server-side /api proxy target; never public
 NODE_ENV=development         # optional; development | test | production; production adds Secure cookies
 RESTAURANT_ID=tablemate_bistro # optional; trusted knowledge tenant for agent retrieval and the API restaurant route
 WEB_SESSION_SECRET=...       # HTTP API only; >=32 characters; signs the guest cookie; never commit
@@ -1023,17 +1079,17 @@ TELEGRAM_BOT_TOKEN=...       # optional; required only by the Telegram interface
 LOG_LEVEL=info               # debug | info | warn | error
 ```
 
-These scripts and variables are implemented and verified as of the Milestone 1E
-cart and order HTTP API. Milestone 1E adds no script, dependency, or variable. Live
-evaluation reuses `DATABASE_URL`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`,
-and `EMBEDDING_MODEL`; it adds no new variable or dependency. Do not add scripts,
-dependencies, or coverage tooling without approval.
+These scripts and variables are implemented and verified as of the Milestone 2A
+customer web menu foundation (2026-12-14). Live evaluation reuses `DATABASE_URL`,
+`GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`, and `EMBEDDING_MODEL`; it adds no
+new variable or dependency. Do not add scripts, dependencies, or coverage tooling
+without approval.
 
-Later web-channel milestones will add `WEB_ORIGIN` and
-`NEXT_PUBLIC_API_BASE_URL`, plus the remaining web scripts and CORS/rate-limiting
-configuration. Those names and their exact semantics are not implemented or
-verified; confirm them at implementation time and do not add them to
-`.env.example`, scripts, or source until their milestone.
+Later web-channel milestones will add `WEB_ORIGIN` (or confirmed equivalent) and
+CORS/rate-limiting configuration. The web app uses a server-only `API_BASE_URL`
+and a same-origin `/api` proxy (ADR-046); it does not use a public
+`NEXT_PUBLIC_API_BASE_URL`. That earlier planned name is superseded. Do not add
+`WEB_ORIGIN` to `.env.example`, scripts, or source until its milestone.
 
 ---
 

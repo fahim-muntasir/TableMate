@@ -5,6 +5,7 @@ src/generated/
 .env.*
 !.env.example
 .env.local
+.next/
 coverage/
 evaluation/reports/
 *.log

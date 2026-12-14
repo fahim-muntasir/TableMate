@@ -4,7 +4,8 @@ An AI-powered restaurant waiter built with TypeScript, Node.js, the Vercel AI
 SDK, Google Gemini, and grammY. A customer talks to it in natural language to
 explore a menu, get recommendations, manage a cart, and place an order after
 explicit confirmation through the terminal or a Telegram bot. A customer-facing
-web app over an HTTP API is approved but not yet implemented.
+Next.js web app renders the same backend restaurant profile and menu over the HTTP
+API; web chat, cart, and confirmation views remain planned.
 
 ## Development status
 
@@ -25,21 +26,25 @@ retrieval and grounded-answer quality with a versioned dataset, deterministic
 checks, and comparable reports. Cart, draft, approval, and order state remain in
 memory. Payment processing is not implemented.
 
-A customer-facing web app over an HTTP API is approved in scope. Milestones 1A
+A customer-facing web app over an HTTP API is implemented for menu browsing.
+Milestones 1A
 (documentation and ADRs), 1B (npm workspaces, `packages/contracts`, and a
 Fastify API foundation), 1C (signed-cookie guest identity and server-side session
 management), 1D (guest conversation turn and text-only history endpoints), and 1E
 (guest cart CRUD and order read endpoints) are implemented. The next confirmation
-step remains a normal conversation turn: there is no confirmation endpoint. The
-Next.js web app, CORS, and rate limiting are not implemented. The remaining work
-is tracked as Milestones 1F–1G in `docs/IMPLEMENTATION_PLAN.md`, with decisions in
-ADR-035–ADR-045.
+step remains a normal conversation turn: there is no confirmation endpoint.
+Milestone 2A (customer web frontend foundation) is also implemented: a Next.js 16
+App Router app in `apps/customer-web` renders the restaurant profile and menu from
+the HTTP API through a same-origin server-side proxy, with loading, empty, and safe
+error states. The web chat, cart, order, and confirmation views, CORS, and rate
+limiting are not implemented. The remaining work is tracked as Milestones 1F–1G in
+`docs/IMPLEMENTATION_PLAN.md`, with decisions in ADR-035–ADR-046.
 
 Implemented; automated test coverage is in place:
 
 - strict TypeScript with ESM and separate typecheck/build configurations,
-- npm scripts for development, Telegram development, build, start, typecheck,
-  and tests,
+- npm scripts for development, Telegram development, the HTTP API, the customer
+  web app, build, start, typecheck, and tests,
 - Vitest with a Node environment and deterministic AI SDK mock models,
 - environment loading and validation with Zod, including `DATABASE_URL`,
 - PostgreSQL persistence through Prisma 7 for customers, conversation sessions,
@@ -122,6 +127,12 @@ Implemented; automated test coverage is in place:
 - guest cart read/add/update/remove endpoints and pending/order-by-ID reads that
   delegate to the existing cart, order, and approval services with
   cookie-derived sessions and authoritative prices and totals,
+- a Next.js 16 App Router customer web foundation in `apps/customer-web` that
+  loads the restaurant profile and menu from the HTTP API on the server, renders
+  responsive category navigation and availability-aware item cards, validates
+  every response against `@tablemate/contracts`, proxies browser `/api` requests
+  to a server-only `API_BASE_URL`, and provides distinct loading, empty, and safe
+  error states,
 
 The application persists conversation sessions and messages in PostgreSQL, so
 chat history survives restarts. Cart, draft, approval, and order state remain in
@@ -163,7 +174,10 @@ commit `.env`; it is ignored by Git. The key and `GEMINI_MODEL` are validated at
 startup and used when the agent makes model requests. `DATABASE_URL` must point
 at a PostgreSQL database the app may migrate. Set `TELEGRAM_BOT_TOKEN` only when
 running the Telegram interface; the terminal interface does not require it. Set
-`WEB_SESSION_SECRET` (at least 32 characters) only when running the HTTP API.
+`WEB_SESSION_SECRET` (at least 32 characters) only when running the HTTP API. Set
+`API_BASE_URL` only when the backend does not run on the default
+`http://127.0.0.1:3001`; the web app proxies browser `/api` requests to it
+server-side.
 
 Create the schema:
 
@@ -213,6 +227,7 @@ silently skipping database tests.
 | `EMBEDDING_TIMEOUT_MS` | No | `60000` | Timeout for one embedding batch request in milliseconds. |
 | `DATABASE_URL` | Yes | none | PostgreSQL connection URL used by the app and Prisma CLI. Never commit or log it. |
 | `API_PORT` | No | `3001` | Local port for the HTTP API. |
+| `API_BASE_URL` | Web only | `http://127.0.0.1:3001` | Server-side backend URL used by the Next.js `/api` proxy. Never exposed to the browser. |
 | `WEB_SESSION_SECRET` | HTTP only | none | Secret (at least 32 characters) used to sign and verify the browser guest cookie. Never commit or log it. |
 | `NODE_ENV` | No | `development` | One of `development`, `test`, `production`. `production` adds the `Secure` cookie attribute. |
 | `RESTAURANT_ID` | No | `tablemate_bistro` | Trusted knowledge tenant used by the agent tool and the API restaurant route. The model and client cannot choose it. |
@@ -230,14 +245,18 @@ variable and allowed values, but never prints the supplied values.
 | `npm run dev` | Run the terminal app (`src/index.ts`) directly with `tsx`. |
 | `npm run dev:telegram` | Run the Telegram bot (`src/telegram/main.ts`) with `tsx`. |
 | `npm run dev:api` | Build contracts, then run the HTTP API (`src/http/main.ts`) with `tsx`. |
+| `npm run dev:web` | Run the customer web app (Next.js) at `http://localhost:3000`. Needs the HTTP API. |
 | `npm run api` | Run the built HTTP API from `dist/http/main.js`. Requires a build first. |
 | `npm run build` | Build contracts, generate Prisma Client, and compile `src/` to `dist/`. |
+| `npm run build:web` | Build contracts, then create the customer web production build. |
 | `npm run build:contracts` | Compile `@tablemate/contracts` to its `dist/`. |
 | `npm start` | Run the built terminal app from `dist/`. Requires a build first. |
 | `npm run telegram` | Run the built Telegram bot from `dist/`. Requires a build first. |
-| `npm run typecheck` | Build and typecheck contracts, generate Prisma Client, and type-check `src/`, `tests/`, `evaluation/`, `prisma/`, and the config files. |
-| `npm test` | Build contracts, run the Vitest suite once against `TEST_DATABASE_URL`, then run the contracts tests. |
+| `npm run typecheck` | Build and typecheck contracts, generate Prisma Client, type-check `src/`, `tests/`, `evaluation/`, `prisma/`, and the config files, then type-check the web app. |
+| `npm test` | Build contracts, run the Vitest suite once against `TEST_DATABASE_URL`, then run the contracts and web test suites. |
 | `npm run test:contracts` | Run the `packages/contracts` tests only. |
+| `npm run test:web` | Build contracts, then run the customer web tests only. |
+| `npm run typecheck:web` | Build contracts, then type-check the customer web app only. |
 | `npm run test:watch` | Build contracts once, then run Vitest in watch mode. |
 | `npm run test:db` | Build contracts, then run only the PostgreSQL integration tests. |
 | `npm run check` | Typecheck, then run the test suite. |
@@ -310,9 +329,10 @@ persisted in PostgreSQL. Cart and order state remain in process memory.
 
 The adapter is webhook-compatible: `createTelegramBot` returns a grammY `Bot`,
 and a future webhook host can call `bot.handleUpdate(update)` instead of
-`bot.start()`. The Telegram adapter does not use a web framework. The web
-channel's guest identity and session routes are implemented over the HTTP API;
-the Next.js web app is approved but not implemented; see Development status.
+`bot.start()`. The Telegram adapter does not use a web framework. The web channel's
+guest identity, session, conversation, cart, and order-read routes are implemented
+over the HTTP API, and the customer web app renders the menu from that API; web
+chat, cart, and confirmation views are still planned. See Development status.
 
 ### HTTP API
 
@@ -421,6 +441,27 @@ malformed, tampered, or expired cookie is rejected with `401 UNAUTHORIZED`
 confirmation remains a conversation turn, and CORS plus rate limiting are not
 implemented yet.
 
+## Customer web app
+
+The customer web app is a Next.js App Router workspace app. It needs the HTTP API
+running with seeded restaurant data:
+
+```bash
+npm run db:seed
+npm run dev:api     # terminal 1, http://127.0.0.1:3001
+npm run dev:web     # terminal 2, http://localhost:3000
+```
+
+The browser calls only same-origin `/api/*`; Next proxies those requests to
+`API_BASE_URL` (default `http://127.0.0.1:3001`). The backend hostname stays
+server-side, no CORS is required, and the guest cookie will pass through the proxy
+when the later chat and cart screens use it. The landing page is rendered on the
+server and shows the restaurant profile, opening hours, contact links, category
+navigation, and the menu with backend prices and availability. Unknown pages,
+backend failures, an empty menu, and unexpected render errors each have a
+distinct safe state. Chat, cart, order, and confirmation views are not part of
+this milestone. See ADR-046.
+
 ## RAG evaluation
 
 The `evaluation/` directory is isolated from production code. It measures
@@ -461,6 +502,14 @@ by synthetic test fixtures; treat metrics as directional.
 ## Project structure
 
 ```text
+apps/
+  customer-web/
+    app/                App Router layout, landing page, loading, error, and 404
+    components/         Header, hero, category nav, menu sections, and item cards
+    lib/api/            Server-only base URL, contract-validated client, loader
+    lib/format/         Integer money formatting and opening-hours helpers
+    lib/menu/           Category grouping and display labels
+    tests/              jsdom component, API client, boundary, and proxy tests
 packages/
   contracts/          Shared HTTP envelope and DTO Zod schemas (compiled to dist/)
 src/
@@ -572,10 +621,11 @@ tests/
 `src/generated/prisma` is generated by `prisma generate` and is gitignored. Do
 not edit it by hand.
 
-Planned and approved but not yet implemented: `apps/customer-web`, CORS, and rate
-limiting. Guest identity, session management, conversation turn/history, cart
-CRUD, and order reads over the HTTP API are implemented. See
-`docs/ARCHITECTURE.md` and ADR-035–ADR-045 in `docs/TECHNICAL_DECISIONS.md`.
+Planned and approved but not yet implemented: the web chat, cart, order, and
+confirmation views, CORS, and rate limiting. The customer web menu foundation,
+guest identity, session management, conversation turn/history, cart CRUD, and
+order reads over the HTTP API are implemented. See `docs/ARCHITECTURE.md` and
+ADR-035–ADR-046 in `docs/TECHNICAL_DECISIONS.md`.
 
 ## Documentation
 

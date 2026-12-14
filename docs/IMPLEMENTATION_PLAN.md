@@ -7,9 +7,12 @@ restaurant-scoped semantic retrieval, the agent knowledge tool, and the RAG
 evaluation harness. Milestones 1A (documentation and ADRs), 1B (workspaces,
 contracts, and the HTTP API foundation), 1C (guest identity and sessions), 1D
 (conversation turn and history endpoints), and 1E (cart CRUD and order reads) are
-implemented. Confirmation remains a conversation turn. The customer web app, CORS,
-and rate limiting (Milestones 1F–1G) are not implemented. Historical tasks below
-describe the original plan and may be superseded by approved milestone decisions.
+implemented. Milestone 2A implements the first slice of Milestone 1F: the Next.js
+customer web app's restaurant and menu landing page. Confirmation remains a
+conversation turn. The remaining web chat, cart, order, and confirmation views,
+CORS, and rate limiting (Milestones 1F–1G) are not implemented. Historical tasks
+below describe the original plan and may be superseded by approved milestone
+decisions.
 **Version:** 2.0
 **Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
@@ -1586,6 +1589,14 @@ cart route, any second confirmation path, and the web app UI.
 
 **Goal:** Deliver the Next.js customer app over the HTTP API.
 
+**Status:** Milestone 2A implements the menu-browsing foundation in
+`apps/customer-web`: a mobile-first server-rendered landing page with the
+restaurant profile, opening hours, contact links, category navigation, menu items,
+backend prices and availability, and loading, empty, and safe error states. It
+imports DTOs only from `packages/contracts`, validates every response, and proxies
+browser `/api` requests through a server-only `API_BASE_URL`. Web chat, cart,
+order, and confirmation views remain in this milestone.
+
 **Changes:**
 
 - Add `apps/customer-web` with menu, chat, cart, and confirmation views.
@@ -1636,9 +1647,11 @@ multi-tenant web support.
 
 ## 33. Recommended next milestone
 
-Implement Milestone 1B (HTTP API foundation) after this documentation amendment is
-reviewed. Use the HTTP contract to grow the web app incrementally. Independently,
-use live evaluation results to decide whether reranking, query rewriting, or a
-freshness/date filter is justified before expanding knowledge usage. Then consider
-a per-customer restaurant binding so the single process can serve more than one
-tenant. Payment processing remains separately gated.
+Implement the remaining Milestone 1F views (web chat, cart, order draft, and
+confirmation) on top of the implemented menu foundation, then Milestone 1G
+hardening. Use the HTTP contract to grow the web app incrementally without moving
+business rules into the client. Independently, use live evaluation results to decide
+whether reranking, query rewriting, or a freshness/date filter is justified before
+expanding knowledge usage. Then consider a per-customer restaurant binding so the
+single process can serve more than one tenant. Payment processing remains
+separately gated.

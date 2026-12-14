@@ -10,6 +10,7 @@ import { createWaiterRunner } from '../../../src/agent/runner.js';
 import { createMenuTools } from '../../../src/agent/tools/index.js';
 import type { TurnRunner } from '../../../src/http/message-routes.js';
 import { createTestHttpApp, type TestHttpApp } from '../../helpers/http-app.js';
+import { tamperCookieSignature } from '../../helpers/tamper-cookie.js';
 import {
   createWebGuestHarness,
   type WebGuestHarness,
@@ -114,9 +115,7 @@ function createConfirmationRunner(harness: WebGuestHarness): {
 describe('guest order read authentication', () => {
   it('rejects missing and tampered cookies on both read routes', async () => {
     const world = await createWorld();
-    const tampered = `${world.cookie.slice(0, -1)}${
-      world.cookie.endsWith('A') ? 'B' : 'A'
-    }`;
+    const tampered = tamperCookieSignature(world.cookie);
 
     for (const url of ['/api/v1/orders/pending', `/api/v1/orders/${world.orderId}`]) {
       for (const headers of [{}, { cookie: tampered }]) {

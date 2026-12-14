@@ -7,9 +7,12 @@ knowledge-tool, and RAG evaluation tests. The HTTP API tests (envelope, menu,
 restaurant, errors, contract drift, boundaries, guest identity/session lifecycle,
 conversation turn validation/concurrency, text-only history projection, cart CRUD
 and validation, and order reads/ownership/stale confirmation) are implemented
-in-process, including PostgreSQL `webGuestId` persistence tests. Web-security and
-customer web test layers are specified but not implemented.
-**Version:** 2.4
+in-process, including PostgreSQL `webGuestId` persistence tests. Customer web
+tests for the Milestone 2A menu landing page, API client, proxy configuration,
+formatting helpers, and import/environment boundaries are implemented with Vitest
+and jsdom. Web-security tests (origin, rate limiting) and the remaining web chat,
+cart, and confirmation UI tests are specified but not implemented.
+**Version:** 2.5
 **Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -81,9 +84,10 @@ agent in security tests. That redundancy is intentional for the critical path.
   model that must not be called. Cart tests use the real cart service over
   in-memory repositories, and order-read tests seed drafts and pending orders
   through the real order and approval services.
-- **Web app (approved, not implemented):** its own test runner configuration under
-  `apps/customer-web`. Component tests use fixtures or a mock API, never a live
-  API, browser, or database.
+- **Web app (menu landing page implemented):** its own Vitest + jsdom runner
+  configuration under `apps/customer-web`. Component and loader tests use fixtures
+  or a mock API, never a live API, browser, or database. PostgreSQL is not
+  required.
 
 ### 3.1 `vitest.config.ts` (implemented)
 
@@ -123,6 +127,10 @@ loads `.env` with `dotenv` only so database tests can read
 `tests/global-setup.ts` fails fast with setup instructions when
 `TEST_DATABASE_URL` is missing or unsafe.
 
+The web workspace has its own `vitest.config.mts` (jsdom, React plugin, and
+`tests/setup.ts` with `@testing-library/jest-dom`) and does not use the root
+database global setup. It has no `.env` dependency.
+
 ### 3.3 Commands
 
 ```bash
@@ -137,8 +145,9 @@ npm run eval:rag -- --allow-live            # live retrieval evaluation (paid)
 npm run eval:rag -- --allow-live --agent    # optional live agent evaluation
 npx vitest run tests/integration/http       # in-process HTTP API tests
 npm run test:contracts                     # packages/contracts tests
-# Planned web-channel commands (not available until their milestone):
-npm run test:web                           # customer web app tests
+npm run test:web                           # customer web app tests (Vitest + jsdom)
+npm run typecheck:web                      # customer web types only
+npm run build:web                          # customer web production build
 ```
 
 Coverage commands are intentionally omitted until `@vitest/coverage-v8` is
@@ -204,6 +213,7 @@ approved and installed.
 | `tests/unit/http/boundaries.test.ts` | adapter file set, forbidden persistence/CLI/Telegram/agent imports, composition isolation, no direct `process.env`, and no session/customer ID in the cookie module |
 | `tests/unit/contracts/drift.test.ts` | menu categories, dietary tags, allergens, preference tags, currency, weekdays, message-length limit, cart bounds, and order statuses match the backend domain |
 | `packages/contracts/test/*.test.ts` | strict success/error envelopes, public DTOs excluding stock quantities and internal fields, malformed codes, message body/reply/history strictness, cart/order body/params/data strictness, total arithmetic refinements, and package import boundaries |
+| `apps/customer-web/tests/*.test.{ts,tsx}` | integer-poisha money formatting, opening-hours grouping/open state, strict `API_BASE_URL` validation, contract-validated API success/error/network handling, parallel landing loading, landing page/category nav/item card rendering, unavailable and empty/truncated states, text-only rendering, import/environment boundaries, and `/api` proxy rewrites |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -667,21 +677,41 @@ The following coverage is required when the corresponding later endpoints land:
 Assertions must prove that the API contains no business rules and no second
 confirmation path. No HTTP test may call a live provider or a real browser.
 
-### 7.12 Customer web app (approved, not implemented)
+### 7.12 Customer web app (menu landing page implemented)
 
-Directory: `apps/customer-web` with its own runner configuration. Component and
-integration tests must cover:
+Directory: `apps/customer-web` with its own Vitest + jsdom configuration. The
+implemented Milestone 2A tests cover:
 
-- menu rendering from API data, with backend prices and totals;
-- chat turns and complete-response rendering;
-- cart view and mutation feedback;
-- the authoritative order summary and confirmation prompt;
-- that agent output is rendered as text, never injected as HTML;
-- an import-boundary test proving the app does not import `src/`, Prisma, or the
-  agent and imports DTO types only from `packages/contracts`.
+- integer-poisha formatting with string arithmetic and invalid-value rejection;
+- opening-hours grouping and open/closed evaluation in the restaurant time zone,
+  including split service and overnight intervals;
+- strict server-only `API_BASE_URL` validation and safe configuration errors;
+- contract-validated API responses, API error envelopes, non-JSON failures, and
+  network failures that never leak the payload;
+- the parallel landing loader and its safe failure mapping;
+- menu rendering from API data with backend prices and availability, category
+  navigation, unavailable-item text, empty and truncated menus, the about section,
+  and the allergen disclaimer;
+- that API text is rendered as text, never injected as HTML;
+- an import and environment boundary test proving the app does not import `src/`,
+  Prisma, the AI SDK, or the agent, imports DTO types only from
+  `packages/contracts`, never uses `NEXT_PUBLIC_*`, reads `process.env` only in
+  `lib/api/base-url.ts`, and keeps client components away from server API modules;
+- a configuration test proving the same-origin `/api` proxy rewrites to the
+  configured backend and fails fast on an invalid URL.
 
 Web tests must not require `GOOGLE_GENERATIVE_AI_API_KEY`, a live API, a real
-browser, or a database in the default suite.
+browser, or a database in the default suite. Later milestones add component and
+integration tests for chat turns, complete-response rendering, the cart view and
+mutation feedback, the authoritative order summary and confirmation prompt, guest
+reset, and web origin/rate-limit behavior.
+
+### 7.13 Customer web build and responsive verification
+
+`npm run build:web` must succeed without a running backend: the landing page is
+dynamic and fetched at request time. Responsive behavior is verified through
+mobile-first Tailwind classes and review at small and large viewports; no Playwright
+or visual-regression suite is part of `npm test` without a separate approval.
 
 ---
 
@@ -827,19 +857,22 @@ the model fully cooperates.
   tool forwards the configured tenant. Mocking the retrieval service proves the
   tool contains no duplicated SQL or ranking logic.
 
-### 10.7 Web channel security (approved, not implemented)
+### 10.7 Web channel security (cookie and text rendering implemented; origin and rate limits pending)
 
 - Tamper with the signed cookie and assert rejection before the model or services
-  run.
+  run. Implemented in the guest-cookie and HTTP suites.
 - Send a state-changing request from a disallowed origin and assert rejection.
+  Pending with the CORS/origin milestone.
 - Attempt cross-guest order, draft, and session access; assert not found and no
-  existence leak.
+  existence leak. Implemented in the HTTP suites.
 - Assert prompt injection through the web body cannot change prices, confirm an
-  order, or access another session.
+  order, or access another session. Implemented for the message route.
 - Assert agent output is rendered as text; a script payload in a message or
-  knowledge chunk is not executed.
+  knowledge chunk is not executed. Implemented for the menu landing page; extend
+  to chat and knowledge-backed answers with those views.
 - Assert errors and logs contain no provider text, SQL, path, or stack trace, and
-  rate limits return a safe error.
+  rate limits return a safe error. Error safety is implemented; rate limits are
+  pending.
 
 ---
 
@@ -1013,13 +1046,12 @@ The project is local-only at this stage, but the suite is CI-ready:
 - No secrets required.
 - No network required.
 
-Once the web channel is implemented, use two jobs:
+The web menu foundation is implemented; use two jobs:
 
 - **API job:** Node 22.12+, `npm ci`, a PostgreSQL service with a `_test`
-  database, `npm run typecheck`, `npm test`, `npm run test:http`, and
-  `npm run build`.
-- **Web job:** `npm ci`, the `apps/customer-web` typecheck, its tests, and its
-  build. No database, secret, or Gemini key.
+  database, `npm run typecheck`, `npm test`, and `npm run build`.
+- **Web job:** `npm ci`, `npm run typecheck:web`, `npm run test:web`, and
+  `npm run build:web`. No database, secret, or Gemini key.
 
 If a live evaluation suite is added later, it must be a separate command, skipped
 by default, and documented as non-deterministic.

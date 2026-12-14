@@ -5,10 +5,12 @@ persistence, restaurant knowledge, ingestion, retrieval, the agent knowledge too
 and the RAG evaluation harness. Milestone 1B implements the workspace, contracts,
 and HTTP foundation; Milestone 1C implements signed-cookie guest identity and
 server-side session create/get/reset; Milestone 1D implements conversation
-turn/history; Milestone 1E implements cart CRUD and order reads. The web app, CORS,
-rate limiting, and any separate confirmation endpoint remain unimplemented
-(ADR-035–ADR-045). Individual ADR statuses are listed in the decision index.
-**Version:** 2.0
+turn/history; Milestone 1E implements cart CRUD and order reads; Milestone 2A
+implements the initial Next.js customer web menu landing page. The web chat, cart,
+order, and confirmation views, CORS, rate limiting, and any separate confirmation
+endpoint remain unimplemented (ADR-035–ADR-046). Individual ADR statuses are listed
+in the decision index.
+**Version:** 2.1
 **Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -71,17 +73,18 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-032 | Restaurant-scoped semantic retrieval over pgvector | Accepted (Milestone 17) |
 | ADR-033 | Agent knowledge tool over the retrieval service | Accepted (Milestone 18) |
 | ADR-034 | Isolated deterministic RAG evaluation harness | Accepted (Milestone 19) |
-| ADR-035 | Keep the backend at the repository root; add only `apps/customer-web` | Accepted (approved 2026-12-12; root layout kept in 1B, web app pending) |
+| ADR-035 | Keep the backend at the repository root; add only `apps/customer-web` | Accepted (approved 2026-12-12; web app created in 2A) |
 | ADR-036 | npm workspaces with one root lockfile | Implemented (1B) |
 | ADR-037 | No Turborepo or task orchestrator | Accepted (approved 2026-12-12) |
 | ADR-038 | Fastify as the backend HTTP adapter | Implemented (1B, read-only routes) |
-| ADR-039 | `packages/contracts` for shared HTTP DTO schemas | Implemented (1B) |
+| ADR-039 | `packages/contracts` for shared HTTP DTO schemas | Implemented (1B; consumed by the web app in 2A) |
 | ADR-040 | Guest identity via a signed HttpOnly cookie; no accounts | Accepted (approved 2026-12-12; implemented 2026-12-12) |
 | ADR-041 | `tablemate_bistro` is the only web restaurant this milestone | Accepted (approved 2026-12-12) |
 | ADR-042 | Non-streaming HTTP request/response initially | Accepted (approved 2026-12-12) |
 | ADR-043 | Order confirmation stays inside the existing runner workflow | Accepted (approved 2026-12-12; implemented 1D) |
 | ADR-044 | HTTP conversation turns reuse the runner; history is a text-only projection | Implemented (1D) |
 | ADR-045 | Cart CRUD and order reads reuse the deterministic services; confirmation stays a chat turn | Implemented (1E) |
+| ADR-046 | Customer web menu foundation: server-rendered Next.js, contract-validated API client, same-origin proxy, Tailwind CSS | Implemented (2A) |
 
 ---
 
@@ -1437,7 +1440,8 @@ rewriting, or freshness filters are justified.
 
 ## 41. ADR-035 — Keep the backend at the repository root; add only `apps/customer-web`
 
-**Status.** Accepted by the human owner on 2026-12-12; implementation pending.
+**Status.** Accepted by the human owner on 2026-12-12; `apps/customer-web` was
+created in Milestone 2A with its menu landing page.
 
 **Context.** A customer-facing web app needs a place in the repository. Moving the
 existing backend into `apps/api` would create a conventional monorepo layout, but
@@ -1527,8 +1531,9 @@ existing root scripts. A build graph, remote cache, or daemon is not justified.
 **Status.** Implemented in Milestone 1B (2026-12-12) with `fastify@5.12.9`,
 initially for read-only health, restaurant, and menu routes. Guest identity,
 session management, conversation turn/history, and cart/order-read routes are
-implemented (ADRs 040, 044, and 045); the web app, CORS, rate limiting, and any
-separate confirmation endpoint remain planned.
+implemented (ADRs 040, 044, and 045), and the customer web menu landing page
+consumes them (ADR-046); web chat/cart/order/confirmation views, CORS, rate
+limiting, and any separate confirmation endpoint remain planned.
 
 **Context.** The web app needs an HTTP API over the existing runner and services.
 The backend had no HTTP layer before this milestone.
@@ -1841,3 +1846,87 @@ must remain unchanged.
   on the next `yes`/`no`.
 - Cart and order state remain in memory, so the API remains single-process until a
   new persistence decision.
+
+---
+
+## 52. ADR-046 — Customer web menu foundation: server rendering, contract validation, same-origin proxy, Tailwind CSS
+
+**Status.** Implemented in Milestone 2A (2026-12-14). The human owner approved the
+plan with Tailwind CSS specified for styling.
+
+**Context.** The first web milestone needs a mobile-first restaurant landing page
+that shows the backend restaurant profile, opening hours, menu categories, items,
+descriptions, integer-poisha prices, and availability without duplicating business
+rules or exposing the backend host to the browser. The web app must be testable
+without a live provider, a real API, a database, or a real browser, and it must not
+invent a second HTTP shape. The approved stack already includes Next.js and React
+(ADR-035–ADR-039); a styling approach and a data-fetch boundary still had to be
+chosen.
+
+**Decision.**
+
+- Use the Next.js 16 App Router in `apps/customer-web`. `app/page.tsx` is a thin
+  async server component that calls `loadLandingData` and renders a pure
+  `LandingPage` component tree. Server components fetch the backend directly, so
+  the landing page needs no client JavaScript for data loading and stays testable
+  in jsdom as plain React.
+- Make the page `force-dynamic` and every API request `cache: 'no-store'`. Menu
+  availability is in-memory backend state, so the page must not be prerendered at
+  build time or cached across requests. `npm run build:web` therefore succeeds
+  without a running backend.
+- Validate every backend response at runtime with `apiEnvelopeSchema(...)` from
+  `@tablemate/contracts` before rendering. The API client exposes only fixed,
+  customer-readable `WebApiError` messages and a retryable flag; raw payloads,
+  provider text, SQL, file paths, and stack traces never reach the page. The client
+  uses a structural `SafeParser<T>` interface so it needs no direct Zod import.
+- Keep `API_BASE_URL` server-only and proxy browser `/api/*` requests through
+  `next.config.ts` rewrites to `${API_BASE_URL}/api/*`. There is no CORS
+  configuration and no `NEXT_PUBLIC_*` variable. The default is
+  `http://127.0.0.1:3001`. This supersedes the earlier planned
+  `NEXT_PUBLIC_API_BASE_URL`. The proxy also lets the later guest cookie pass
+  through same-origin.
+- Format money with integer string arithmetic (`formatMoney(125000)` is
+  `BDT 1,250.00`) and never with floating point. Group opening hours and evaluate
+  open/closed in the restaurant's IANA time zone, including split service and
+  intervals that cross midnight.
+- Use Tailwind CSS 4 (`tailwindcss`, `@tailwindcss/postcss`, `postcss`) with
+  `@theme` tokens in `app/globals.css` instead of hand-written CSS or CSS Modules.
+  This is the written dependency justification required by ADR-021: the milestone
+  needs a consistent responsive utility layer, accessible focus and spacing
+  defaults, and no separate stylesheet architecture for a small UI. Tailwind is a
+  build-time PostCSS plugin and ships no runtime framework or business logic.
+- Test with Vitest, jsdom, and Testing Library. Tests cover money and hours,
+  configuration validation, contract rejection, safe errors, the landing loader,
+  the landing page, category navigation, item cards, import and environment
+  boundaries, and the proxy rewrite. No test calls a live provider, API, browser,
+  or database.
+
+**Alternatives considered.**
+
+- A separate REST client library or generated client: rejected. `fetch` plus the
+  shared contracts keeps one runtime dependency surface and validates the actual
+  wire shape.
+- Client-side fetching with `NEXT_PUBLIC_API_BASE_URL`: rejected. It exposes the
+  backend address, needs CORS, and loses server rendering.
+- Direct `src/` imports or a separate DTO copy: rejected by ADR-039. The web app
+  imports only `@tablemate/contracts`.
+- Raw CSS or CSS Modules: rejected by the human owner in favor of Tailwind CSS.
+- Styling with a component library: rejected. It adds runtime and abstraction for
+  a small menu page.
+- Playwright or a live API smoke suite in the default tests: deferred. Responsive
+  behavior is verified by mobile-first classes and the production build; a browser
+  suite needs separate approval.
+
+**Consequences.**
+
+- The web build and tests require no backend, secret, or database.
+- The browser sees only same-origin `/api` paths, and the backend hostname stays
+  server-side.
+- The page is server-rendered on demand, so it always reflects current
+  availability but cannot be statically cached.
+- Tailwind utility classes are the styling vocabulary; new UI must use the
+  existing theme tokens and mobile-first breakpoints.
+- The app has no chat, cart, order, or confirmation UI yet. Those views must reuse
+  the validated client and proxy and must not compute prices or totals.
+- A later full-web-browser or visual-regression suite remains a separate approved
+  decision.

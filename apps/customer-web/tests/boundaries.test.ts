@@ -1,0 +1,111 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+// Vitest runs the workspace from the package root; the tests assert the
+// expected files exist, so a wrong root fails loudly instead of silently.
+const WEB_ROOT = process.cwd();
+const SOURCE_DIRS = ['app', 'components', 'lib'] as const;
+
+function walk(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const absolute = join(directory, entry.name);
+
+    if (entry.isDirectory()) {
+      return walk(absolute);
+    }
+
+    return /\.(ts|tsx)$/.test(entry.name) ? [absolute] : [];
+  });
+}
+
+function modulePath(file: string): string {
+  return relative(WEB_ROOT, file).replaceAll('\\', '/');
+}
+
+const sourceFiles = SOURCE_DIRS.flatMap((directory) =>
+  walk(join(WEB_ROOT, directory)),
+);
+
+const FORBIDDEN_IMPORTS: readonly { readonly pattern: RegExp; readonly reason: string }[] =
+  [
+    {
+      pattern: /from\s+['"](?:\.\.\/)+src\//,
+      reason: 'import backend source',
+    },
+    {
+      pattern: /from\s+['"](?:@prisma|prisma)(?:\/|['"])/,
+      reason: 'import Prisma',
+    },
+    {
+      pattern: /from\s+['"]@ai-sdk\//,
+      reason: 'import an AI provider',
+    },
+    {
+      pattern: /from\s+['"]ai(?:\/|['"])/,
+      reason: 'import the AI SDK',
+    },
+    {
+      pattern: /from\s+['"]grammy['"]/,
+      reason: 'import the Telegram adapter',
+    },
+    {
+      pattern: /from\s+['"]fastify['"]/,
+      reason: 'import the backend HTTP adapter',
+    },
+    {
+      pattern: /from\s+['"]@tablemate\/(?!contracts['"])/,
+      reason: 'import a workspace package other than the shared contracts',
+    },
+  ];
+
+describe('customer web import boundaries', () => {
+  it('finds the application sources', () => {
+    expect(sourceFiles.length).toBeGreaterThan(0);
+    expect(sourceFiles.map(modulePath)).toContain('app/page.tsx');
+  });
+
+  it('never imports backend, persistence, provider, or adapter code', () => {
+    for (const file of sourceFiles) {
+      const source = readFileSync(file, 'utf8');
+
+      for (const { pattern, reason } of FORBIDDEN_IMPORTS) {
+        expect(source, `${modulePath(file)} must not ${reason}`).not.toMatch(
+          pattern,
+        );
+      }
+    }
+  });
+
+  it('never exposes a public environment variable', () => {
+    for (const file of sourceFiles) {
+      expect(readFileSync(file, 'utf8'), modulePath(file)).not.toMatch(
+        /NEXT_PUBLIC_/,
+      );
+    }
+  });
+
+  it('reads process.env only in the server-side base URL module', () => {
+    const envReaders = sourceFiles
+      .filter((file) => readFileSync(file, 'utf8').includes('process.env'))
+      .map(modulePath);
+
+    expect(envReaders).toEqual(['lib/api/base-url.ts']);
+  });
+
+  it('keeps client components away from server-only modules', () => {
+    const clientFiles = sourceFiles.filter((file) =>
+      readFileSync(file, 'utf8').trimStart().startsWith("'use client'"),
+    );
+
+    expect(clientFiles.length).toBeGreaterThan(0);
+
+    for (const file of clientFiles) {
+      const source = readFileSync(file, 'utf8');
+      expect(source, modulePath(file)).not.toMatch(
+        /from\s+['"](?:\.\.\/)+lib\/api/,
+      );
+      expect(source, modulePath(file)).not.toMatch(/from\s+['"]node:/);
+    }
+  });
+});

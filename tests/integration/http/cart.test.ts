@@ -7,6 +7,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { GUEST_COOKIE_TTL_MS } from '../../../src/http/guest-cookie.js';
 import { createTestHttpApp, type TestHttpApp } from '../../helpers/http-app.js';
+import { tamperCookieSignature } from '../../helpers/tamper-cookie.js';
 import {
   createWebGuestHarness,
   type WebGuestHarness,
@@ -73,7 +74,7 @@ describe('guest cart authentication', () => {
   it('rejects missing, malformed, tampered, and expired cookies', async () => {
     const harness = await createApp();
     const signed = cookieHeader(harness);
-    const tampered = `${signed.slice(0, -1)}${signed.endsWith('A') ? 'B' : 'A'}`;
+    const tampered = tamperCookieSignature(signed);
     const guestId = harness.cookie.createGuestId();
     const expired = cookieHeader(harness, guestId);
     harness.clock.advance(GUEST_COOKIE_TTL_MS + 60_000);

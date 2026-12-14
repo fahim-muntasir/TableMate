@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { GUEST_COOKIE_TTL_MS } from '../../../src/http/guest-cookie.js';
 import type { TurnRunner } from '../../../src/http/message-routes.js';
 import { createTestHttpApp, type TestHttpApp } from '../../helpers/http-app.js';
+import { tamperCookieSignature } from '../../helpers/tamper-cookie.js';
 import {
   createWebGuestHarness,
   type WebGuestHarness,
@@ -67,7 +68,7 @@ describe('POST /api/v1/messages', () => {
     const runner = recordingRunner();
     const harness = await createApp(runner);
     const valid = cookieHeader(harness);
-    const tampered = `${valid.slice(0, -1)}${valid.endsWith('A') ? 'B' : 'A'}`;
+    const tampered = tamperCookieSignature(valid);
 
     for (const headers of [
       {},
