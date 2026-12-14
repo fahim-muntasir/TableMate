@@ -8,12 +8,13 @@ evaluation harness. Milestones 1A (documentation and ADRs), 1B (workspaces,
 contracts, and the HTTP API foundation), 1C (guest identity and sessions), 1D
 (conversation turn and history endpoints), and 1E (cart CRUD and order reads) are
 implemented. Milestone 2A implements the first slice of Milestone 1F: the Next.js
-customer web app's restaurant and menu landing page. Confirmation remains a
-conversation turn. The remaining web chat, cart, order, and confirmation views,
+customer web app's restaurant and menu landing page. Milestone 2B implements the
+customer web text chat view over the existing conversation API. Confirmation
+remains a conversation turn. The remaining web cart, order, and confirmation views,
 CORS, and rate limiting (Milestones 1F–1G) are not implemented. Historical tasks
 below describe the original plan and may be superseded by approved milestone
 decisions.
-**Version:** 2.0
+**Version:** 2.1
 **Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
@@ -1594,8 +1595,18 @@ cart route, any second confirmation path, and the web app UI.
 restaurant profile, opening hours, contact links, category navigation, menu items,
 backend prices and availability, and loading, empty, and safe error states. It
 imports DTOs only from `packages/contracts`, validates every response, and proxies
-browser `/api` requests through a server-only `API_BASE_URL`. Web chat, cart,
-order, and confirmation views remain in this milestone.
+browser `/api` requests through a server-only `API_BASE_URL`.
+
+Milestone 2B implements the text-only waiter chat in the same app: a dedicated
+`/chat` route that bootstraps the guest session, loads the server-backed
+transcript, sends one turn at a time through `POST /api/v1/messages`, and starts a
+new chat through `POST /api/v1/session/reset` after an inline confirmation. The
+browser adapter validates every response with the shared contracts, uses
+same-origin `/api` paths, keeps no browser storage or session IDs, and renders
+assistant text as plain text. A synchronous guard plus disabled UI prevents
+duplicate submissions, and loading, empty, pending, and safe error states are
+explicit and tested. Web cart, order, and confirmation views remain in this
+milestone.
 
 **Changes:**
 
@@ -1647,11 +1658,11 @@ multi-tenant web support.
 
 ## 33. Recommended next milestone
 
-Implement the remaining Milestone 1F views (web chat, cart, order draft, and
-confirmation) on top of the implemented menu foundation, then Milestone 1G
-hardening. Use the HTTP contract to grow the web app incrementally without moving
-business rules into the client. Independently, use live evaluation results to decide
-whether reranking, query rewriting, or a freshness/date filter is justified before
-expanding knowledge usage. Then consider a per-customer restaurant binding so the
-single process can serve more than one tenant. Payment processing remains
-separately gated.
+Implement the remaining Milestone 1F views (web cart, order draft, and
+confirmation) on top of the implemented menu foundation and text chat, then
+Milestone 1G hardening. Use the HTTP contract to grow the web app incrementally
+without moving business rules into the client. Independently, use live evaluation
+results to decide whether reranking, query rewriting, or a freshness/date filter is
+justified before expanding knowledge usage. Then consider a per-customer restaurant
+binding so the single process can serve more than one tenant. Payment processing
+remains separately gated.

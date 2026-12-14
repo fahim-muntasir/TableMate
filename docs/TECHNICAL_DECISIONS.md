@@ -6,11 +6,12 @@ and the RAG evaluation harness. Milestone 1B implements the workspace, contracts
 and HTTP foundation; Milestone 1C implements signed-cookie guest identity and
 server-side session create/get/reset; Milestone 1D implements conversation
 turn/history; Milestone 1E implements cart CRUD and order reads; Milestone 2A
-implements the initial Next.js customer web menu landing page. The web chat, cart,
-order, and confirmation views, CORS, rate limiting, and any separate confirmation
-endpoint remain unimplemented (ADR-035–ADR-046). Individual ADR statuses are listed
-in the decision index.
-**Version:** 2.1
+implements the initial Next.js customer web menu landing page; Milestone 2B
+implements the text-only waiter chat view. The web cart, order, and confirmation
+views, CORS, rate limiting, and any separate confirmation endpoint remain
+unimplemented (ADR-035–ADR-047). Individual ADR statuses are listed in the decision
+index.
+**Version:** 2.2
 **Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -85,6 +86,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-044 | HTTP conversation turns reuse the runner; history is a text-only projection | Implemented (1D) |
 | ADR-045 | Cart CRUD and order reads reuse the deterministic services; confirmation stays a chat turn | Implemented (1E) |
 | ADR-046 | Customer web menu foundation: server-rendered Next.js, contract-validated API client, same-origin proxy, Tailwind CSS | Implemented (2A) |
+| ADR-047 | Customer web text chat: dedicated route, server-backed history, existing session/reset endpoints, plain-text rendering, one-turn guard | Implemented (2B) |
 
 ---
 
@@ -1531,9 +1533,9 @@ existing root scripts. A build graph, remote cache, or daemon is not justified.
 **Status.** Implemented in Milestone 1B (2026-12-12) with `fastify@5.12.9`,
 initially for read-only health, restaurant, and menu routes. Guest identity,
 session management, conversation turn/history, and cart/order-read routes are
-implemented (ADRs 040, 044, and 045), and the customer web menu landing page
-consumes them (ADR-046); web chat/cart/order/confirmation views, CORS, rate
-limiting, and any separate confirmation endpoint remain planned.
+implemented (ADRs 040, 044, and 045), and the customer web menu landing page and
+text chat consume them (ADR-046, ADR-047); the web cart and confirmation views,
+CORS, rate limiting, and any separate confirmation endpoint remain planned.
 
 **Context.** The web app needs an HTTP API over the existing runner and services.
 The backend had no HTTP layer before this milestone.
@@ -1926,7 +1928,83 @@ chosen.
   availability but cannot be statically cached.
 - Tailwind utility classes are the styling vocabulary; new UI must use the
   existing theme tokens and mobile-first breakpoints.
-- The app has no chat, cart, order, or confirmation UI yet. Those views must reuse
-  the validated client and proxy and must not compute prices or totals.
+- The app has no cart, order, or confirmation UI yet. Those views must reuse the
+  validated client and proxy and must not compute prices or totals.
 - A later full-web-browser or visual-regression suite remains a separate approved
   decision.
+
+---
+
+## 53. ADR-047 — Customer web text chat: dedicated route, server-backed history, existing session endpoints
+
+**Status.** Implemented in Milestone 2B (2026-12-14). The human owner approved the
+plan.
+
+**Context.** The HTTP API already exposes guest session create/get/reset,
+conversation `POST /api/v1/messages`, and text-only `GET /api/v1/messages`
+(ADR-044). Milestone 2A delivered a server-rendered menu landing page but no
+interactive surface. The web chat needs to talk to the same waiter agent without
+duplicating agent instructions, RAG, tools, cart, order, or confirmation logic, and
+without inventing a second session or conversation store. Conversations are
+persisted server-side and the browser holds only the signed HttpOnly guest cookie,
+so a refresh must restore the transcript from the backend.
+
+**Decision.**
+
+- Add a dedicated `/chat` page rather than embedding the chat in the long menu
+  page. The menu header and hero link to it. `app/chat/page.tsx` is a thin server
+  component that renders the client `ChatShell`.
+- Bootstrapping is `POST /api/v1/sessions` followed by `GET /api/v1/messages`.
+  `POST /sessions` is get-or-create: it resumes the existing conversation and
+  re-issues the signed cookie, which the conversation routes require. It never
+  resets. A missing session yields `messages: []`, which renders as an empty chat,
+  not an error.
+- A turn is exactly `POST /api/v1/messages` with `{ message }` through the shared
+  runner. `yes` and `no` are ordinary turns; the client has no confirmation path,
+  no separate confirmation endpoint, and no order-specific controls. Assistant
+  text is rendered as plain React text with no Markdown, HTML, link detection, or
+  `dangerouslySetInnerHTML`.
+- "New chat" calls the existing `POST /api/v1/session/reset` with an empty body
+  after an inline confirmation. The transcript and draft are cleared only after
+  the reset succeeds; a failure keeps the transcript and shows a safe error.
+- The browser adapter lives in `lib/chat/chat-api.ts`, uses relative `/api/v1/...`
+  URLs with `credentials: 'same-origin'` and `cache: 'no-store'`, and validates
+  every response with `@tablemate/contracts`. It never imports `lib/api`, the
+  server-only base URL, or any backend module. The shared safe error type moved to
+  `lib/web-api-error.ts` so server and client code can both use it without a
+  client/server import cycle.
+- `lib/chat/use-chat.ts` owns only view state: status, transcript, draft, error,
+  and in-flight flags. A synchronous `sendingRef` guard plus disabled UI prevent
+  duplicate submissions; the backend's per-session turn serializer remains the
+  second layer. Unsent drafts, transcripts, and session IDs are never written to
+  `localStorage` or `sessionStorage`.
+- Chat turns may call the model and tools, so the browser adapter uses a 45-second
+  timeout instead of the menu client's 5 seconds. A `401` maps to a fixed
+  "session expired" message; other failures map to fixed safe messages and never
+  echo payloads, provider text, SQL, paths, or stack traces.
+- The inner chat timeout is not a substitute for server-side rate limiting or
+  origin checks, which remain in Milestone 1G.
+
+**Alternatives considered.**
+
+- Embedding the chat in the landing page: rejected. It complicates the menu page,
+  couples two viewing modes, and makes mobile layout and tests harder.
+- Browser-managed session IDs or a client conversation store: rejected. It would
+  duplicate the backend session policy and lose server-owned history.
+- Reusing `POST /sessions` as the reset action: rejected. It is get-or-create and
+  must not clear a conversation.
+- Streaming/SSE: rejected for this milestone by ADR-042 and the approved scope.
+- Persisting an unsent draft in browser storage: rejected. It adds client state
+  without a requirement and risks stale transcripts across the shared session.
+- Order cards or confirmation buttons parsed from assistant text: rejected. The
+  LLM is not the source of truth for orders; confirmation stays a chat turn.
+
+**Consequences.**
+
+- A page refresh or normal navigation restores the conversation from PostgreSQL;
+  multiple tabs share one session and may show a stale transcript until reloaded.
+- One turn is in flight at a time per tab. A lost response is not retried
+  automatically; the draft is restored and the customer can reload history.
+- The client never computes prices or totals and never parses assistant text for
+  business meaning; cart, order, and confirmation views remain future milestones.
+- A `401` requires a page reload to re-bootstrap the cookie, which the UI states.

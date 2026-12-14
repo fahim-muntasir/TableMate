@@ -10,12 +10,13 @@ npm workspaces, shared HTTP contracts, a Fastify API for health, restaurant, and
 menu reads, signed-cookie guest identity with server-side session create/get/reset,
 guest conversation turn plus text-only history endpoints, and guest cart CRUD plus
 order-read endpoints. Milestone 2A adds the initial Next.js customer web app: a
-mobile-first restaurant and menu landing page rendered from the HTTP API. The web
-chat, cart, order, and confirmation views, CORS, rate limiting, and any separate
-confirmation endpoint remain approved but unimplemented (2026-12-14 scope update;
-see FR-15, FR-16, and the milestones in `docs/IMPLEMENTATION_PLAN.md`). Payment
-processing remains out of scope.
-**Version:** 1.13
+mobile-first restaurant and menu landing page rendered from the HTTP API.
+Milestone 2B adds its text-only waiter chat over the existing conversation
+endpoints. The web cart, order, and confirmation views, CORS, rate limiting, and
+any separate confirmation endpoint remain approved but unimplemented (2026-12-14
+scope update; see FR-15, FR-16, and the milestones in
+`docs/IMPLEMENTATION_PLAN.md`). Payment processing remains out of scope.
+**Version:** 1.14
 **Date:** 2026-12-14
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
@@ -51,9 +52,10 @@ conversation history and
 restaurant knowledge management data, in-memory business state, one agent, and no
 payment processing. A customer-facing web app grows the same
 backend behind an HTTP API; its guest identity, session, conversation, cart, and
-order-read endpoints and its menu-browsing landing page are implemented, while the
-interactive web chat, cart, order, and confirmation views, CORS, rate limiting, and
-any separate confirmation endpoint remain in the planned milestones.
+order-read endpoints, its menu-browsing landing page, and its text-only waiter chat
+view are implemented, while the interactive web cart, order, and confirmation
+views, CORS, rate limiting, and any separate confirmation endpoint remain in the
+planned milestones.
 
 ---
 
@@ -169,8 +171,9 @@ administrators are not users of the MVP.
 - A customer-facing web application in `apps/customer-web` (Next.js) that talks
   to the backend over an HTTP API. It uses one independent guest session per
   browser and serves a single configured restaurant (FR-15). The menu-browsing
-  landing page is implemented (Milestone 2A); the chat, cart, order, and
-  confirmation views are approved for later milestones.
+  landing page is implemented (Milestone 2A) and the text-only waiter chat view is
+  implemented (Milestone 2B); the cart, order, and confirmation views are approved
+  for later milestones.
 - An HTTP API adapter in `src/http/` (Fastify) exposing the same runner and
   deterministic services to the web app. Session identity comes only from the
   signed guest cookie; the client cannot supply session, tenant, price, total, or
@@ -516,9 +519,9 @@ them.
   display provider text, SQL, file paths, or stack traces.
 - FR-15.7: The web app is non-streaming initially; a turn returns one complete
   response. The HTTP conversation and history endpoints are implemented (Milestone
-  1D), and the menu-browsing landing page is implemented (Milestone 2A). The
-  interactive chat, cart, and confirmation UI remain deferred to the approved
-  milestones.
+  1D), the menu-browsing landing page is implemented (Milestone 2A), and the
+  text-only waiter chat view is implemented (Milestone 2B). The cart, order, and
+  confirmation UI remain deferred to the approved milestones.
 
 ### FR-16 — HTTP API boundary
 
@@ -542,10 +545,10 @@ them.
   1C). Conversation turn and text-only history endpoints are implemented
   (Milestone 1D). Cart CRUD and order read endpoints are implemented (Milestone
   1E). The customer web app's restaurant and menu landing page is implemented
-  (Milestone 2A). Confirmation remains a conversation turn, and the web chat,
-  cart, order, and confirmation views, CORS, and rate limiting remain deferred;
-  this requirement defines the contract, not the complete implemented endpoint
-  set.
+  (Milestone 2A) and its text-only waiter chat view is implemented (Milestone 2B).
+  Confirmation remains a conversation turn, and the web cart, order, and
+  confirmation views, CORS, and rate limiting remain deferred; this requirement
+  defines the contract, not the complete implemented endpoint set.
 
 ---
 
@@ -880,10 +883,10 @@ requirement.
 - A-11: The Gemini model is configured through `GEMINI_MODEL`; no model
   identifier is hardcoded in application logic.
 - A-12: There is no streaming, multi-agent orchestration, or MCP in the MVP. The
-  customer web app's menu-browsing landing page is implemented (Milestone 2A); its
-  interactive chat, cart, order, and confirmation views are approved (FR-15,
-  FR-16) but not yet implemented. Conversation sessions and messages are
-  persisted; business state is not.
+  customer web app's menu-browsing landing page (Milestone 2A) and text-only waiter
+  chat (Milestone 2B) are implemented; its cart, order, and confirmation views are
+  approved (FR-15, FR-16) but not yet implemented. Conversation sessions and
+  messages are persisted; business state is not.
 - A-13: Recommendations are deterministic filters plus a simple score. The LLM
   explains returned candidates but does not rank unseen items.
 - A-14: A draft is an immutable snapshot. Any cart change makes it stale, which

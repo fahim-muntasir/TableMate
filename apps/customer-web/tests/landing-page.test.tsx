@@ -138,6 +138,18 @@ describe('LandingPage', () => {
     );
   });
 
+  it('offers entry points to the waiter chat', () => {
+    renderPage();
+
+    expect(
+      screen.getByRole('link', { name: 'Chat with the waiter' }),
+    ).toHaveAttribute('href', '/chat');
+    expect(screen.getByRole('link', { name: 'Chat' })).toHaveAttribute(
+      'href',
+      '/chat',
+    );
+  });
+
   it('renders the about section and the allergen disclaimer', () => {
     renderPage();
 

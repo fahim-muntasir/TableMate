@@ -9,10 +9,12 @@ conversation turn validation/concurrency, text-only history projection, cart CRU
 and validation, and order reads/ownership/stale confirmation) are implemented
 in-process, including PostgreSQL `webGuestId` persistence tests. Customer web
 tests for the Milestone 2A menu landing page, API client, proxy configuration,
-formatting helpers, and import/environment boundaries are implemented with Vitest
-and jsdom. Web-security tests (origin, rate limiting) and the remaining web chat,
-cart, and confirmation UI tests are specified but not implemented.
-**Version:** 2.5
+formatting helpers, import/environment boundaries, and the Milestone 2B text chat
+(API adapter, history hydration, send/pending/error states, duplicate-submit guard,
+reset flow, and text-only rendering) are implemented with Vitest and jsdom.
+Web-security tests (origin, rate limiting) and the remaining web cart, order, and
+confirmation UI tests are specified but not implemented.
+**Version:** 2.6
 **Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -84,10 +86,10 @@ agent in security tests. That redundancy is intentional for the critical path.
   model that must not be called. Cart tests use the real cart service over
   in-memory repositories, and order-read tests seed drafts and pending orders
   through the real order and approval services.
-- **Web app (menu landing page implemented):** its own Vitest + jsdom runner
-  configuration under `apps/customer-web`. Component and loader tests use fixtures
-  or a mock API, never a live API, browser, or database. PostgreSQL is not
-  required.
+- **Web app (menu landing page and text chat implemented):** its own Vitest +
+  jsdom runner configuration under `apps/customer-web`. Component, loader, and chat
+  tests use fixtures or mock `fetch` implementations, never a live API, browser,
+  or database. PostgreSQL is not required.
 
 ### 3.1 `vitest.config.ts` (implemented)
 
@@ -213,7 +215,7 @@ approved and installed.
 | `tests/unit/http/boundaries.test.ts` | adapter file set, forbidden persistence/CLI/Telegram/agent imports, composition isolation, no direct `process.env`, and no session/customer ID in the cookie module |
 | `tests/unit/contracts/drift.test.ts` | menu categories, dietary tags, allergens, preference tags, currency, weekdays, message-length limit, cart bounds, and order statuses match the backend domain |
 | `packages/contracts/test/*.test.ts` | strict success/error envelopes, public DTOs excluding stock quantities and internal fields, malformed codes, message body/reply/history strictness, cart/order body/params/data strictness, total arithmetic refinements, and package import boundaries |
-| `apps/customer-web/tests/*.test.{ts,tsx}` | integer-poisha money formatting, opening-hours grouping/open state, strict `API_BASE_URL` validation, contract-validated API success/error/network handling, parallel landing loading, landing page/category nav/item card rendering, unavailable and empty/truncated states, text-only rendering, import/environment boundaries, and `/api` proxy rewrites |
+| `apps/customer-web/tests/*.test.{ts,tsx}` | integer-poisha money formatting, opening-hours grouping/open state, strict `API_BASE_URL` validation, contract-validated API success/error/network handling, parallel landing loading, landing page/category nav/item card rendering, unavailable and empty/truncated states, text-only rendering, import/environment boundaries, `/api` proxy rewrites, chat session bootstrap and contract-validated history/send/reset requests, pending and duplicate-submit behavior, Enter/Shift+Enter, local validation, safe error and retry/reload paths, reset confirmation/cancel/failure, refresh continuity, and malicious-text rendering |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -677,10 +679,10 @@ The following coverage is required when the corresponding later endpoints land:
 Assertions must prove that the API contains no business rules and no second
 confirmation path. No HTTP test may call a live provider or a real browser.
 
-### 7.12 Customer web app (menu landing page implemented)
+### 7.12 Customer web app (menu landing page and text chat implemented)
 
 Directory: `apps/customer-web` with its own Vitest + jsdom configuration. The
-implemented Milestone 2A tests cover:
+implemented Milestone 2A and 2B tests cover:
 
 - integer-poisha formatting with string arithmetic and invalid-value rejection;
 - opening-hours grouping and open/closed evaluation in the restaurant time zone,
@@ -698,13 +700,25 @@ implemented Milestone 2A tests cover:
   `packages/contracts`, never uses `NEXT_PUBLIC_*`, reads `process.env` only in
   `lib/api/base-url.ts`, and keeps client components away from server API modules;
 - a configuration test proving the same-origin `/api` proxy rewrites to the
-  configured backend and fails fast on an invalid URL.
+  configured backend and fails fast on an invalid URL;
+- the chat browser adapter: get-or-create session with an empty body, history
+  read, one-field send, reset, same-origin credentials and no-store caching,
+  contract validation, safe API/network/timeout errors, and fixed `401`
+  recovery;
+- chat view behavior: session bootstrap, restored history with user/assistant
+  labels, empty state and suggestions that do not auto-send, successful send and
+  clear, pending status with disabled controls, one request for two rapid
+  submits, Enter versus Shift+Enter, blank and over-long local rejection, safe
+  load failure and retry, safe send failure that restores the draft and never
+  auto-resends, history-only reload, reset confirmation/cancel/success/failure,
+  reset blocked during a turn, and history reloaded on a fresh mount;
+- that malicious user and assistant text renders as text, and ordinary order
+  talk creates no order-specific controls.
 
 Web tests must not require `GOOGLE_GENERATIVE_AI_API_KEY`, a live API, a real
 browser, or a database in the default suite. Later milestones add component and
-integration tests for chat turns, complete-response rendering, the cart view and
-mutation feedback, the authoritative order summary and confirmation prompt, guest
-reset, and web origin/rate-limit behavior.
+integration tests for the cart view and mutation feedback, the authoritative order
+summary and confirmation prompt, and web origin/rate-limit behavior.
 
 ### 7.13 Customer web build and responsive verification
 
@@ -868,8 +882,8 @@ the model fully cooperates.
 - Assert prompt injection through the web body cannot change prices, confirm an
   order, or access another session. Implemented for the message route.
 - Assert agent output is rendered as text; a script payload in a message or
-  knowledge chunk is not executed. Implemented for the menu landing page; extend
-  to chat and knowledge-backed answers with those views.
+  knowledge chunk is not executed. Implemented for the menu landing page and the
+  text chat; extend to knowledge-backed answer views with those views.
 - Assert errors and logs contain no provider text, SQL, path, or stack trace, and
   rate limits return a safe error. Error safety is implemented; rate limits are
   pending.

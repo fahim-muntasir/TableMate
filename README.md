@@ -5,7 +5,8 @@ SDK, Google Gemini, and grammY. A customer talks to it in natural language to
 explore a menu, get recommendations, manage a cart, and place an order after
 explicit confirmation through the terminal or a Telegram bot. A customer-facing
 Next.js web app renders the same backend restaurant profile and menu over the HTTP
-API; web chat, cart, and confirmation views remain planned.
+API and offers a text chat with the same waiter; web cart and confirmation views
+remain planned.
 
 ## Development status
 
@@ -26,19 +27,21 @@ retrieval and grounded-answer quality with a versioned dataset, deterministic
 checks, and comparable reports. Cart, draft, approval, and order state remain in
 memory. Payment processing is not implemented.
 
-A customer-facing web app over an HTTP API is implemented for menu browsing.
-Milestones 1A
+A customer-facing web app over an HTTP API is implemented for menu browsing and
+text chat. Milestones 1A
 (documentation and ADRs), 1B (npm workspaces, `packages/contracts`, and a
 Fastify API foundation), 1C (signed-cookie guest identity and server-side session
 management), 1D (guest conversation turn and text-only history endpoints), and 1E
 (guest cart CRUD and order read endpoints) are implemented. The next confirmation
 step remains a normal conversation turn: there is no confirmation endpoint.
-Milestone 2A (customer web frontend foundation) is also implemented: a Next.js 16
-App Router app in `apps/customer-web` renders the restaurant profile and menu from
-the HTTP API through a same-origin server-side proxy, with loading, empty, and safe
-error states. The web chat, cart, order, and confirmation views, CORS, and rate
-limiting are not implemented. The remaining work is tracked as Milestones 1F–1G in
-`docs/IMPLEMENTATION_PLAN.md`, with decisions in ADR-035–ADR-046.
+Milestone 2A (customer web frontend foundation) and Milestone 2B (customer web
+chat) are also implemented: a Next.js 16 App Router app in `apps/customer-web`
+renders the restaurant profile and menu, and a dedicated `/chat` page sends turns
+to the existing conversation API and renders the server-backed history, through a
+same-origin server-side proxy with loading, empty, pending, and safe error states.
+The web cart, order, and confirmation views, CORS, and rate limiting are not
+implemented. The remaining work is tracked as Milestones 1F–1G in
+`docs/IMPLEMENTATION_PLAN.md`, with decisions in ADR-035–ADR-047.
 
 Implemented; automated test coverage is in place:
 
@@ -331,8 +334,9 @@ The adapter is webhook-compatible: `createTelegramBot` returns a grammY `Bot`,
 and a future webhook host can call `bot.handleUpdate(update)` instead of
 `bot.start()`. The Telegram adapter does not use a web framework. The web channel's
 guest identity, session, conversation, cart, and order-read routes are implemented
-over the HTTP API, and the customer web app renders the menu from that API; web
-chat, cart, and confirmation views are still planned. See Development status.
+over the HTTP API, and the customer web app renders the menu and a server-backed
+text chat from that API; web cart, order, and confirmation views are still planned.
+See Development status.
 
 ### HTTP API
 
@@ -454,13 +458,20 @@ npm run dev:web     # terminal 2, http://localhost:3000
 
 The browser calls only same-origin `/api/*`; Next proxies those requests to
 `API_BASE_URL` (default `http://127.0.0.1:3001`). The backend hostname stays
-server-side, no CORS is required, and the guest cookie will pass through the proxy
-when the later chat and cart screens use it. The landing page is rendered on the
-server and shows the restaurant profile, opening hours, contact links, category
-navigation, and the menu with backend prices and availability. Unknown pages,
-backend failures, an empty menu, and unexpected render errors each have a
-distinct safe state. Chat, cart, order, and confirmation views are not part of
-this milestone. See ADR-046.
+server-side, no CORS is required, and the signed guest cookie passes through the
+proxy. The landing page is rendered on the server and shows the restaurant
+profile, opening hours, contact links, category navigation, and the menu with
+backend prices and availability. The `/chat` page is a client view over the
+existing guest conversation API: it bootstraps the guest session with
+`POST /api/v1/sessions`, loads the stored transcript with `GET /api/v1/messages`,
+sends one text turn at a time with `POST /api/v1/messages`, and starts a new chat
+through `POST /api/v1/session/reset`. History survives page refreshes because it is
+stored server-side; the browser holds only the guest cookie. Assistant text is
+always rendered as plain text, one turn is in flight at a time, and loading,
+empty, pending, and safe error states are explicit. Unknown pages, backend
+failures, an empty menu, and unexpected render errors each have a distinct safe
+state. The web cart, order, and confirmation views, CORS, and rate limiting are not
+part of this milestone. See ADR-046 and ADR-047.
 
 ## RAG evaluation
 
@@ -504,12 +515,14 @@ by synthetic test fixtures; treat metrics as directional.
 ```text
 apps/
   customer-web/
-    app/                App Router layout, landing page, loading, error, and 404
-    components/         Header, hero, category nav, menu sections, and item cards
+    app/                App Router layout, landing page, chat page, loading, error, and 404
+    components/         Header, hero, category nav, menu sections, item cards, and chat UI
     lib/api/            Server-only base URL, contract-validated client, loader
+    lib/chat/           Browser conversation adapter and chat view-state hook
     lib/format/         Integer money formatting and opening-hours helpers
     lib/menu/           Category grouping and display labels
-    tests/              jsdom component, API client, boundary, and proxy tests
+    lib/web-api-error.ts Shared safe API error type
+    tests/              jsdom component, chat, API client, boundary, and proxy tests
 packages/
   contracts/          Shared HTTP envelope and DTO Zod schemas (compiled to dist/)
 src/
@@ -621,11 +634,11 @@ tests/
 `src/generated/prisma` is generated by `prisma generate` and is gitignored. Do
 not edit it by hand.
 
-Planned and approved but not yet implemented: the web chat, cart, order, and
-confirmation views, CORS, and rate limiting. The customer web menu foundation,
-guest identity, session management, conversation turn/history, cart CRUD, and
-order reads over the HTTP API are implemented. See `docs/ARCHITECTURE.md` and
-ADR-035–ADR-046 in `docs/TECHNICAL_DECISIONS.md`.
+Planned and approved but not yet implemented: the web cart, order, and
+confirmation views, CORS, and rate limiting. The customer web menu foundation and
+text chat, guest identity, session management, conversation turn/history, cart
+CRUD, and order reads over the HTTP API are implemented. See
+`docs/ARCHITECTURE.md` and ADR-035–ADR-047 in `docs/TECHNICAL_DECISIONS.md`.
 
 ## Documentation
 

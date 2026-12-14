@@ -22,19 +22,23 @@ export function SiteHeader({
         >
           {restaurant.name}
         </a>
-        {phoneHref === null ? (
-          <span className="shrink-0 text-xs font-semibold uppercase tracking-wide text-ink-soft">
-            Menu
-          </span>
-        ) : (
+        <div className="flex shrink-0 items-center gap-2">
           <a
-            href={phoneHref}
-            aria-label={`Call ${restaurant.name}`}
-            className="shrink-0 rounded-md border border-line bg-white px-3 py-1.5 text-sm font-semibold text-ink hover:border-brand hover:text-brand"
+            href="/chat"
+            className="rounded-md bg-brand px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-strong"
           >
-            Call
+            Chat
           </a>
-        )}
+          {phoneHref === null ? null : (
+            <a
+              href={phoneHref}
+              aria-label={`Call ${restaurant.name}`}
+              className="rounded-md border border-line bg-white px-3 py-1.5 text-sm font-semibold text-ink hover:border-brand hover:text-brand"
+            >
+              Call
+            </a>
+          )}
+        </div>
       </div>
     </header>
   );

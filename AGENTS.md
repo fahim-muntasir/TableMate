@@ -1,6 +1,6 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 01–13 and 17–19 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, the read-only agent knowledge tool, an isolated RAG evaluation harness, Milestone 1B (npm workspaces, shared HTTP contracts, and a Fastify HTTP API), Milestone 1C (signed-cookie guest identity and server-side session management), Milestone 1D (guest conversation turn and text-only history endpoints), Milestone 1E (guest cart CRUD and order read endpoints), and Milestone 2A (the Next.js customer web menu foundation); payments remain unimplemented.**
+> **Status: Milestones 01–13 and 17–19 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, the read-only agent knowledge tool, an isolated RAG evaluation harness, Milestone 1B (npm workspaces, shared HTTP contracts, and a Fastify HTTP API), Milestone 1C (signed-cookie guest identity and server-side session management), Milestone 1D (guest conversation turn and text-only history endpoints), Milestone 1E (guest cart CRUD and order read endpoints), Milestone 2A (the Next.js customer web menu foundation), and Milestone 2B (the customer web text chat); payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
@@ -14,11 +14,11 @@
 > `@tablemate/contracts` package, a Fastify HTTP API for health, restaurant, menu,
 > guest session, conversation, cart, and order-read routes, and signed-cookie guest
 > identity with server-side session create/get/reset are implemented
-> (ADR-035–ADR-046). The Next.js customer web app's restaurant and menu landing
-> page is implemented in `apps/customer-web`; its chat, cart, order, and
-> confirmation views, CORS, rate limiting, and any separate confirmation endpoint
-> remain approved but unimplemented. Payment processing remains unimplemented.
-> Do not start later tasks without explicit approval.
+> (ADR-035–ADR-047). The Next.js customer web app's restaurant and menu landing
+> page and text-only waiter chat are implemented in `apps/customer-web`; its cart,
+> order, and confirmation views, CORS, rate limiting, and any separate confirmation
+> endpoint remain approved but unimplemented. Payment processing remains
+> unimplemented. Do not start later tasks without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -62,7 +62,7 @@ decision. After the decision, update the affected documents in the same change.
 
 ## 3. Current repository state
 
-Verified after the Milestone 2A customer web menu foundation (2026-12-14):
+Verified after the Milestone 2B customer web text chat (2026-12-14):
 
 - `package.json` is ESM (`"type": "module"`) with npm workspaces
   (`packages/*`, `apps/*`) and scripts for `dev`, `dev:telegram`, `dev:api`,
@@ -164,20 +164,28 @@ Verified after the Milestone 2A customer web menu foundation (2026-12-14):
   ownership-checked `getOrder` read and the approval workflow's pending read. The
   adapter imports no repositories, Prisma, CLI, Telegram, agent, or evaluation
   code. There is no confirmation, draft, validation, or cancellation endpoint;
-  CORS, rate limiting, and the web chat/cart/order views remain unimplemented.
+  CORS, rate limiting, and the web cart/order/confirmation views remain
+  unimplemented.
 - `apps/customer-web/` is the `@tablemate/customer-web` Next.js 16 App Router
   workspace. It renders a mobile-first restaurant landing page from the same HTTP
   API: restaurant profile, opening hours in the restaurant time zone, contact
   links, category navigation, availability-aware menu cards, and the allergen
-  disclaimer. `app/page.tsx` is a thin server-side loader; `components/` holds pure
-  render components; `lib/api/` holds the server-only `API_BASE_URL` resolver, a
-  contract-validated API client with safe `WebApiError` messages, and the parallel
-  landing loader; `lib/format/` formats integer poisha and opening hours; and
-  `lib/menu/` groups items and maps display labels. `next.config.ts` proxies
-  browser `/api/*` requests to `API_BASE_URL`, so no CORS or public API environment
-  variable is needed. Tests use Vitest with jsdom and Testing Library. The app
-  imports only `@tablemate/contracts` from the backend; it has no chat, cart,
-  order, or confirmation UI yet, and it computes no prices or totals.
+  disclaimer. A dedicated `/chat` page is a client view over the existing guest
+  conversation API: it bootstraps the session with `POST /api/v1/sessions`, loads
+  the server-backed transcript with `GET /api/v1/messages`, sends one text turn at
+  a time with `POST /api/v1/messages`, and starts a new chat through
+  `POST /api/v1/session/reset` after an inline confirmation. `app/page.tsx` is a
+  thin server-side loader; `components/` holds pure render components plus the chat
+  UI; `lib/api/` holds the server-only `API_BASE_URL` resolver, a
+  contract-validated API client, and the parallel landing loader; `lib/chat/`
+  holds the browser-only conversation adapter and chat view-state hook;
+  `lib/format/` formats integer poisha and opening hours; `lib/menu/` groups items
+  and maps display labels; and `lib/web-api-error.ts` holds the shared safe error
+  type. `next.config.ts` proxies browser `/api/*` requests to `API_BASE_URL`, so no
+  CORS or public API environment variable is needed. Tests use Vitest with jsdom
+  and Testing Library. The app imports only `@tablemate/contracts` from the
+  backend; it has no cart, order, or confirmation UI yet, and it computes no prices
+  or totals.
 - `tests/` contains foundation unit tests for configuration and logging, plus
   domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
   conversation-session, cart, order, and approval tests. CLI tests inject
@@ -233,7 +241,13 @@ Verified after the Milestone 2A customer web menu foundation (2026-12-14):
   integer-money and opening-hours unit tests, contract-validation and loader
   tests, jsdom component tests for the landing page, category navigation, and item
   cards, an import/environment boundary test, and a `/api` proxy configuration
-  test. Database test files run serially because they share one test database.
+  test. Milestone 2B adds the chat browser adapter tests (session bootstrap,
+  contract-validated history/send/reset, safe errors, and fixed `401` recovery)
+  and jsdom chat-shell tests for restored history, empty and suggestion states,
+  sending, pending and duplicate-submit guards, Enter/Shift+Enter, local
+  validation, safe load/send/reset failures, reset confirmation and cancellation,
+  refresh continuity, malicious-text rendering, and the absence of order-specific
+  controls. Database test files run serially because they share one test database.
 - `tsconfig.json` is the strict typecheck configuration with `noEmit`. It
   includes `src/`, `tests/`, `evaluation/`, `prisma/`, `prisma7.config.ts`, and
   `vitest.config.ts`. `tsconfig.build.json` emits `dist/` from `src/`.
@@ -363,12 +377,14 @@ apps/
     package.json
     next.config.ts             Same-origin /api proxy from server-only API_BASE_URL
     postcss.config.mjs         Tailwind CSS PostCSS plugin
-    app/                       Root layout, landing page, loading, error, and 404
-    components/                Header, hero, category nav, menu, and error states
+    app/                       Root layout, landing page, chat page, loading, error, and 404
+    components/                Header, hero, category nav, menu, error, and chat UI
     lib/api/                   Base URL, contract-validated client, landing loader
+    lib/chat/                  Browser conversation adapter and chat view-state hook
     lib/format/                Integer-poisha money and opening-hours helpers
     lib/menu/                  Category grouping and display labels
-    tests/                     Vitest jsdom component, client, boundary, proxy tests
+    lib/web-api-error.ts       Shared safe API error type
+    tests/                     Vitest jsdom component, chat, client, boundary, proxy tests
 packages/
   contracts/                   @tablemate/contracts HTTP DTO schemas (Zod)
     package.json
@@ -498,8 +514,9 @@ The `src/http/` routes implemented so far are read-only data reads, guest sessio
 create/get/reset, guest conversation turn/history, guest cart CRUD, and guest
 pending/order-by-ID reads. Confirmation remains a `POST /api/v1/messages` turn;
 there is no confirmation endpoint. The customer web app renders the restaurant
-and menu landing page only. Its chat, cart, order, and confirmation views, CORS,
-and rate limiting arrive in later approved milestones.
+and menu landing page and a text-only waiter chat over the same conversation
+routes. Its cart, order, and confirmation views, CORS, and rate limiting arrive in
+later approved milestones.
 
 Dependency direction:
 
@@ -584,13 +601,16 @@ Rules:
   create a session, and cart mutations may only use the create-or-get session
   policy. Order DTOs must omit the session ID, cart fingerprint, and every
   confirmation identifier. CORS and rate limiting arrive later.
-- `apps/customer-web` is implemented for menu browsing. It must import shared DTO
-  types only from `packages/contracts`. It must not import `src/`, Prisma, the AI
-  SDK, or the agent, and it must never compute prices or totals from its own data.
-  `API_BASE_URL` is server-only and read only in `lib/api/base-url.ts`; the app
-  must not use `NEXT_PUBLIC_*` variables. Browser data access goes through the
-  same-origin `/api` proxy, and every API response is validated with the shared
-  contracts before rendering. Render all API text as text, never as HTML.
+- `apps/customer-web` is implemented for menu browsing and text chat. It must
+  import shared DTO types only from `packages/contracts`. It must not import
+  `src/`, Prisma, the AI SDK, or the agent, and it must never compute prices or
+  totals from its own data. `API_BASE_URL` is server-only and read only in
+  `lib/api/base-url.ts`; the app must not use `NEXT_PUBLIC_*` variables. Browser
+  data access goes through the same-origin `/api` proxy, and every API response is
+  validated with the shared contracts before rendering. The chat adapter lives
+  under `lib/chat/`, sends one turn at a time, uses the existing session/reset
+  endpoints, keeps no browser storage or session IDs, and renders all API text as
+  text, never as HTML.
 - No circular imports. If a cycle appears, move shared types to `domain/`.
 - Do not create a generic "utils" dumping ground. Add a focused module only when
   at least two real call sites justify it.
@@ -723,8 +743,11 @@ multi-agent frameworks to the MVP.
   `/api` proxy rewrites to the configured backend. Tests must not require a live
   Gemini key, a real browser, a live API, or a database in `npm test`, must not
   import Prisma or `src/`, and must assert that API and agent text is rendered as
-  text, never injected as HTML. Future web chat, cart, and confirmation views need
-  component and integration tests added with those milestones.
+  text, never injected as HTML. The web chat has adapter and shell tests for
+  session bootstrap, history hydration, send/pending/error paths, the
+  duplicate-submit guard, reset confirmation, refresh continuity, and malicious
+  text. Future web cart, order, and confirmation views need component and
+  integration tests added with those milestones.
 - Embedding tests use `MockEmbeddingModelV4` from `ai/test` and must not call a
   live provider. They must prove batch ordering, dimension/task-type forwarding,
   vector validation, query `RETRIEVAL_QUERY` forwarding, and that provider error

@@ -14,12 +14,12 @@ a trusted configured restaurant ID. Cart, draft, approval, and order state remai
 in memory. npm workspaces, the `@tablemate/contracts` package, a Fastify HTTP API,
 signed-cookie guest identity with server-side session create/get/reset, guest
 conversation turn/history, guest cart CRUD, and guest order reads are implemented
-(ADR-035–ADR-046). The Next.js customer web app's restaurant and menu landing page
-is implemented in `apps/customer-web`; its chat, cart, order, and confirmation
-views, CORS, rate limiting, and any separate confirmation endpoint are approved in
-scope but not implemented; this document describes that planned interface
-boundary. Payment processing remains future work.
-**Version:** 3.10
+(ADR-035–ADR-047). The Next.js customer web app's restaurant and menu landing page
+and text-only waiter chat view are implemented in `apps/customer-web`; its cart,
+order, and confirmation views, CORS, rate limiting, and any separate confirmation
+endpoint are approved in scope but not implemented; this document describes that
+planned interface boundary. Payment processing remains future work.
+**Version:** 3.11
 **Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -190,7 +190,7 @@ flowchart TB
         TelegramHandler[src/telegram/message-handler.ts]
         TelegramRegistry[src/telegram/session-registry.ts]
         HttpApi[src/http/<br/>Fastify HTTP API]
-        WebApp[apps/customer-web<br/>Next.js menu landing page]
+        WebApp[apps/customer-web<br/>Next.js menu and waiter chat]
         Logger[src/logging/logger.ts]
     end
 
@@ -277,7 +277,7 @@ flowchart TB
 | `src/index.ts` | Load config, construct the shared application, wire the terminal REPL, start the terminal interface | Contain business rules or prompt logic |
 | `src/composition.ts` | Construct services, tools, the conversation store, and the Gemini-backed runner once for all interfaces | Start an interface or read terminal/Telegram input |
 | `src/http/` (health, menu, restaurant, guest session, and conversation routes implemented) | Validate request DTOs with `packages/contracts`, verify the signed guest cookie, call the existing services/runner, and map results to the `{ ok, data }` / `{ ok, error }` envelope | Import repositories, Prisma, CLI, Telegram, agent, or evaluation code; contain business rules, prices, SQL, or a second confirmation path |
-| `apps/customer-web/` (menu landing page implemented) | Next.js customer app for browsing the restaurant profile and menu; later chat, cart, and confirmation consume the same HTTP API | Import `src/`, Prisma, the AI SDK, or the agent; compute prices or totals from its own data; inject API or agent output as HTML |
+| `apps/customer-web/` (menu landing page and text chat implemented) | Next.js customer app for browsing the restaurant profile and menu and chatting with the waiter over the shared HTTP API; later cart and confirmation views consume the same API | Import `src/`, Prisma, the AI SDK, or the agent; compute prices or totals from its own data; inject API or agent output as HTML |
 | `packages/contracts/` (implemented) | Shared Zod envelope/DTO schemas and inferred types for the HTTP contract | Contain business logic, import the backend runtime, or import Node APIs |
 | `src/config/env.ts` | Load `.env`, validate variables with Zod (including `DATABASE_URL`), return typed config | Log secrets or read business state |
 | `src/db/client.ts` | Create one Prisma client with the PostgreSQL driver adapter, verify connectivity, and disconnect on shutdown | Contain business rules or accept a model-supplied URL |
@@ -401,8 +401,10 @@ packages/contracts -> zod only
   It imports shared DTO types only from `packages/contracts` and treats all values
   from the API as untrusted input. `API_BASE_URL` is server-only and read only in
   `lib/api/base-url.ts`; browser requests use the same-origin `/api` proxy, and
-  every response is validated with the shared contracts before rendering. Do not
-  use `NEXT_PUBLIC_*` variables or compute prices or totals in the client.
+  every response is validated with the shared contracts before rendering. The chat
+  client lives under `lib/chat/`, keeps no browser storage, holds only the guest
+  cookie identity, sends one turn at a time, and renders assistant text as text.
+  Do not use `NEXT_PUBLIC_*` variables or compute prices or totals in the client.
 - Only the composition roots (`src/index.ts`, `src/telegram/main.ts`,
   `src/http/main.ts`) construct concrete services; `src/composition.ts` holds the
   shared construction.
@@ -1566,7 +1568,7 @@ existing boundaries:
 | Multiple restaurants | Restaurant ID in trusted session context, menu service, and knowledge services | Replace the process-wide `RESTAURANT_ID` with a per-customer binding; knowledge tables are already multi-tenant |
 | Real inventory | Availability service + reservation service | Reservation semantics and expiry |
 | Payment | New service behind a new approved tool | New security review |
-| Web/mobile client | `src/http/` Fastify adapter plus `apps/customer-web` Next.js app over the same runner/services | Menu landing page implemented (Milestone 2A); add chat, cart, and confirmation views in the approved milestones; do not move business rules into the client |
+| Web/mobile client | `src/http/` Fastify adapter plus `apps/customer-web` Next.js app over the same runner/services | Menu landing page and text chat implemented (Milestones 2A–2B); add cart and confirmation views in the approved milestones; do not move business rules into the client |
 | Streaming | Runner streaming API + CLI renderer | Preserve authoritative panels |
 | Multi-agent | Agent orchestration layer | Do not let specialists bypass services |
 | MCP integration | Tool adapter layer | Treat external data as untrusted |
@@ -1583,13 +1585,15 @@ TableMate-agent/
   AGENTS.md
   README.md
   package.json
-  apps/customer-web/           # Next.js menu landing page (implemented)
-    app/                       # layout, landing page, loading, error, and 404
-    components/                # header, hero, category nav, menu, and states
+  apps/customer-web/           # Next.js menu landing page and waiter chat (implemented)
+    app/                       # layout, landing page, chat page, loading, error, and 404
+    components/                # header, hero, category nav, menu, states, and chat UI
     lib/api/                   # base URL, contract-validated client, loader
+    lib/chat/                  # browser conversation adapter and chat view state
     lib/format/                # integer money and opening-hours helpers
     lib/menu/                  # category grouping and labels
-    tests/                     # jsdom component, client, boundary, proxy tests
+    lib/web-api-error.ts       # shared safe API error type
+    tests/                     # jsdom component, chat, client, boundary, proxy tests
   packages/contracts/          # shared HTTP envelope/DTO Zod schemas (implemented)
     src/{envelope,health,menu,messages,orders,restaurant,session,cart,index}.ts
     test/                      # strict-schema and boundary tests

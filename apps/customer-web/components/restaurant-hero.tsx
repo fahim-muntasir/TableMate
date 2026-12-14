@@ -85,6 +85,15 @@ export function RestaurantHero({
         </p>
       ) : null}
 
+      <div className="mt-5 flex flex-wrap gap-3">
+        <a
+          href="/chat"
+          className="rounded-md bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-strong"
+        >
+          Chat with the waiter
+        </a>
+      </div>
+
       <dl className="mt-5 grid gap-4 border-t border-line pt-5 text-sm sm:grid-cols-2">
         {address !== null ? (
           <div>

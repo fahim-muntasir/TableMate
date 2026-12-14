@@ -108,4 +108,42 @@ describe('customer web import boundaries', () => {
       expect(source, modulePath(file)).not.toMatch(/from\s+['"]node:/);
     }
   });
+
+  it('never renders untrusted text as HTML', () => {
+    for (const file of sourceFiles) {
+      const source = readFileSync(file, 'utf8');
+      expect(source, modulePath(file)).not.toMatch(
+        /dangerouslySetInnerHTML|\.innerHTML\b/,
+      );
+    }
+  });
+
+  it('keeps the chat browser-only with no storage or streaming transport', () => {
+    const chatFiles = sourceFiles.filter((file) => {
+      const path = modulePath(file);
+      return path.startsWith('components/chat/') || path.startsWith('lib/chat/');
+    });
+
+    expect(chatFiles.length).toBeGreaterThan(0);
+
+    for (const file of chatFiles) {
+      const source = readFileSync(file, 'utf8');
+      expect(source, modulePath(file)).not.toMatch(
+        /localStorage|sessionStorage/,
+      );
+      expect(source, modulePath(file)).not.toMatch(/EventSource|WebSocket/);
+      expect(source, modulePath(file)).not.toMatch(
+        /from\s+['"](?:\.\.\/)+lib\/api/,
+      );
+      expect(source, modulePath(file)).not.toMatch(/from\s+['"]node:/);
+    }
+  });
+
+  it('ships a chat page and a client shell', () => {
+    expect(sourceFiles.map(modulePath)).toContain('app/chat/page.tsx');
+    expect(sourceFiles.map(modulePath)).toContain(
+      'components/chat/chat-shell.tsx',
+    );
+    expect(sourceFiles.map(modulePath)).toContain('lib/chat/chat-api.ts');
+  });
 });

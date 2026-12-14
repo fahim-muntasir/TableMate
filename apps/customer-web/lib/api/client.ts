@@ -7,6 +7,9 @@ import {
   type MenuListData,
   type RestaurantData,
 } from '@tablemate/contracts';
+import { WebApiError } from '../web-api-error';
+
+export { WebApiError } from '../web-api-error';
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 
@@ -14,19 +17,6 @@ const MENU_ERROR_MESSAGE =
   'We could not load the menu right now. Please try again.';
 const RESTAURANT_ERROR_MESSAGE =
   'We could not load the restaurant details right now. Please try again.';
-
-/** A safe, customer-readable API failure. Never carries the raw payload. */
-export class WebApiError extends Error {
-  readonly customerMessage: string;
-  readonly retryable: boolean;
-
-  constructor(customerMessage: string, retryable: boolean) {
-    super(customerMessage);
-    this.name = 'WebApiError';
-    this.customerMessage = customerMessage;
-    this.retryable = retryable;
-  }
-}
 
 /**
  * Structural view of a Zod schema so this module needs no direct Zod import.
