@@ -22,8 +22,11 @@ import {
 } from './services/knowledge-retrieval.service.js';
 import { createKnowledgeService } from './services/knowledge.service.js';
 import { createOrderApprovalService } from './services/order-approval.service.js';
-import { createOrderApprovalWorkflow } from './services/order-approval-workflow.js';
-import { createOrderService } from './services/order.service.js';
+import {
+  createOrderApprovalWorkflow,
+  type OrderApprovalWorkflow,
+} from './services/order-approval-workflow.js';
+import { createOrderService, type OrderService } from './services/order.service.js';
 import {
   createRestaurantService,
   type RestaurantService,
@@ -45,6 +48,12 @@ export interface AppServices {
   readonly conversationHistory: ConversationHistoryService;
   readonly customerSessionService: CustomerSessionService;
   readonly menuService: MenuService;
+  /**
+   * Read-only order access for the HTTP adapter. Order creation, validation,
+   * cancellation, and confirmation stay inside the runner and services.
+   */
+  readonly orderReader: Pick<OrderService, 'getOrder'>;
+  readonly pendingOrderReader: Pick<OrderApprovalWorkflow, 'getPendingOrder'>;
   /**
    * Read-only restaurant access for the HTTP adapter. Management mutations stay
    * out of the customer-facing graph.
@@ -133,6 +142,14 @@ export function createAppServices({
     conversationHistory,
     customerSessionService,
     menuService,
+    orderReader: {
+      getOrder: (sessionId: string, orderId: string) =>
+        orderService.getOrder(sessionId, orderId),
+    },
+    pendingOrderReader: {
+      getPendingOrder: (sessionId: string) =>
+        approvalWorkflow.getPendingOrder(sessionId),
+    },
     restaurantReader: {
       getProfile: (restaurantId: string) =>
         restaurantService.getProfile(restaurantId),

@@ -5,13 +5,13 @@ Gemini provider, order approval workflow, interactive terminal, Telegram adapter
 PostgreSQL persistence, multi-restaurant knowledge management, ingestion,
 restaurant-scoped semantic retrieval, the agent knowledge tool, and the RAG
 evaluation harness. Milestones 1A (documentation and ADRs), 1B (workspaces,
-contracts, and the HTTP API foundation), 1C (guest identity and sessions), and 1D
-(conversation turn and history endpoints) are implemented. The customer web app
-and the cart, order, and confirmation endpoints (Milestones 1E–1G) are not
-implemented. Historical tasks below describe the original plan and may be
-superseded by approved milestone decisions.
-**Version:** 1.9
-**Date:** 2026-12-12
+contracts, and the HTTP API foundation), 1C (guest identity and sessions), 1D
+(conversation turn and history endpoints), and 1E (cart CRUD and order reads) are
+implemented. Confirmation remains a conversation turn. The customer web app, CORS,
+and rate limiting (Milestones 1F–1G) are not implemented. Historical tasks below
+describe the original plan and may be superseded by approved milestone decisions.
+**Version:** 2.0
+**Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -1486,12 +1486,12 @@ Deliberately out of scope: accounts, OAuth, cross-device resume, and chat.
 
 ---
 
-## 29. Milestone 1D — Conversation and cart endpoints
+## 29. Milestone 1D — Conversation endpoints
 
-**Status:** Conversation turn/history implemented (2026-12-12). Cart endpoints
-deferred to a later approved milestone.
+**Status:** Conversation turn/history implemented (2026-12-12). The cart
+endpoints originally grouped here were deferred and implemented in Milestone 1E.
 
-**Goal:** Let a web guest hold the same conversation and cart flow as the terminal.
+**Goal:** Let a web guest hold the same conversation flow as the terminal.
 
 **Changes (implemented):**
 
@@ -1508,11 +1508,6 @@ deferred to a later approved milestone.
   tests for validation, error mapping, continuity, history filtering, concurrency,
   and order confirmation through the existing runner approval workflow.
 
-**Changes (deferred, cart):**
-
-- Cart read, add, update, remove, and clear endpoints that call the cart service
-  with the cookie-derived session.
-
 **Acceptance criteria (conversation):**
 
 - Turns persist across requests for the life of the process and history is
@@ -1525,44 +1520,65 @@ deferred to a later approved milestone.
 - A direct `yes`/`no` is handled by the existing runner approval workflow with no
   separate confirmation endpoint.
 
-**Acceptance criteria (cart, deferred):**
-
-- A guest can add, update, and remove items and see authoritative totals.
-- Concurrent turns from one guest do not interleave cart mutations.
-
 Deliberately out of scope: order read endpoints, confirmation endpoints, and the
 web app UI.
 
 ---
 
-## 30. Milestone 1E — Order and confirmation endpoints
+## 30. Milestone 1E — Cart CRUD and order reads
 
-**Status:** Pending. The message route already forwards `yes`/`no` to the runner
-workflow (Milestone 1D); the order read endpoints remain unimplemented.
+**Status:** Implemented (2026-12-14). Confirmation remains a conversation turn;
+no confirmation endpoint exists.
 
-**Goal:** Expose draft validation and order status while keeping confirmation in
-the runner workflow.
+**Goal:** Expose the guest cart and order state over HTTP while keeping pricing,
+availability, order creation, validation, and confirmation in the existing
+services and runner workflow.
 
-**Changes:**
+**Changes (implemented):**
 
-- Add endpoints to read the pending order and an order by ID, scoped to the
-  session.
-- Route confirmation `yes`/`no` only through the message endpoint and the existing
-  runner approval workflow; add no confirmation endpoint and accept no
-  client-supplied confirmation token (ADR-043).
-- Return the authoritative summary from backend snapshot data.
-- Add confirmation-invariant, stale-draft, duplicate-`yes`, and foreign-order
-  tests over HTTP.
+- Added `GET /api/v1/cart`, `POST /api/v1/cart/items`,
+  `PATCH /api/v1/cart/items/:menuItemId`, and
+  `DELETE /api/v1/cart/items/:menuItemId`, all delegating to the existing
+  session-keyed cart service.
+- Added `GET /api/v1/orders/pending` and `GET /api/v1/orders/:orderId`, backed by
+  the approval workflow's pending read and the ownership-checked order read.
+- Reads resolve the active session read-only and never create a customer or
+  session; cart mutations use the existing create-or-get session policy.
+- Exposed only narrow structural service interfaces to the HTTP adapter. Approval
+  mutations, confirmation grants, the session ID, and the cart fingerprint never
+  reach the route layer.
+- Added strict cart/order contracts and safe mapping for reachable cart/order
+  errors: `400` for validation and invalid quantities, `404` for missing menu
+  items, cart lines, and orders, and `409` for unavailable items, insufficient
+  stock, and cart limits.
+- Rejected unexpected bodies, path params, and query strings so client-supplied
+  session, tenant, price, total, or confirmation fields cannot be silently
+  accepted.
+- Added contract, cart HTTP, and order-read HTTP tests, including guest
+  isolation, price tampering, cart reset, foreign orders, stale drafts, and
+  confirmation through `POST /api/v1/messages` with a model that must not be
+  called.
+- Kept order creation and validation on the existing `create_order_draft` and
+  `validate_order` tools; no draft, validation, cancellation, or confirmation
+  routes were added.
 
 **Acceptance criteria:**
 
-- Confirmation over HTTP creates exactly one order and repeats are rejected.
-- A cart change after a draft yields stale-draft rejection without clearing the
-  cart.
-- A foreign order ID behaves as not found.
-- The security and confirmation suites pass unchanged plus the new HTTP tests.
+- Cart responses contain authoritative backend prices, availability, and totals.
+- Cart CRUD enforces quantity, stock, availability, and cart limits; failures do
+  not mutate the cart.
+- Guest carts and orders are isolated, and a foreign order ID behaves as not
+  found.
+- Reads do not create state; mutations and resets follow the existing session
+  policy.
+- Confirmation over HTTP still creates exactly one order, repeats are rejected,
+  and a cart change after a draft yields stale-draft rejection without clearing
+  the changed cart.
+- The existing CLI, Telegram, security, and confirmation suites pass unchanged
+  plus the new HTTP tests.
 
-Deliberately out of scope: payments, receipts, and any second confirmation path.
+Deliberately out of scope: payments, receipts, cart/order persistence, a clear
+cart route, any second confirmation path, and the web app UI.
 
 ---
 

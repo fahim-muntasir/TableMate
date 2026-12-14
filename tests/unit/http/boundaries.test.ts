@@ -33,11 +33,13 @@ function sourceOf(file: string): string {
 describe('HTTP adapter boundaries', () => {
   it('contains the adapter modules', () => {
     expect(files.sort()).toEqual([
+      'cart-routes.ts',
       'envelope.ts',
       'errors.ts',
       'guest-cookie.ts',
       'main.ts',
       'message-routes.ts',
+      'order-routes.ts',
       'server.ts',
       'session-routes.ts',
       'turn-serializer.ts',

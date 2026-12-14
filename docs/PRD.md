@@ -5,15 +5,16 @@ deterministic menu, cart, order, approval, CLI, Telegram adapter, full MVP
 integration coverage, PostgreSQL conversation persistence, the multi-restaurant
 knowledge management base, RAG ingestion, a restaurant-scoped semantic retrieval
 service, the agent `search_restaurant_knowledge` tool, and an isolated RAG
-evaluation harness complete. Milestones 1A, 1B, 1C, and 1D are implemented: npm
-workspaces, shared HTTP contracts, a Fastify API for health, restaurant, and menu
-reads, signed-cookie guest identity with server-side session create/get/reset, and
-guest conversation turn plus text-only history endpoints. The customer web app and
-the cart and order endpoints remain approved but unimplemented (2026-12-12 scope
-amendment; see FR-15, FR-16, and the milestones in
-`docs/IMPLEMENTATION_PLAN.md`). Payment processing remains out of scope.
-**Version:** 1.11
-**Date:** 2026-12-12
+evaluation harness complete. Milestones 1A, 1B, 1C, 1D, and 1E are implemented:
+npm workspaces, shared HTTP contracts, a Fastify API for health, restaurant, and
+menu reads, signed-cookie guest identity with server-side session create/get/reset,
+guest conversation turn plus text-only history endpoints, and guest cart CRUD plus
+order-read endpoints. The customer web app, CORS, rate limiting, and any separate
+confirmation endpoint remain approved but unimplemented (2026-12-14 scope update;
+see FR-15, FR-16, and the milestones in `docs/IMPLEMENTATION_PLAN.md`). Payment
+processing remains out of scope.
+**Version:** 1.12
+**Date:** 2026-12-14
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -47,9 +48,9 @@ independent session per customer, mock menu data, PostgreSQL-persisted
 conversation history and
 restaurant knowledge management data, in-memory business state, one agent, and no
 payment processing. A customer-facing web app is approved to grow the same
-backend behind an HTTP API; its guest identity, session, and conversation
-endpoints are implemented, while the web app and cart, order, and confirmation
-endpoints remain in the planned milestones.
+backend behind an HTTP API; its guest identity, session, conversation, cart, and
+order-read endpoints are implemented, while the web app, CORS, rate limiting, and
+any separate confirmation endpoint remain in the planned milestones.
 
 ---
 
@@ -534,9 +535,10 @@ them.
   no client-supplied confirmation token (ADR-043).
 - FR-16.8: Guest identity and session create/get/reset are implemented (Milestone
   1C). Conversation turn and text-only history endpoints are implemented
-  (Milestone 1D). Cart, order read, and confirmation endpoints remain deferred to
-  the approved milestones; this requirement defines the contract, not the complete
-  implemented endpoint set.
+  (Milestone 1D). Cart CRUD and order read endpoints are implemented (Milestone
+  1E). Confirmation remains a conversation turn, and the web app, CORS, and rate
+  limiting remain deferred; this requirement defines the contract, not the
+  complete implemented endpoint set.
 
 ---
 

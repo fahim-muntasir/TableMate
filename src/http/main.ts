@@ -60,6 +60,9 @@ async function main(): Promise<number> {
     restaurantReader,
     customerSessionService,
     conversationHistory,
+    cartService,
+    orderReader,
+    pendingOrderReader,
     database,
   } = createAppServices({
     config,
@@ -87,6 +90,9 @@ async function main(): Promise<number> {
     }),
     runner,
     conversationHistory,
+    cartService,
+    orderReader,
+    pendingOrderReader,
     restaurantId: config.restaurantId,
     logger,
   });

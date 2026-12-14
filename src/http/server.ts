@@ -17,6 +17,7 @@ import type {
   RestaurantProfile,
   RestaurantService,
 } from '../services/restaurant.service.js';
+import { registerCartRoutes, type CartRouteService } from './cart-routes.js';
 import { envelope } from './envelope.js';
 import { notFoundError, toHttpError } from './errors.js';
 import type { GuestCookieCodec } from './guest-cookie.js';
@@ -24,6 +25,11 @@ import {
   registerMessageRoutes,
   type TurnRunner,
 } from './message-routes.js';
+import {
+  registerOrderRoutes,
+  type OrderRouteService,
+  type PendingOrderReader,
+} from './order-routes.js';
 import { registerSessionRoutes, type WebGuestSessionService } from './session-routes.js';
 
 const SERVICE_NAME = 'tablemate-api';
@@ -35,6 +41,9 @@ export interface HttpDependencies {
   readonly guestCookie: GuestCookieCodec;
   readonly runner: TurnRunner;
   readonly conversationHistory: ConversationHistoryService;
+  readonly cartService: CartRouteService;
+  readonly orderReader: OrderRouteService;
+  readonly pendingOrderReader: PendingOrderReader;
   /** Trusted tenant from configuration; never read from a request. */
   readonly restaurantId: string;
   readonly logger: Logger;
@@ -145,6 +154,19 @@ export function createHttpServer(deps: HttpDependencies): FastifyInstance {
     guestCookie: deps.guestCookie,
     runner: deps.runner,
     conversationHistory: deps.conversationHistory,
+  });
+
+  registerCartRoutes(app, {
+    webGuestSessions: deps.webGuestSessions,
+    guestCookie: deps.guestCookie,
+    cartService: deps.cartService,
+  });
+
+  registerOrderRoutes(app, {
+    webGuestSessions: deps.webGuestSessions,
+    guestCookie: deps.guestCookie,
+    orderReader: deps.orderReader,
+    pendingOrderReader: deps.pendingOrderReader,
   });
 
   app.setNotFoundHandler((_request, reply) => {

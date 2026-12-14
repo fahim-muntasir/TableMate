@@ -4,11 +4,12 @@
 persistence, restaurant knowledge, ingestion, retrieval, the agent knowledge tool,
 and the RAG evaluation harness. Milestone 1B implements the workspace, contracts,
 and HTTP foundation; Milestone 1C implements signed-cookie guest identity and
-server-side session create/get/reset. The web app and chat/cart/order endpoints
-remain unimplemented (ADR-035–ADR-043). Individual ADR statuses are listed in the
-decision index.
-**Version:** 1.9
-**Date:** 2026-12-12
+server-side session create/get/reset; Milestone 1D implements conversation
+turn/history; Milestone 1E implements cart CRUD and order reads. The web app, CORS,
+rate limiting, and any separate confirmation endpoint remain unimplemented
+(ADR-035–ADR-045). Individual ADR statuses are listed in the decision index.
+**Version:** 2.0
+**Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -78,7 +79,9 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-040 | Guest identity via a signed HttpOnly cookie; no accounts | Accepted (approved 2026-12-12; implemented 2026-12-12) |
 | ADR-041 | `tablemate_bistro` is the only web restaurant this milestone | Accepted (approved 2026-12-12) |
 | ADR-042 | Non-streaming HTTP request/response initially | Accepted (approved 2026-12-12) |
-| ADR-043 | Order confirmation stays inside the existing runner workflow | Accepted (approved 2026-12-12) |
+| ADR-043 | Order confirmation stays inside the existing runner workflow | Accepted (approved 2026-12-12; implemented 1D) |
+| ADR-044 | HTTP conversation turns reuse the runner; history is a text-only projection | Implemented (1D) |
+| ADR-045 | Cart CRUD and order reads reuse the deterministic services; confirmation stays a chat turn | Implemented (1E) |
 
 ---
 
@@ -115,7 +118,7 @@ exposed to the agent in this milestone.
   services, and menu data. The knowledge plane already carries `restaurantId`,
   and ADR-033 exposes one configured tenant to the agent; per-customer binding
   remains future work.
-- The approved web channel (ADR-035–ADR-043) does not change this rule: one
+- The approved web channel (ADR-035–ADR-045) does not change this rule: one
   configured restaurant per deployment, one agent, and one session per browser
   guest. It adds an interface, not a second agent or a tenant picker (ADR-041).
 
@@ -896,7 +899,7 @@ against the installed SDK before implementing the order milestone.
 
 | Alternative | Why rejected |
 | --- | --- |
-| Next.js or Express UI | Express stays rejected. A Next.js customer web app over an HTTP API is now approved (ADR-035–ADR-043); it was previously out of scope. |
+| Next.js or Express UI | Express stays rejected. A Next.js customer web app over an HTTP API is now approved (ADR-035–ADR-045); it was previously out of scope. |
 | Turborepo or Nx | Two packages do not justify a build graph, cache, or daemon (ADR-037) |
 | Next.js route handlers as the API | Couples the web app to `src/`, Prisma, and the agent; Fastify remains the backend adapter (ADR-038) |
 | OpenAPI code generation for DTOs | Adds tooling; `packages/contracts` Zod schemas are the shared source (ADR-039) |
@@ -1523,8 +1526,9 @@ existing root scripts. A build graph, remote cache, or daemon is not justified.
 
 **Status.** Implemented in Milestone 1B (2026-12-12) with `fastify@5.12.9`,
 initially for read-only health, restaurant, and menu routes. Guest identity,
-session management, and conversation turn/history routes are implemented
-(ADRs 040 and 044); cart, orders, CORS, and rate limiting remain planned.
+session management, conversation turn/history, and cart/order-read routes are
+implemented (ADRs 040, 044, and 045); the web app, CORS, rate limiting, and any
+separate confirmation endpoint remain planned.
 
 **Context.** The web app needs an HTTP API over the existing runner and services.
 The backend had no HTTP layer before this milestone.
@@ -1757,3 +1761,83 @@ must not become a public HTTP shape.
   Changing stored history is out of scope.
 - The API remains single-process because the turn queue and business state are in
   memory, consistent with ADR-008 and ADR-029.
+
+---
+
+## 51. ADR-045 — Cart CRUD and order reads reuse the deterministic services; confirmation stays a chat turn
+
+**Status.** Accepted by the human owner and implemented in Milestone 1E
+(2026-12-14).
+
+**Context.** The web client needs the guest cart and order state without
+duplicating pricing, availability, quantity, staleness, or authorization logic.
+The existing `CartService`, `OrderService`, and approval workflow already own
+those rules and are session-keyed. The web adapter must not expose approval
+mutations, confirmation identifiers, the internal session ID, or the cart
+fingerprint, and the order-confirmation invariants (ADR-006, ADR-027, ADR-043)
+must remain unchanged.
+
+**Decision.**
+
+- Add `GET /api/v1/cart`, `POST /api/v1/cart/items`,
+  `PATCH /api/v1/cart/items/:menuItemId`, and
+  `DELETE /api/v1/cart/items/:menuItemId`. They call the existing cart service
+  with the cookie-derived session and return the authoritative cart as
+  `{ cart }`. `PATCH` sets an absolute quantity; `DELETE` removes the line.
+- Add `GET /api/v1/orders/pending` and `GET /api/v1/orders/:orderId`, returning
+  `{ order }` or `{ order: null }`. Pending reads use only the approval
+  workflow's `getPendingOrder`; by-ID reads use only the ownership-checked
+  `OrderService.getOrder`.
+- Expose narrow structural interfaces to the route layer (`Pick<CartService, ...>`,
+  `Pick<OrderService, 'getOrder'>`, and a pending-read interface). Approval
+  mutation methods and confirmation grants are not part of the HTTP graph.
+- Reads never create state. With a valid cookie and no active session,
+  `GET /cart` returns an empty cart `200` and `GET /orders/pending` returns
+  `{ order: null }`; `GET /orders/:orderId` returns `404 ORDER_NOT_FOUND`. Cart
+  mutations use the same create-or-get session policy as `POST /messages`, and
+  reset continues to clear the cart through `CustomerSessionService`.
+- Strict request handling: cart bodies and path params use shared contracts;
+  unexpected query strings are rejected; `DELETE` accepts no body or an empty
+  strict object. Client-supplied session, customer, restaurant, price, total,
+  discount, order, or confirmation fields are rejected with `400`.
+- Reachable domain errors map to `400` (`VALIDATION_ERROR`, `INVALID_QUANTITY`),
+  `404` (`MENU_ITEM_NOT_FOUND`, `CART_ITEM_NOT_FOUND`, `ORDER_NOT_FOUND`), or
+  `409` (`ITEM_UNAVAILABLE`, `INSUFFICIENT_STOCK`, `CART_LIMIT_EXCEEDED`).
+  Unreachable codes stay unmapped and become a safe `500`.
+- The public order DTO contains the order ID, status, lines, item count,
+  subtotal, total, currency, and ISO timestamps, with nullable `expiresAt`,
+  `confirmedAt`, and `cancelledAt`. It omits `sessionId`, `cartFingerprint`, and
+  every confirmation identifier.
+- No confirmation, draft-creation, validation, cancellation, or clear-cart route
+  is added. Order creation and validation remain agent tools, and `yes`/`no`
+  remain ordinary `POST /api/v1/messages` turns resolved by the runner workflow.
+
+**Alternatives considered.**
+
+- A `POST /orders/:id/confirm` endpoint: rejected. It would duplicate the
+  authority path and weaken ADR-043.
+- Returning the internal `Order` object: rejected. It exposes session ownership
+  and the cart fingerprint.
+- Exposing the full approval service to the HTTP layer: rejected. Routes need one
+  read; mutation capability would be an unnecessary bypass surface.
+- Creating a session on cart reads: rejected. A read must not allocate customer or
+  conversation state, matching the history read.
+- A shared queue for cart mutations and chat turns: rejected for this milestone.
+  Cart operations are synchronous and atomic, and the order fingerprint already
+  rejects a cart change made between draft validation and confirmation.
+- Persisting cart/order state: rejected. It contradicts ADR-008/ADR-029 and the
+  single-process MVP.
+
+**Consequences.**
+
+- The web client sees the same prices and totals as the terminal and Telegram.
+- Confirmation invariants and their tests apply unchanged to the web channel.
+- A stale or expired confirmation still follows the existing runner behavior: a
+  safe text response, currently surfaced as `500 INTERNAL_ERROR`, with the stale
+  pending order cancelled and the changed cart preserved. Returning a specific
+  `409 ORDER_STALE` would be a separate cross-interface decision.
+- `GET /orders/pending` can return an expired-but-unresolved snapshot; the
+  exposure of `expiresAt` lets the client render it. The workflow resolves expiry
+  on the next `yes`/`no`.
+- Cart and order state remain in memory, so the API remains single-process until a
+  new persistence decision.

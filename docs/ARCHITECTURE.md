@@ -12,13 +12,14 @@ vectors are stored in PostgreSQL; chunk vectors use pgvector through parameteriz
 SQL. Retrieval is exposed to the agent through `search_restaurant_knowledge` with
 a trusted configured restaurant ID. Cart, draft, approval, and order state remain
 in memory. npm workspaces, the `@tablemate/contracts` package, a Fastify HTTP API,
-signed-cookie guest identity with server-side session create/get/reset, and guest
-conversation turn/history endpoints are implemented (ADR-035–ADR-044). The Next.js
-customer web app and the cart and order endpoints are approved in scope but not
-implemented; this document describes that planned interface boundary. Payment
-processing remains future work.
-**Version:** 3.8
-**Date:** 2026-12-12
+signed-cookie guest identity with server-side session create/get/reset, guest
+conversation turn/history, guest cart CRUD, and guest order reads are implemented
+(ADR-035–ADR-045). The Next.js customer web app, CORS, rate limiting, and any
+separate confirmation endpoint are approved in scope but not implemented; this
+document describes that planned interface boundary. Payment processing remains
+future work.
+**Version:** 3.9
+**Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -146,8 +147,8 @@ flowchart LR
 ```
 
 > The web node is approved but not implemented. The HTTP node serves read-only
-> data routes plus guest session create/get/reset; the remaining nodes are
-> implemented.
+> data routes, guest session create/get/reset, conversation turn/history, cart
+> CRUD, and order reads; the remaining nodes are implemented.
 
 ### 2.1 External dependencies
 
@@ -379,16 +380,19 @@ packages/contracts -> zod only
 - `agent/tools/` must not import `src/cli` or `src/telegram`.
 - `telegram/` must not import `src/cli`, and neither interface may own business
   rules or a second agent.
-- `src/http/` (health, menu, restaurant, guest session, and conversation routes
-  implemented) must not import `src/cli`, `src/telegram`, `src/agent`,
-  repositories, Prisma, or `evaluation/`. It validates DTOs with
+- `src/http/` (health, menu, restaurant, guest session, conversation, cart, and
+  order-read routes implemented) must not import `src/cli`, `src/telegram`,
+  `src/agent`, repositories, Prisma, or `evaluation/`. It validates DTOs with
   `packages/contracts`, verifies the signed guest cookie, calls a service or the
   injected runner through a structural interface, and maps the result to the HTTP
   envelope. It contains no business rules, no SQL, and no second confirmation
   path. The tenant comes from trusted configuration, never from a request; guest
   identity comes only from the cookie, never from the body or query string. The
   conversation route returns only the projected text history and mapped runner
-  results; it never exposes tool payloads or internal identifiers.
+  results; it never exposes tool payloads or internal identifiers. Cart reads and
+  order reads never create a session, cart mutations use the existing
+  create-or-get policy, and order DTOs omit the session ID, cart fingerprint, and
+  confirmation identifiers.
 - `apps/customer-web/` (approved, not implemented) must not import `src/`,
   Prisma, or the agent. It imports shared DTO types only from `packages/contracts`
   and treats all values from the API as untrusted input.
@@ -1551,7 +1555,7 @@ existing boundaries:
 | Multiple restaurants | Restaurant ID in trusted session context, menu service, and knowledge services | Replace the process-wide `RESTAURANT_ID` with a per-customer binding; knowledge tables are already multi-tenant |
 | Real inventory | Availability service + reservation service | Reservation semantics and expiry |
 | Payment | New service behind a new approved tool | New security review |
-| Web/mobile client | `src/http/` Fastify adapter plus `apps/customer-web` Next.js app over the same runner/services | Approved for the web channel (ADR-035–ADR-043); implement in the planned milestones; do not move business rules into the client |
+| Web/mobile client | `src/http/` Fastify adapter plus `apps/customer-web` Next.js app over the same runner/services | Approved for the web channel (ADR-035–ADR-045); implement in the planned milestones; do not move business rules into the client |
 | Streaming | Runner streaming API + CLI renderer | Preserve authoritative panels |
 | Multi-agent | Agent orchestration layer | Do not let specialists bypass services |
 | MCP integration | Tool adapter layer | Treat external data as untrusted |

@@ -5,12 +5,12 @@ interactive CLI, Telegram, and PostgreSQL persistence tests are implemented,
 along with knowledge management, ingestion, semantic retrieval, agent
 knowledge-tool, and RAG evaluation tests. The HTTP API tests (envelope, menu,
 restaurant, errors, contract drift, boundaries, guest identity/session lifecycle,
-conversation turn validation/concurrency, and text-only history projection) are
-implemented in-process, including PostgreSQL `webGuestId` persistence tests.
-Cart, order-read, web-security, and customer web test layers are specified but not
-implemented.
-**Version:** 2.3
-**Date:** 2026-12-12
+conversation turn validation/concurrency, text-only history projection, cart CRUD
+and validation, and order reads/ownership/stale confirmation) are implemented
+in-process, including PostgreSQL `webGuestId` persistence tests. Web-security and
+customer web test layers are specified but not implemented.
+**Version:** 2.4
+**Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TECHNICAL_DECISIONS.md`
@@ -72,13 +72,15 @@ agent in security tests. That redundancy is intentional for the critical path.
   `_test`. Database test files run serially because they share one database.
 - **Network:** no test may make a network call except to the local PostgreSQL test
   database. Live evaluations, if added later, are opt-in and skipped by default.
-- **HTTP API (foundation, guest sessions, and conversation implemented):**
-  Fastify `inject` runs requests in-process with injected services. No live
-  provider, port binding, or per-test database connection is used for the HTTP
-  suite; the separate PostgreSQL identity suite uses the `_test` database.
-  Conversation and confirmation tests inject the runner and a mock model; the
-  confirmation test uses the real runner and approval workflow with a model that
-  must not be called.
+- **HTTP API (foundation, guest sessions, conversation, cart, and order reads
+  implemented):** Fastify `inject` runs requests in-process with injected
+  services. No live provider, port binding, or per-test database connection is
+  used for the HTTP suite; the separate PostgreSQL identity suite uses the `_test`
+  database. Conversation and confirmation tests inject the runner and a mock
+  model; the confirmation test uses the real runner and approval workflow with a
+  model that must not be called. Cart tests use the real cart service over
+  in-memory repositories, and order-read tests seed drafts and pending orders
+  through the real order and approval services.
 - **Web app (approved, not implemented):** its own test runner configuration under
   `apps/customer-web`. Component tests use fixtures or a mock API, never a live
   API, browser, or database.
@@ -192,15 +194,16 @@ approved and installed.
 | `tests/evaluation/adapters.test.ts` | chunk mapping, call recording, failure recording, deduplication, in-memory session isolation, validation, and clearing |
 | `tests/evaluation/judge.test.ts` | structured advisory scores, safe judge failures, missing-question errors, and summaries that never treat failed calls as perfect |
 | `tests/evaluation/run.test.ts` | CLI defaults, numeric/string flags, live opt-in, help, dry-run seed validation, unknown tenant, and invalid combinations |
-| `tests/integration/http/*.test.ts` | health identity, menu list/item projection, stock-quantity exclusion, unavailable detail, invalid/unknown IDs, restaurant projection without persistence metadata, trusted tenant selection, safe 500 mapping, not-found envelopes, guest session create/resume/reset/state, cookie attributes, client-supplied-identity rejection, message validation/error mapping, per-session serialization, cross-guest concurrency, history ordering/filtering, and confirmation through the existing runner |
+| `tests/integration/http/*.test.ts` | health identity, menu list/item projection, stock-quantity exclusion, unavailable detail, invalid/unknown IDs, restaurant projection without persistence metadata, trusted tenant selection, safe 500 mapping, not-found envelopes, guest session create/resume/reset/state, cookie attributes, client-supplied-identity rejection, message validation/error mapping, per-session serialization, cross-guest concurrency, history ordering/filtering, cart CRUD and authoritative totals, invalid quantity/stock/availability/cart-limit mapping, price-tampering rejection, guest cart isolation, cart clearing on reset, pending and order-by-ID reads, ownership, missing state, stale drafts, and confirmation through the existing runner |
 | `tests/integration/db/web-guest-identity.integration.test.ts` | nullable unique `webGuestId`, preserved one-active-session index, duplicate rejection, Telegram/web independence, concurrent first requests, unknown guest, ISO state timestamps, and reset isolation |
 | `tests/unit/http/guest-cookie.test.ts` | minted identifier format, signature round-trip, wrong secret, tampered payload/signature, malformed/duplicate cookies, expiry, clock skew, safe attributes, and invalid-identifier refusal |
 | `tests/unit/http/turn-serializer.test.ts` | FIFO ordering, one-at-a-time per key, independent keys, rejection isolation, and result/error propagation |
+| `tests/unit/http/order-dto.test.ts` | public order projection, omitted session/fingerprint/confirmation fields, nullable timestamps, and rejection of invalid internal snapshots |
 | `tests/unit/services/conversation-history.service.test.ts` | user/assistant text projection, tool/reasoning/system/empty filtering, trimming, order preservation, immutability, missing-session null, and unexpected failure propagation |
 | `tests/unit/services/web-guest-session.test.ts` | create/reuse, guest isolation, concurrent creation, invalid identifier rejection, read-only session lookup without writes, inactive read without writes, state timestamps, reset behavior, Telegram independence, and lost-race re-read |
 | `tests/unit/http/boundaries.test.ts` | adapter file set, forbidden persistence/CLI/Telegram/agent imports, composition isolation, no direct `process.env`, and no session/customer ID in the cookie module |
-| `tests/unit/contracts/drift.test.ts` | menu categories, dietary tags, allergens, preference tags, currency, weekdays, and the message-length limit match the backend domain |
-| `packages/contracts/test/*.test.ts` | strict success/error envelopes, public DTOs excluding stock quantities and internal fields, malformed codes, message body/reply/history strictness, and package import boundaries |
+| `tests/unit/contracts/drift.test.ts` | menu categories, dietary tags, allergens, preference tags, currency, weekdays, message-length limit, cart bounds, and order statuses match the backend domain |
+| `packages/contracts/test/*.test.ts` | strict success/error envelopes, public DTOs excluding stock quantities and internal fields, malformed codes, message body/reply/history strictness, cart/order body/params/data strictness, total arithmetic refinements, and package import boundaries |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -654,12 +657,12 @@ The following coverage is required when the corresponding later endpoints land:
 | --- | --- |
 | Envelope | success `{ ok, data }`, domain error `{ ok, error }`, unexpected error mapped to a safe code |
 | Identity (implemented) | first request issues a signed cookie, valid cookie resumes the session, missing/malformed/tampered/expired cookie rejected before the model or services |
-| Isolation (sessions and conversation implemented; carts/orders pending) | two cookie identities have isolated sessions and histories; carts, drafts, and orders stay isolated when those endpoints land; a foreign order ID returns not found |
+| Isolation (implemented) | two cookie identities have isolated sessions and histories; guest carts and orders are isolated; a foreign order ID returns not found |
 | Serialization (implemented) | concurrent turns for one guest run in arrival order; different guests run independently |
-| Input (implemented) | client-supplied session/tenant/price/total/confirmation fields rejected; body and turn length bounded |
+| Input (implemented) | client-supplied session/tenant/price/total/confirmation fields rejected; body and turn length bounded; cart/order query selectors rejected |
 | History (implemented) | chronological user/assistant text only; tool calls, results, reasoning, provider options, and internal identifiers excluded |
 | Origin and limits | disallowed origin rejected for state-changing requests; per-guest and per-IP rate limits enforced |
-| Confirmation (route implemented; order-read checks pending) | `yes`/`no` through the message endpoint confirms or cancels one order through the existing runner workflow; a repeated `yes` creates no second order |
+| Confirmation (implemented) | `yes`/`no` through the message endpoint confirms or cancels one order through the existing runner workflow; a repeated `yes` creates no second order; a stale draft is rejected without clearing the changed cart |
 
 Assertions must prove that the API contains no business rules and no second
 confirmation path. No HTTP test may call a live provider or a real browser.
@@ -914,7 +917,7 @@ it or document why.
 | FR-12 terminal | render tests, REPL tests |
 | SEC-01..18 | security suite, logger tests, config tests, PostgreSQL persistence tests |
 | FR-15 web experience | HTTP and web tests, manual web flow (planned) |
-| FR-16 HTTP API | `tests/integration/http/` envelope, menu, restaurant, errors, guest identity/session lifecycle, conversation validation/error mapping, serialization, and text-only history (implemented); cart/order-read serialization (planned) |
+| FR-16 HTTP API | `tests/integration/http/` envelope, menu, restaurant, errors, guest identity/session lifecycle, conversation validation/error mapping, serialization, text-only history, cart CRUD/validation/isolation, and order reads/ownership/stale confirmation (implemented); CORS/rate-limit tests (planned) |
 | SEC-19..23 web security | cookie signing/tamper tests and unsigned-identity rejection (implemented); CSRF/origin/rate-limit tests (planned) |
 | ABR-01..15 | agent scenarios A1–A14 |
 | BLR-01..15 | domain, service, and integration tests |

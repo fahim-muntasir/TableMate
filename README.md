@@ -28,10 +28,12 @@ memory. Payment processing is not implemented.
 A customer-facing web app over an HTTP API is approved in scope. Milestones 1A
 (documentation and ADRs), 1B (npm workspaces, `packages/contracts`, and a
 Fastify API foundation), 1C (signed-cookie guest identity and server-side session
-management), and 1D (guest conversation turn and text-only history endpoints) are
-implemented. The Next.js web app and the cart, order, and confirmation endpoints
-are not implemented. The remaining work is tracked as Milestones 1E–1G in
-`docs/IMPLEMENTATION_PLAN.md`, with decisions in ADR-035–ADR-044.
+management), 1D (guest conversation turn and text-only history endpoints), and 1E
+(guest cart CRUD and order read endpoints) are implemented. The next confirmation
+step remains a normal conversation turn: there is no confirmation endpoint. The
+Next.js web app, CORS, and rate limiting are not implemented. The remaining work
+is tracked as Milestones 1F–1G in `docs/IMPLEMENTATION_PLAN.md`, with decisions in
+ADR-035–ADR-045.
 
 Implemented; automated test coverage is in place:
 
@@ -102,12 +104,13 @@ Implemented; automated test coverage is in place:
   `/reset`, per-Telegram-user session mapping, serialized turns, chunked
   replies, and safe Telegram API error handling,
 - npm workspaces with a private `@tablemate/contracts` package containing the
-  shared HTTP envelope, health, menu, restaurant, session, and conversation
-  message Zod schemas,
+  shared HTTP envelope, health, menu, restaurant, session, conversation, cart,
+  and order Zod schemas,
 - a Fastify HTTP adapter (`src/http/`) with a health check, restaurant, menu,
-  guest session, and conversation routes, safe `{ ok, data }` / `{ ok, error }`
-  envelopes, and in-process integration tests. It reuses the shared composition
-  and never exposes Prisma, the agent, or management mutations,
+  guest session, conversation, cart, and order-read routes, safe
+  `{ ok, data }` / `{ ok, error }` envelopes, and in-process integration tests.
+  It reuses the shared composition and never exposes Prisma, the agent, approval
+  mutations, or management operations,
 - signed-cookie browser guest identity with an opaque `guest_` identifier kept
   out of the response body, an HMAC-verified token, `HttpOnly`, `SameSite=Lax`,
   `Secure` in production, and create/get/reset session routes that resolve the
@@ -116,6 +119,9 @@ Implemented; automated test coverage is in place:
   serialization, a text-only history projection that drops tool payloads and
   internal identifiers, and order confirmation still resolved by the existing
   application approval workflow,
+- guest cart read/add/update/remove endpoints and pending/order-by-ID reads that
+  delegate to the existing cart, order, and approval services with
+  cookie-derived sessions and authoritative prices and totals,
 
 The application persists conversation sessions and messages in PostgreSQL, so
 chat history survives restarts. Cart, draft, approval, and order state remain in
@@ -330,6 +336,12 @@ npm run dev:api
 | `POST` | `/api/v1/session/reset` | Clear the guest's conversation and cart state, then allocate a fresh session. |
 | `POST` | `/api/v1/messages` | Send one customer turn through the shared runner; returns the assistant text. |
 | `GET` | `/api/v1/messages` | Text-only conversation history for the guest's active session. |
+| `GET` | `/api/v1/cart` | Authoritative cart for the guest's active session, or an empty cart. |
+| `POST` | `/api/v1/cart/items` | Add a menu item and quantity; returns the authoritative cart. |
+| `PATCH` | `/api/v1/cart/items/:menuItemId` | Set one line to an absolute quantity. |
+| `DELETE` | `/api/v1/cart/items/:menuItemId` | Remove one cart line. |
+| `GET` | `/api/v1/orders/pending` | Current pending-confirmation order snapshot, or `null`. |
+| `GET` | `/api/v1/orders/:orderId` | One owned order snapshot, scoped to the guest session. |
 
 Responses are `{ "ok": true, "data": ... }` or
 `{ "ok": false, "error": { "code", "message", "retryable" } }`. Errors are safe:
@@ -364,7 +376,34 @@ never appear.
 
 Order confirmation is not a separate endpoint. Send `yes` or `no` to
 `/api/v1/messages`; the existing runner approval workflow handles it with the same
-single-use, session-and-order-bound grant (ADR-043).
+single-use, session-and-order-bound grant (ADR-043, ADR-045).
+
+#### Cart and order reads
+
+Cart routes require a valid guest cookie and resolve the session server-side.
+Reads never create a customer or session: `GET /api/v1/cart` returns an empty
+authoritative cart when the guest has no active session, and
+`GET /api/v1/orders/pending` returns `{ "order": null }`. Cart mutations create or
+resume the session, exactly like `POST /api/v1/messages`, and return
+`{ "cart": ... }` with backend menu names, prices, availability, and totals.
+`PATCH` sets an absolute quantity and `DELETE` removes the whole line. A malformed
+body or query is rejected before any state is created.
+
+Cart validation and business conflicts map to safe envelopes: invalid input and
+quantities are `400`; unknown menu items, missing cart lines, and foreign or
+unknown orders are `404`; unavailable items, insufficient stock, and cart limits
+are `409`. Clients cannot supply prices, totals, discounts, session, customer,
+restaurant, order, or confirmation identifiers; strict bodies and empty-query
+checks reject them with `400`.
+
+`GET /api/v1/orders/pending` returns the current backend snapshot or `null`, and
+`GET /api/v1/orders/:orderId` returns any owned order status. The public order DTO
+exposes the order ID, status, lines, item count, subtotal, total, currency, and
+ISO timestamps (`expiresAt`, `confirmedAt`, `cancelledAt` are `null` when absent).
+It omits the session ID, cart fingerprint, and every confirmation identifier.
+Order creation and validation remain agent tools over the message endpoint; this
+milestone adds no draft or validation routes. Cart and order state stay in process
+memory.
 
 #### Guest sessions
 
@@ -378,8 +417,9 @@ so a client cannot supply a session, customer, or restaurant ID. The session
 state response is `{ active, startedAt, lastActivityAt }` and exposes no
 identifiers. `POST /api/v1/sessions` always re-issues a fresh cookie; a missing,
 malformed, tampered, or expired cookie is rejected with `401 UNAUTHORIZED`
-(create mints a new guest instead). Cart, order, and confirmation endpoints, CORS,
-and rate limiting are not implemented yet.
+(create mints a new guest instead). Cart and order-read endpoints are implemented;
+confirmation remains a conversation turn, and CORS plus rate limiting are not
+implemented yet.
 
 ## RAG evaluation
 
@@ -426,8 +466,12 @@ packages/
 src/
   config/log-level.ts Shared log level names and type
   config/env.ts       Environment loading, Zod validation, typed AppConfig
-  http/server.ts      Fastify adapter, read routes, and safe error mapping
+  http/server.ts      Fastify adapter, route registration, and safe error mapping
   http/session-routes.ts Guest session create/get/reset routes
+  http/message-routes.ts Conversation turn and text-only history routes
+  http/turn-serializer.ts Per-session FIFO turn queue
+  http/cart-routes.ts Guest cart read/add/update/remove routes
+  http/order-routes.ts Guest pending/order-by-ID read routes
   http/guest-cookie.ts HMAC-signed HttpOnly guest cookie codec
   http/envelope.ts    Shared success envelope helper
   http/errors.ts      Safe domain-to-HTTP error mapping
@@ -520,7 +564,7 @@ tests/
   integration/agent/  Mock-model tool execution tests
   integration/cli/    Mock-model customer workflows through the REPL
   integration/db/     PostgreSQL persistence, knowledge, ingestion, retrieval, seed, concurrency, and failure tests
-  integration/http/   In-process Fastify envelope, menu, restaurant, error, session, and message tests
+  integration/http/   In-process Fastify envelope, menu, restaurant, error, session, message, cart, and order tests
   integration/telegram/ Mock-model Telegram continuity and isolation tests
   evaluation/         Deterministic dataset, metric, answer-check, report, and CLI tests
 ```
@@ -528,10 +572,10 @@ tests/
 `src/generated/prisma` is generated by `prisma generate` and is gitignored. Do
 not edit it by hand.
 
-Planned and approved but not yet implemented: `apps/customer-web`, cart, order,
-and confirmation endpoints, CORS, and rate limiting. Guest identity, session
-management, and conversation turn/history over the HTTP API are implemented. See
-`docs/ARCHITECTURE.md` and ADR-035–ADR-044 in `docs/TECHNICAL_DECISIONS.md`.
+Planned and approved but not yet implemented: `apps/customer-web`, CORS, and rate
+limiting. Guest identity, session management, conversation turn/history, cart
+CRUD, and order reads over the HTTP API are implemented. See
+`docs/ARCHITECTURE.md` and ADR-035–ADR-045 in `docs/TECHNICAL_DECISIONS.md`.
 
 ## Documentation
 

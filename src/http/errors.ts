@@ -30,9 +30,15 @@ export class HttpProblem extends Error {
  */
 const DOMAIN_STATUS: Readonly<Partial<Record<ToolErrorCode, number>>> = {
   VALIDATION_ERROR: 400,
+  INVALID_QUANTITY: 400,
   MENU_ITEM_NOT_FOUND: 404,
+  CART_ITEM_NOT_FOUND: 404,
+  ORDER_NOT_FOUND: 404,
   RESTAURANT_NOT_FOUND: 404,
   RESTAURANT_PROFILE_NOT_FOUND: 404,
+  ITEM_UNAVAILABLE: 409,
+  INSUFFICIENT_STOCK: 409,
+  CART_LIMIT_EXCEEDED: 409,
 };
 
 function internalError(): HttpError {

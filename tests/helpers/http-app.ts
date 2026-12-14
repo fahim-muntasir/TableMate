@@ -1,8 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { createHttpServer } from '../../src/http/server.js';
 import { createLogger } from '../../src/logging/logger.js';
+import type { CartRouteService } from '../../src/http/cart-routes.js';
 import type { GuestCookieCodec } from '../../src/http/guest-cookie.js';
 import type { TurnRunner } from '../../src/http/message-routes.js';
+import type {
+  OrderRouteService,
+  PendingOrderReader,
+} from '../../src/http/order-routes.js';
 import type { WebGuestSessionService } from '../../src/http/session-routes.js';
 import type { RestaurantProfileFields } from '../../src/domain/knowledge.js';
 import type { ConversationHistoryService } from '../../src/services/conversation-history.service.js';
@@ -12,7 +17,10 @@ import {
   type RestaurantService,
 } from '../../src/services/restaurant.service.js';
 import { createInMemoryRestaurantRepository } from './in-memory-knowledge-repositories.js';
-import { createWebGuestHarness } from './web-guest-harness.js';
+import {
+  createWebGuestHarness,
+  type WebGuestHarness,
+} from './web-guest-harness.js';
 
 export const TEST_RESTAURANT_ID = 'tablemate_bistro';
 
@@ -43,10 +51,14 @@ export interface TestHttpAppOptions {
   readonly restaurantReader?: Pick<RestaurantService, 'getProfile'>;
   readonly restaurantId?: string;
   readonly seedRestaurant?: boolean;
+  readonly harness?: WebGuestHarness;
   readonly webGuestSessions?: WebGuestSessionService;
   readonly guestCookie?: GuestCookieCodec;
   readonly runner?: TurnRunner;
   readonly conversationHistory?: ConversationHistoryService;
+  readonly cartService?: CartRouteService;
+  readonly orderReader?: OrderRouteService;
+  readonly pendingOrderReader?: PendingOrderReader;
 }
 
 export interface TestHttpApp {
@@ -71,6 +83,8 @@ export async function createTestHttpApp(
   });
 
   const menuService = options.menuService ?? createMenuService();
+  const fallbackHarness =
+    options.harness ?? createWebGuestHarness({ menuService });
   let restaurantReader = options.restaurantReader;
 
   if (restaurantReader === undefined) {
@@ -90,17 +104,20 @@ export async function createTestHttpApp(
     };
   }
 
-  const fallbackWebGuests = createWebGuestHarness();
   const app = createHttpServer({
     menuService,
     restaurantReader,
-    webGuestSessions: options.webGuestSessions ?? fallbackWebGuests.service,
-    guestCookie: options.guestCookie ?? fallbackWebGuests.cookie,
+    webGuestSessions: options.webGuestSessions ?? fallbackHarness.service,
+    guestCookie: options.guestCookie ?? fallbackHarness.cookie,
     runner: options.runner ?? {
       runTurn: async () => ({ ok: true, text: 'Test reply.' }),
     },
     conversationHistory:
-      options.conversationHistory ?? fallbackWebGuests.conversationHistory,
+      options.conversationHistory ?? fallbackHarness.conversationHistory,
+    cartService: options.cartService ?? fallbackHarness.cartService,
+    orderReader: options.orderReader ?? fallbackHarness.orderService,
+    pendingOrderReader:
+      options.pendingOrderReader ?? fallbackHarness.approvalWorkflow,
     restaurantId: options.restaurantId ?? TEST_RESTAURANT_ID,
     logger,
   });

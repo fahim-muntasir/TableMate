@@ -11,7 +11,16 @@ import {
   createCustomerSessionService,
   type CustomerSessionService,
 } from '../../src/services/customer-session.service.js';
-import { createMenuService } from '../../src/services/menu.service.js';
+import { createMenuService, type MenuService } from '../../src/services/menu.service.js';
+import {
+  createOrderApprovalService,
+  type OrderApprovalAuthority,
+} from '../../src/services/order-approval.service.js';
+import {
+  createOrderApprovalWorkflow,
+  type OrderApprovalWorkflow,
+} from '../../src/services/order-approval-workflow.js';
+import { createOrderService, type OrderService } from '../../src/services/order.service.js';
 import {
   createConversationSessionStore,
   type ConversationSessionStore,
@@ -39,13 +48,18 @@ export interface WebGuestHarness {
   readonly sessionRepository: InMemorySessionRepository;
   readonly sessionStore: ConversationSessionStore;
   readonly conversationHistory: ConversationHistoryService;
+  readonly menuService: MenuService;
   readonly cartService: CartService;
+  readonly approvalService: OrderApprovalAuthority;
+  readonly orderService: OrderService;
+  readonly approvalWorkflow: OrderApprovalWorkflow;
   readonly clock: TestClock;
 }
 
 export interface WebGuestHarnessOptions {
   readonly startTime?: number;
   readonly secureCookie?: boolean;
+  readonly menuService?: MenuService;
 }
 
 /**
@@ -65,17 +79,35 @@ export function createWebGuestHarness(
     },
   };
 
+  const nextUuid = (): string =>
+    `00000000-0000-4000-8000-${String(nextId++).padStart(12, '0')}`;
+
+  const menuService = options.menuService ?? createMenuService();
   const sessionRepository = createInMemorySessionRepository({
     now: () => new Date(nowMs),
   });
   const customerRepository = createInMemoryCustomerRepository();
   const sessionStore = createConversationSessionStore({
     repository: sessionRepository,
-    createId: () =>
-      `00000000-0000-4000-8000-${String(nextId++).padStart(12, '0')}`,
+    createId: nextUuid,
   });
   const conversationHistory = createConversationHistoryService({ sessionStore });
-  const cartService = createCartService(createMenuService());
+  const cartService = createCartService(menuService);
+  const approvalService = createOrderApprovalService({
+    createId: nextUuid,
+    now: () => new Date(nowMs),
+  });
+  const orderService = createOrderService({
+    cartService,
+    menuService,
+    approvalService,
+    createId: nextUuid,
+    now: () => new Date(nowMs),
+  });
+  const approvalWorkflow = createOrderApprovalWorkflow({
+    orderService,
+    approvalService,
+  });
   const service = createCustomerSessionService({
     customerRepository,
     sessionRepository,
@@ -95,7 +127,11 @@ export function createWebGuestHarness(
     sessionRepository,
     sessionStore,
     conversationHistory,
+    menuService,
     cartService,
+    approvalService,
+    orderService,
+    approvalWorkflow,
     clock,
   };
 }

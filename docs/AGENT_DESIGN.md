@@ -1,16 +1,17 @@
 # TableMate — Agent Design
 
-**Status:** Milestones 05–13, 17, and 1D implemented plus PostgreSQL conversation
-persistence, the multi-restaurant knowledge management base, the RAG document
-ingestion pipeline, and agent-integrated restaurant-scoped semantic retrieval:
-menu/cart tools, order preparation, a read-only knowledge tool, session-scoped
-history, application-owned confirmation, an interactive CLI, a Telegram adapter,
-and an HTTP conversation turn/history adapter over the same runner, with
-deterministic full MVP integration coverage. Knowledge documents are chunked,
-embedded into pgvector, and searched through `search_restaurant_knowledge`, whose
-restaurant ID comes from trusted configuration. Payment remains future work.
-**Version:** 2.3
-**Date:** 2026-12-12
+**Status:** Milestones 05–13, 17, 1D, and 1E implemented plus PostgreSQL
+conversation persistence, the multi-restaurant knowledge management base, the RAG
+document ingestion pipeline, and agent-integrated restaurant-scoped semantic
+retrieval: menu/cart tools, order preparation, a read-only knowledge tool,
+session-scoped history, application-owned confirmation, an interactive CLI, a
+Telegram adapter, and HTTP conversation turn/history plus cart/order-read adapters
+over the same runner and services, with deterministic full MVP integration
+coverage. Knowledge documents are chunked, embedded into pgvector, and searched
+through `search_restaurant_knowledge`, whose restaurant ID comes from trusted
+configuration. Payment remains future work.
+**Version:** 2.4
+**Date:** 2026-12-14
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/IMPLEMENTATION_PLAN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
