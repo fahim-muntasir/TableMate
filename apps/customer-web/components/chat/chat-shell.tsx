@@ -1,23 +1,64 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ChatApi } from '../../lib/chat/chat-api';
 import { useChat } from '../../lib/chat/use-chat';
+import type { OrderApi } from '../../lib/orders/order-api';
+import { useOrderStatus } from '../../lib/orders/use-order-status';
+import { OrderPanel } from '../order/order-panel';
 import { ChatComposer } from './chat-composer';
 import { ChatHeader } from './chat-header';
 import { ChatResetDialog } from './chat-reset-dialog';
 import { ChatTranscript } from './chat-transcript';
 
-export function ChatShell({ api }: { readonly api?: ChatApi } = {}) {
+function isDecisionReply(value: string): boolean {
+  return /^(yes|y|no|n)$/.test(value.trim().toLowerCase());
+}
+
+export function ChatShell({
+  api,
+  orderApi,
+}: {
+  readonly api?: ChatApi;
+  readonly orderApi?: OrderApi;
+} = {}) {
   const chat = useChat(api === undefined ? {} : { api });
+  const order = useOrderStatus(
+    orderApi === undefined ? {} : { api: orderApi },
+  );
   const [confirmingReset, setConfirmingReset] = useState(false);
 
   const showEmptyState =
     chat.status === 'ready' && chat.messages.length === 0 && !chat.isSending;
 
+  // Bootstrap the backend pending order once the conversation is ready. The
+  // panel is driven only by this endpoint, never by assistant text.
+  useEffect(() => {
+    if (chat.status === 'ready') {
+      void order.refresh();
+    }
+  }, [chat.status, order.refresh]);
+
+  async function handleSend(): Promise<void> {
+    // Capture the pending public order ID before a yes/no turn so the resolved
+    // order can still be read after /orders/pending returns null.
+    if (isDecisionReply(chat.draft)) {
+      await order.refresh();
+    }
+
+    const attempted = await chat.send();
+    if (attempted) {
+      await order.refresh();
+    }
+  }
+
   async function confirmNewChat(): Promise<void> {
     setConfirmingReset(false);
-    await chat.startNewChat();
+    const reset = await chat.startNewChat();
+    if (reset) {
+      order.reset();
+      await order.refresh();
+    }
   }
 
   return (
@@ -67,6 +108,18 @@ export function ChatShell({ api }: { readonly api?: ChatApi } = {}) {
           onSuggestion={chat.setDraft}
         />
 
+        {order.hasContext ? (
+          <OrderPanel
+            pending={order.pending}
+            order={order.order}
+            error={order.error}
+            isRefreshing={order.isRefreshing}
+            disabled={chat.busy || order.isRefreshing}
+            onRefresh={() => void order.refresh()}
+            onUseDecision={chat.setDraft}
+          />
+        ) : null}
+
         {confirmingReset ? (
           <ChatResetDialog
             onConfirm={() => void confirmNewChat()}
@@ -78,7 +131,7 @@ export function ChatShell({ api }: { readonly api?: ChatApi } = {}) {
         <ChatComposer
           draft={chat.draft}
           onChange={chat.setDraft}
-          onSend={() => void chat.send()}
+          onSend={() => void handleSend()}
           canSend={chat.canSend}
           busy={chat.busy}
         />

@@ -9,13 +9,15 @@ conversation turn validation/concurrency, text-only history projection, cart CRU
 and validation, and order reads/ownership/stale confirmation) are implemented
 in-process, including PostgreSQL `webGuestId` persistence tests. Customer web
 tests for the Milestone 2A menu landing page, API client, proxy configuration,
-formatting helpers, import/environment boundaries, and the Milestone 2B text chat
+formatting helpers, import/environment boundaries, the Milestone 2B text chat
 (API adapter, history hydration, send/pending/error states, duplicate-submit guard,
-reset flow, and text-only rendering) are implemented with Vitest and jsdom.
-Web-security tests (origin, rate limiting) and the remaining web cart, order, and
-confirmation UI tests are specified but not implemented.
-**Version:** 2.6
-**Date:** 2026-12-14
+reset flow, and text-only rendering), and the Milestone 2C cart and order
+experience (cart adapter and view, backend-only pending-order panel, confirmed and
+cancelled read-back, stale drafts, read-only order details, and no confirmation
+path) are implemented with Vitest and jsdom. Web-security tests (origin, rate
+limiting) are specified but not implemented.
+**Version:** 2.7
+**Date:** 2026-12-15
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TECHNICAL_DECISIONS.md`
@@ -52,7 +54,7 @@ Tests assert state transitions, exact error codes, and tool call sequences.
 | CLI | `tests/cli/` | Input handling, safe errors, cart rendering | Fake runner |
 | CLI integration | `tests/integration/cli/` | Full customer conversation, cart mutation, and order confirmation/cancellation | Scripted model |
 | HTTP integration | `tests/integration/http/` | Envelope, cookie lifecycle, guest isolation, per-session serialization, foreign identifiers, origin, rate limits | Scripted model |
-| Web | `apps/customer-web` tests | Menu, chat, cart, confirmation UI; text rendering; import boundaries | Fixtures or mock API |
+| Web | `apps/customer-web` tests | Menu, chat, cart, order details; text rendering; no confirmation path; import boundaries | Fixtures or mock API |
 
 The layers are deliberately overlapping at the boundaries. For example, the
 order workflow is tested directly in integration tests and again through the
@@ -86,10 +88,11 @@ agent in security tests. That redundancy is intentional for the critical path.
   model that must not be called. Cart tests use the real cart service over
   in-memory repositories, and order-read tests seed drafts and pending orders
   through the real order and approval services.
-- **Web app (menu landing page and text chat implemented):** its own Vitest +
-  jsdom runner configuration under `apps/customer-web`. Component, loader, and chat
-  tests use fixtures or mock `fetch` implementations, never a live API, browser,
-  or database. PostgreSQL is not required.
+- **Web app (menu landing page, text chat, cart, and order views implemented):**
+  its own Vitest + jsdom runner configuration under `apps/customer-web`.
+  Component, loader, chat, cart, and order tests use fixtures or mock `fetch`
+  implementations, never a live API, browser, or database. PostgreSQL is not
+  required.
 
 ### 3.1 `vitest.config.ts` (implemented)
 
@@ -215,7 +218,7 @@ approved and installed.
 | `tests/unit/http/boundaries.test.ts` | adapter file set, forbidden persistence/CLI/Telegram/agent imports, composition isolation, no direct `process.env`, and no session/customer ID in the cookie module |
 | `tests/unit/contracts/drift.test.ts` | menu categories, dietary tags, allergens, preference tags, currency, weekdays, message-length limit, cart bounds, and order statuses match the backend domain |
 | `packages/contracts/test/*.test.ts` | strict success/error envelopes, public DTOs excluding stock quantities and internal fields, malformed codes, message body/reply/history strictness, cart/order body/params/data strictness, total arithmetic refinements, and package import boundaries |
-| `apps/customer-web/tests/*.test.{ts,tsx}` | integer-poisha money formatting, opening-hours grouping/open state, strict `API_BASE_URL` validation, contract-validated API success/error/network handling, parallel landing loading, landing page/category nav/item card rendering, unavailable and empty/truncated states, text-only rendering, import/environment boundaries, `/api` proxy rewrites, chat session bootstrap and contract-validated history/send/reset requests, pending and duplicate-submit behavior, Enter/Shift+Enter, local validation, safe error and retry/reload paths, reset confirmation/cancel/failure, refresh continuity, and malicious-text rendering |
+| `apps/customer-web/tests/*.test.{ts,tsx}` | integer-poisha money formatting, opening-hours grouping/open state, timestamp formatting, strict `API_BASE_URL` validation, contract-validated API success/error/network handling, parallel landing loading, landing page/category nav/item card rendering, unavailable and empty/truncated states, text-only rendering, import/environment boundaries, `/api` proxy rewrites, chat session bootstrap and contract-validated history/send/reset requests, pending and duplicate-submit behavior, Enter/Shift+Enter, local validation, safe error and retry/reload paths, reset confirmation/cancel/failure, refresh continuity, malicious-text rendering, cart/order adapter methods and bodies, cart quantities/totals/removal/focus refresh/empty/session states, backend-only pending panel, confirmed and cancelled read-back, repeated confirmation and stale drafts, read-only order details, and the absence of storage, confirmation identifiers, and confirmation requests |
 
 Startup behavior is verified by running the built app with valid configuration
 (exit `0`) and from a directory without `.env` or `GOOGLE_GENERATIVE_AI_API_KEY` (exit `1`).
@@ -679,10 +682,10 @@ The following coverage is required when the corresponding later endpoints land:
 Assertions must prove that the API contains no business rules and no second
 confirmation path. No HTTP test may call a live provider or a real browser.
 
-### 7.12 Customer web app (menu landing page and text chat implemented)
+### 7.12 Customer web app (menu landing page, text chat, cart, and order views implemented)
 
 Directory: `apps/customer-web` with its own Vitest + jsdom configuration. The
-implemented Milestone 2A and 2B tests cover:
+implemented Milestone 2A, 2B, and 2C tests cover:
 
 - integer-poisha formatting with string arithmetic and invalid-value rejection;
 - opening-hours grouping and open/closed evaluation in the restaurant time zone,
@@ -713,12 +716,30 @@ implemented Milestone 2A and 2B tests cover:
   auto-resends, history-only reload, reset confirmation/cancel/success/failure,
   reset blocked during a turn, and history reloaded on a fresh mount;
 - that malicious user and assistant text renders as text, and ordinary order
-  talk creates no order-specific controls.
+  talk creates no order-specific controls;
+- the shared browser transport and cart/order adapters: same-origin relative
+  paths, `GET`/`PATCH`/`DELETE` methods, absolute quantity bodies, no body on
+  delete or order reads, contract validation, local item/quantity rejection before
+  any request, safe API/network/non-JSON errors, fixed `401` recovery, and no
+  confirmation request;
+- cart view behavior: loading, authoritative quantities and totals, increase and
+  decrease, removal, one request for two rapid clicks, a failed mutation that keeps
+  the previous cart, focus refresh, empty, no-session, pending banner, and
+  malicious-text rendering;
+- the chat order panel: pending state read only from the backend, `yes`/`no` fill
+  without sending, confirmation through the normal turn with the order read back as
+  confirmed, repeated confirmation, stale-draft failure that shows the cancelled
+  order, failed-turn safety, manual refresh, reset clears the panel, and controls
+  disabled while a turn is in flight;
+- the read-only order details view: pending, confirmed, cancelled, and draft
+  rendering, not-found and `401` states, invalid IDs, safe server failures,
+  malicious text, and no confirmation identifier;
+- a cart/order boundary scan proving those modules never use browser storage, a
+  confirmation identifier, or a confirmation endpoint.
 
 Web tests must not require `GOOGLE_GENERATIVE_AI_API_KEY`, a live API, a real
-browser, or a database in the default suite. Later milestones add component and
-integration tests for the cart view and mutation feedback, the authoritative order
-summary and confirmation prompt, and web origin/rate-limit behavior.
+browser, or a database in the default suite. Later milestones add origin/rate-limit
+behavior tests.
 
 ### 7.13 Customer web build and responsive verification
 

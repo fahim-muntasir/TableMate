@@ -146,4 +146,52 @@ describe('customer web import boundaries', () => {
     );
     expect(sourceFiles.map(modulePath)).toContain('lib/chat/chat-api.ts');
   });
+
+  it('ships cart and order pages and their browser views', () => {
+    const files = sourceFiles.map(modulePath);
+
+    expect(files).toContain('app/cart/page.tsx');
+    expect(files).toContain('app/orders/[orderId]/page.tsx');
+    expect(files).toContain('components/cart/cart-view.tsx');
+    expect(files).toContain('components/order/order-panel.tsx');
+    expect(files).toContain('components/order/order-details-view.tsx');
+    expect(files).toContain('lib/cart/cart-api.ts');
+    expect(files).toContain('lib/orders/order-api.ts');
+  });
+
+  it('keeps cart and order browser code free of storage and confirmation paths', () => {
+    const storeFiles = sourceFiles.filter((file) => {
+      const path = modulePath(file);
+      return (
+        path.startsWith('app/cart/') ||
+        path.startsWith('app/orders/') ||
+        path.startsWith('components/cart/') ||
+        path.startsWith('components/order/') ||
+        path.startsWith('lib/cart/') ||
+        path.startsWith('lib/http/') ||
+        path.startsWith('lib/orders/')
+      );
+    });
+
+    expect(storeFiles.length).toBeGreaterThan(0);
+
+    for (const file of storeFiles) {
+      const source = readFileSync(file, 'utf8');
+      expect(source, modulePath(file)).not.toMatch(
+        /localStorage|sessionStorage/,
+      );
+      expect(source, modulePath(file)).not.toMatch(/EventSource|WebSocket/);
+      expect(source, modulePath(file)).not.toMatch(
+        /confirmationId|confirmation_id/,
+      );
+      expect(source, modulePath(file)).not.toMatch(
+        /\/api\/v1\/orders\/[^'"`]*\/confirm/,
+      );
+      expect(source, modulePath(file)).not.toMatch(/\bsessionId\b/);
+      expect(source, modulePath(file)).not.toMatch(
+        /from\s+['"](?:\.\.\/)+lib\/api/,
+      );
+      expect(source, modulePath(file)).not.toMatch(/from\s+['"]node:/);
+    }
+  });
 });

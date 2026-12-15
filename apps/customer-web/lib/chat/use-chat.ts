@@ -31,10 +31,12 @@ export interface ChatController {
   readonly canSend: boolean;
   readonly busy: boolean;
   setDraft(value: string): void;
-  send(): Promise<void>;
+  /** Resolves true when a turn was attempted, even if it failed. */
+  send(): Promise<boolean>;
   reload(): Promise<void>;
   retry(): Promise<void>;
-  startNewChat(): Promise<void>;
+  /** Resolves true only when the reset succeeded. */
+  startNewChat(): Promise<boolean>;
 }
 
 const NO_HISTORY_MESSAGE =
@@ -121,23 +123,23 @@ export function useChat(options: UseChatOptions = {}): ChatController {
     };
   }, [bootstrap]);
 
-  const send = useCallback(async () => {
+  const send = useCallback(async (): Promise<boolean> => {
     if (sendingRef.current || resettingRef.current) {
-      return;
+      return false;
     }
 
     if (status !== 'ready') {
-      return;
+      return false;
     }
 
     const text = draft.trim();
     if (text.length === 0) {
       setError(CHAT_INVALID_MESSAGE);
-      return;
+      return false;
     }
     if (text.length > MESSAGE_MAX_LENGTH) {
       setError(CHAT_TOO_LONG_MESSAGE);
-      return;
+      return false;
     }
 
     // Set synchronously so two submits in the same tick still send once.
@@ -156,7 +158,7 @@ export function useChat(options: UseChatOptions = {}): ChatController {
     try {
       const reply = await api.sendMessage(text);
       if (!mountedRef.current) {
-        return;
+        return true;
       }
 
       setMessages((current) => [
@@ -165,7 +167,7 @@ export function useChat(options: UseChatOptions = {}): ChatController {
       ]);
     } catch (caught) {
       if (!mountedRef.current) {
-        return;
+        return true;
       }
 
       // The backend may or may not have processed the turn. Do not retry
@@ -179,6 +181,8 @@ export function useChat(options: UseChatOptions = {}): ChatController {
         setIsSending(false);
       }
     }
+
+    return true;
   }, [api, draft, nextMessageId, status]);
 
   const reload = useCallback(async () => {
@@ -205,9 +209,9 @@ export function useChat(options: UseChatOptions = {}): ChatController {
     }
   }, [api, toChatMessages]);
 
-  const startNewChat = useCallback(async () => {
+  const startNewChat = useCallback(async (): Promise<boolean> => {
     if (sendingRef.current || resettingRef.current) {
-      return;
+      return false;
     }
 
     resettingRef.current = true;
@@ -217,19 +221,21 @@ export function useChat(options: UseChatOptions = {}): ChatController {
     try {
       await api.resetSession();
       if (!mountedRef.current) {
-        return;
+        return true;
       }
 
       setMessages([]);
       setDraft('');
       setStatus('ready');
+      return true;
     } catch (caught) {
       if (!mountedRef.current) {
-        return;
+        return false;
       }
 
       // Keep the visible transcript; the reset did not happen.
       setError(customerMessage(caught, RESET_FALLBACK_MESSAGE));
+      return false;
     } finally {
       resettingRef.current = false;
       if (mountedRef.current) {

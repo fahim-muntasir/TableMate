@@ -24,6 +24,12 @@ export function SiteHeader({
         </a>
         <div className="flex shrink-0 items-center gap-2">
           <a
+            href="/cart"
+            className="rounded-md border border-line bg-white px-3 py-1.5 text-sm font-semibold text-ink hover:border-brand hover:text-brand"
+          >
+            Cart
+          </a>
+          <a
             href="/chat"
             className="rounded-md bg-brand px-3 py-1.5 text-sm font-semibold text-white hover:bg-brand-strong"
           >

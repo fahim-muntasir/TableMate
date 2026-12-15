@@ -9,13 +9,13 @@ contracts, and the HTTP API foundation), 1C (guest identity and sessions), 1D
 (conversation turn and history endpoints), and 1E (cart CRUD and order reads) are
 implemented. Milestone 2A implements the first slice of Milestone 1F: the Next.js
 customer web app's restaurant and menu landing page. Milestone 2B implements the
-customer web text chat view over the existing conversation API. Confirmation
-remains a conversation turn. The remaining web cart, order, and confirmation views,
-CORS, and rate limiting (Milestones 1F–1G) are not implemented. Historical tasks
-below describe the original plan and may be superseded by approved milestone
-decisions.
-**Version:** 2.1
-**Date:** 2026-12-14
+customer web text chat view over the existing conversation API. Milestone 2C
+implements the customer web cart, pending-order panel, and read-only order details
+view. Confirmation remains a conversation turn. CORS and rate limiting
+(Milestone 1G) are not implemented. Historical tasks below describe the original
+plan and may be superseded by approved milestone decisions.
+**Version:** 2.2
+**Date:** 2026-12-15
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -1605,8 +1605,20 @@ browser adapter validates every response with the shared contracts, uses
 same-origin `/api` paths, keeps no browser storage or session IDs, and renders
 assistant text as plain text. A synchronous guard plus disabled UI prevents
 duplicate submissions, and loading, empty, pending, and safe error states are
-explicit and tested. Web cart, order, and confirmation views remain in this
-milestone.
+explicit and tested.
+
+Milestone 2C implements the cart and order experience in the same app: a `/cart`
+page reads the authoritative cart, sends absolute quantity `PATCH`es and `DELETE`
+removals, refreshes on focus and visibility, and shows loading, empty,
+no-session, and safe error states. The chat reads pending-order state from
+`GET /api/v1/orders/pending` on bootstrap and after each attempted turn, captures
+the public order ID, and reads the resolved order back with
+`GET /api/v1/orders/:orderId` so confirmed and cancelled outcomes are
+authoritative; the panel can fill `yes`/`no` but cannot send or confirm. A
+read-only `/orders/[orderId]` page renders the order snapshot and status. The
+browser calculates no prices or totals, stores no cart/order/session state, and
+exposes no confirmation identifier. Confirmation remains a `yes`/`no` chat turn,
+and CORS, rate limiting, and any separate confirmation path remain unimplemented.
 
 **Changes:**
 
@@ -1658,11 +1670,11 @@ multi-tenant web support.
 
 ## 33. Recommended next milestone
 
-Implement the remaining Milestone 1F views (web cart, order draft, and
-confirmation) on top of the implemented menu foundation and text chat, then
-Milestone 1G hardening. Use the HTTP contract to grow the web app incrementally
-without moving business rules into the client. Independently, use live evaluation
-results to decide whether reranking, query rewriting, or a freshness/date filter is
-justified before expanding knowledge usage. Then consider a per-customer restaurant
-binding so the single process can serve more than one tenant. Payment processing
-remains separately gated.
+Implement Milestone 1G hardening (CORS, origin/CSRF checks, rate limits, and
+bounded bodies) on top of the implemented menu, chat, cart, and order views. Use
+the HTTP contract to grow the web app incrementally without moving business rules
+into the client. Independently, use live evaluation results to decide whether
+reranking, query rewriting, or a freshness/date filter is justified before
+expanding knowledge usage. Then consider a per-customer restaurant binding so the
+single process can serve more than one tenant. Payment processing remains
+separately gated.

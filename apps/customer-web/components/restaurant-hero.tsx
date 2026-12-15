@@ -92,6 +92,12 @@ export function RestaurantHero({
         >
           Chat with the waiter
         </a>
+        <a
+          href="/cart"
+          className="rounded-md border border-line bg-white px-4 py-2 text-sm font-semibold text-ink hover:border-brand hover:text-brand"
+        >
+          View cart
+        </a>
       </div>
 
       <dl className="mt-5 grid gap-4 border-t border-line pt-5 text-sm sm:grid-cols-2">

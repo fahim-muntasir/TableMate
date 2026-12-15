@@ -64,10 +64,15 @@ export interface ChatFetchHandlers {
   readonly history?: () => Response | Promise<Response>;
   readonly send?: (body: { message: string }) => Response | Promise<Response>;
   readonly reset?: () => Response | Promise<Response>;
+  readonly pendingOrder?: () => Response | Promise<Response>;
+  readonly order?: (orderId: string) => Response | Promise<Response>;
 }
 
-/**
- * Routes the browser adapter's relative `/api` URLs to per-endpoint handlers
+function okPendingOrder(): Response {
+  return jsonResponse({ ok: true, data: { order: null } });
+}
+
+/** Routes the browser adapter's relative `/api` URLs to per-endpoint handlers
  * and records every call so tests can assert request bodies and counts.
  */
 export function createChatFetch(handlers: ChatFetchHandlers = {}): {
@@ -102,6 +107,25 @@ export function createChatFetch(handlers: ChatFetchHandlers = {}): {
       }
 
       return (handlers.history ?? (() => okHistory()))();
+    }
+
+    if (url === '/api/v1/orders/pending') {
+      return (handlers.pendingOrder ?? okPendingOrder)();
+    }
+
+    const orderMatch = /^\/api\/v1\/orders\/(ord_[0-9a-f-]+)$/.exec(url);
+    if (orderMatch !== null) {
+      const orderId = orderMatch[1] ?? '';
+      return (
+        handlers.order ??
+        (() =>
+          okError(
+            'That order could not be found for this session.',
+            false,
+            404,
+            'ORDER_NOT_FOUND',
+          ))
+      )(orderId);
     }
 
     return okError('The requested resource was not found.', false, 404, 'NOT_FOUND');

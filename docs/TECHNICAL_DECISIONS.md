@@ -7,12 +7,13 @@ and HTTP foundation; Milestone 1C implements signed-cookie guest identity and
 server-side session create/get/reset; Milestone 1D implements conversation
 turn/history; Milestone 1E implements cart CRUD and order reads; Milestone 2A
 implements the initial Next.js customer web menu landing page; Milestone 2B
-implements the text-only waiter chat view. The web cart, order, and confirmation
-views, CORS, rate limiting, and any separate confirmation endpoint remain
-unimplemented (ADR-035–ADR-047). Individual ADR statuses are listed in the decision
-index.
-**Version:** 2.2
-**Date:** 2026-12-14
+implements the text-only waiter chat view; Milestone 2C implements the customer
+cart, pending-order panel, and read-only order details view. Confirmation remains a
+`yes`/`no` chat turn; CORS, rate limiting, and any separate confirmation endpoint
+remain unimplemented (ADR-035–ADR-048). Individual ADR statuses are listed in the
+decision index.
+**Version:** 2.3
+**Date:** 2026-12-15
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -87,6 +88,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-045 | Cart CRUD and order reads reuse the deterministic services; confirmation stays a chat turn | Implemented (1E) |
 | ADR-046 | Customer web menu foundation: server-rendered Next.js, contract-validated API client, same-origin proxy, Tailwind CSS | Implemented (2A) |
 | ADR-047 | Customer web text chat: dedicated route, server-backed history, existing session/reset endpoints, plain-text rendering, one-turn guard | Implemented (2B) |
+| ADR-048 | Customer web cart and order experience: backend-only pending state, chat confirmation, read-only order details, shared browser transport | Implemented (2C) |
 
 ---
 
@@ -1533,9 +1535,9 @@ existing root scripts. A build graph, remote cache, or daemon is not justified.
 **Status.** Implemented in Milestone 1B (2026-12-12) with `fastify@5.12.9`,
 initially for read-only health, restaurant, and menu routes. Guest identity,
 session management, conversation turn/history, and cart/order-read routes are
-implemented (ADRs 040, 044, and 045), and the customer web menu landing page and
-text chat consume them (ADR-046, ADR-047); the web cart and confirmation views,
-CORS, rate limiting, and any separate confirmation endpoint remain planned.
+implemented (ADRs 040, 044, and 045), and the customer web menu landing page,
+text chat, cart, and order views consume them (ADR-046, ADR-047, ADR-048); CORS,
+rate limiting, and any separate confirmation endpoint remain planned.
 
 **Context.** The web app needs an HTTP API over the existing runner and services.
 The backend had no HTTP layer before this milestone.
@@ -1929,7 +1931,9 @@ chosen.
 - Tailwind utility classes are the styling vocabulary; new UI must use the
   existing theme tokens and mobile-first breakpoints.
 - The app has no cart, order, or confirmation UI yet. Those views must reuse the
-  validated client and proxy and must not compute prices or totals.
+  validated client and proxy and must not compute prices or totals. (Milestone 2C
+  later added the cart, order status, and order details views with a shared
+  browser transport; see ADR-048.)
 - A later full-web-browser or visual-regression suite remains a separate approved
   decision.
 
@@ -2006,5 +2010,92 @@ so a refresh must restore the transcript from the backend.
 - One turn is in flight at a time per tab. A lost response is not retried
   automatically; the draft is restored and the customer can reload history.
 - The client never computes prices or totals and never parses assistant text for
-  business meaning; cart, order, and confirmation views remain future milestones.
+  business meaning. (Milestone 2C added cart and order reads as structured API
+  data; confirmation text still never drives controls.)
 - A `401` requires a page reload to re-bootstrap the cookie, which the UI states.
+
+---
+
+## 54. ADR-048 — Customer web cart and order experience: backend-only pending state, chat confirmation, read-only order details
+
+**Status.** Implemented in Milestone 2C (2026-12-15). The human owner approved the
+plan.
+
+**Context.** Milestone 1E exposed guest cart CRUD and pending/order-by-ID reads over
+the HTTP API, and Milestone 2B delivered a text-only chat. Customers still could
+not see their cart outside a rendered chat reply, could not adjust a quantity
+without another chat turn, and could not tell a pending review from a confirmed
+order. The existing invariants remain binding: prices and totals are backend-owned,
+confirmation is an application-owned `yes`/`no` turn through the runner, and no
+model-callable or client-callable confirmation path may exist.
+
+**Decision.**
+
+- Add a `/cart` client page that reads `GET /api/v1/cart` and renders only backend
+  lines, quantities, line totals, item count, subtotal, and total. Quantity changes
+  send the absolute next quantity with `PATCH /api/v1/cart/items/:menuItemId`;
+  removal sends `DELETE` with no body. Every mutation replaces the rendered cart
+  with the response, so the browser never derives money.
+- A synchronous mutation guard plus disabled controls prevent repeated clicks. A
+  failed mutation keeps the last authoritative cart visible and shows a fixed safe
+  message; a `401` switches to a start-a-chat state instead of an empty cart. The
+  page refreshes on window focus and tab visibility so quantities changed in chat
+  appear without a reload.
+- The chat reads `GET /api/v1/orders/pending` on bootstrap and after each attempted
+  turn. Pending lines, totals, expiry, and status come only from that endpoint, not
+  from assistant text. The panel can fill `yes` or `no` into the composer; it cannot
+  send, confirm, or mutate anything itself, and changing the cart before confirming
+  is explained as a stale-draft risk.
+- Before a `yes`/`no` turn the hook re-reads pending state and captures the public
+  `ord_` order ID. When pending resolves to `null`, it reads
+  `GET /api/v1/orders/:orderId` once to show confirmed or cancelled status. That ID
+  is a public order identifier, not a confirmation ID, and no `conf_` value, grant,
+  or internal identifier is requested or rendered.
+- A stale-draft confirmation fails through the normal `POST /api/v1/messages` error
+  envelope. The chat restores the draft and shows the backend's safe message, then
+  refreshes order state so the panel reports the cancelled order; the UI never
+  assumes success without a backend read.
+- Add a read-only `/orders/[orderId]` page over the same by-ID read. It renders the
+  snapshot, status badge, and timestamps, links back to chat when confirmation is
+  still possible, and has no quantity, confirmation, or mutation control. A foreign
+  or missing ID behaves as not found.
+- `lib/http/browser-client.ts` is the shared same-origin transport for cart and
+  order calls: relative `/api` paths, `credentials: 'same-origin'`, `cache:
+  'no-store'`, contract validation, fixed `401` recovery, and safe error mapping.
+  Cart and order adapters live in `lib/cart/` and `lib/orders/`; both are
+  browser-only. The cart keeps no browser storage, and the order panel keeps only
+  in-memory view state.
+- The site header, chat header, cart page, and restaurant hero link to the new
+  views. Menu cards stay unchanged; items are still added through chat.
+
+**Alternatives considered.**
+
+- Confirming from a cart or order button: rejected. It would create a second
+  confirmation path and bypass the application-owned grant, TTL, staleness check,
+  and single-use rules.
+- Sending the `yes`/`no` turn directly from the order panel: rejected. The customer
+  must see and submit the decision in the chat with the authoritative summary, and
+  tests must prove the panel cannot submit.
+- Optimistically updating quantities or totals before the response: rejected.
+  Prices and totals are backend-owned and an optimistic total would be browser
+  arithmetic.
+- Calculating a confirmed/cancelled state from the chat reply: rejected. The panel
+  reads the order endpoint after pending resolves, so status is authoritative.
+- Persisting cart or order state in browser storage: rejected. The cookie and
+  backend session are the only identity, and stale local state would contradict
+  the server.
+- A separate confirmation endpoint or confirmation ID in the UI: rejected. It
+  contradicts ADR-027 and ADR-043.
+
+**Consequences.**
+
+- A cart mutation is visible only after the backend responds; controls are disabled
+  while a mutation is in flight.
+- If `/orders/pending` transiently fails, the cart page keeps working and the chat
+  panel keeps its last known state; the customer can refresh manually.
+- Multiple tabs share the cookie and session, so a cart changed elsewhere appears
+  on focus refresh, and a pending order confirmed in another tab resolves on the
+  next refresh.
+- Rate limiting, origin/CSRF checks, and CORS remain Milestone 1G work; the
+  same-origin proxy is not a substitute for them.
+- Payments, receipts, order history lists, and staff views remain out of scope.

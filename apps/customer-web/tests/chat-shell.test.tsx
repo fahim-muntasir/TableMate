@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { ChatShell } from '../components/chat/chat-shell';
 import { createChatApi } from '../lib/chat/chat-api';
+import { createOrderApi } from '../lib/orders/order-api';
 import {
   assistantMessageFixture,
   createChatFetch,
@@ -18,7 +19,8 @@ import {
 function renderChat(handlers: ChatFetchHandlers = {}) {
   const { fetchImpl, calls } = createChatFetch(handlers);
   const api = createChatApi({ fetchImpl });
-  const utils = render(<ChatShell api={api} />);
+  const orderApi = createOrderApi({ fetchImpl });
+  const utils = render(<ChatShell api={api} orderApi={orderApi} />);
 
   return { ...utils, calls };
 }
@@ -365,6 +367,16 @@ describe('ChatShell', () => {
     expect(screen.getByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
     expect(container.querySelector('script')).toBeNull();
     expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('links to the cart from the chat header', async () => {
+    renderChat();
+    await waitForEmptyChat();
+
+    expect(screen.getByRole('link', { name: 'Cart' })).toHaveAttribute(
+      'href',
+      '/cart',
+    );
   });
 
   it('does not turn ordinary order talk into order controls', async () => {

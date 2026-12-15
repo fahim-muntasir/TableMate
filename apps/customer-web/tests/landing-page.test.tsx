@@ -138,7 +138,7 @@ describe('LandingPage', () => {
     );
   });
 
-  it('offers entry points to the waiter chat', () => {
+  it('offers entry points to the waiter chat and cart', () => {
     renderPage();
 
     expect(
@@ -147,6 +147,14 @@ describe('LandingPage', () => {
     expect(screen.getByRole('link', { name: 'Chat' })).toHaveAttribute(
       'href',
       '/chat',
+    );
+    expect(screen.getByRole('link', { name: 'Cart' })).toHaveAttribute(
+      'href',
+      '/cart',
+    );
+    expect(screen.getByRole('link', { name: 'View cart' })).toHaveAttribute(
+      'href',
+      '/cart',
     );
   });
 

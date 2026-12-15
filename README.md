@@ -5,8 +5,8 @@ SDK, Google Gemini, and grammY. A customer talks to it in natural language to
 explore a menu, get recommendations, manage a cart, and place an order after
 explicit confirmation through the terminal or a Telegram bot. A customer-facing
 Next.js web app renders the same backend restaurant profile and menu over the HTTP
-API and offers a text chat with the same waiter; web cart and confirmation views
-remain planned.
+API, offers a text chat with the same waiter, and provides authoritative cart and
+order views; confirmation itself stays in the chat.
 
 ## Development status
 
@@ -34,14 +34,17 @@ Fastify API foundation), 1C (signed-cookie guest identity and server-side sessio
 management), 1D (guest conversation turn and text-only history endpoints), and 1E
 (guest cart CRUD and order read endpoints) are implemented. The next confirmation
 step remains a normal conversation turn: there is no confirmation endpoint.
-Milestone 2A (customer web frontend foundation) and Milestone 2B (customer web
-chat) are also implemented: a Next.js 16 App Router app in `apps/customer-web`
-renders the restaurant profile and menu, and a dedicated `/chat` page sends turns
-to the existing conversation API and renders the server-backed history, through a
-same-origin server-side proxy with loading, empty, pending, and safe error states.
-The web cart, order, and confirmation views, CORS, and rate limiting are not
-implemented. The remaining work is tracked as Milestones 1F–1G in
-`docs/IMPLEMENTATION_PLAN.md`, with decisions in ADR-035–ADR-047.
+Milestone 2A (customer web frontend foundation), Milestone 2B (customer web
+chat), and Milestone 2C (customer web cart and order experience) are also
+implemented: a Next.js 16 App Router app in `apps/customer-web` renders the
+restaurant profile and menu, a dedicated `/chat` page sends turns to the existing
+conversation API and renders the server-backed history, and a `/cart` page plus
+`/orders/[orderId]` page show backend quantities, prices, totals, pending-order
+state, and confirmed or cancelled status through a same-origin server-side proxy
+with loading, empty, pending, stale-draft, and safe error states. Confirmation
+remains a `yes`/`no` chat turn. CORS and rate limiting are not implemented. The
+remaining work is tracked as Milestones 1F–1G in
+`docs/IMPLEMENTATION_PLAN.md`, with decisions in ADR-035–ADR-048.
 
 Implemented; automated test coverage is in place:
 
@@ -136,6 +139,16 @@ Implemented; automated test coverage is in place:
   every response against `@tablemate/contracts`, proxies browser `/api` requests
   to a server-only `API_BASE_URL`, and provides distinct loading, empty, and safe
   error states,
+- a customer web cart and order experience over the same API: a `/cart` page
+  renders backend lines, quantities, line totals, and totals with absolute
+  quantity updates, item removal, focus refresh, and empty/session/error states;
+  the chat surfaces the authoritative pending order from
+  `GET /api/v1/orders/pending`, captures the public `ord_` ID, and reads the
+  resolved order back after a `yes`/`no` turn so confirmed, cancelled, and stale
+  drafts are shown accurately; and a read-only `/orders/[orderId]` details page
+  renders status and timestamps. The browser never calculates money, never stores
+  session or order state, never exposes a confirmation identifier, and never marks
+  an order confirmed from local state,
 
 The application persists conversation sessions and messages in PostgreSQL, so
 chat history survives restarts. Cart, draft, approval, and order state remain in
@@ -334,8 +347,9 @@ The adapter is webhook-compatible: `createTelegramBot` returns a grammY `Bot`,
 and a future webhook host can call `bot.handleUpdate(update)` instead of
 `bot.start()`. The Telegram adapter does not use a web framework. The web channel's
 guest identity, session, conversation, cart, and order-read routes are implemented
-over the HTTP API, and the customer web app renders the menu and a server-backed
-text chat from that API; web cart, order, and confirmation views are still planned.
+over the HTTP API, and the customer web app renders the menu, a server-backed
+text chat, a cart view, and order status from that API. Confirmation remains a
+`yes`/`no` chat turn; CORS and rate limiting are still planned.
 See Development status.
 
 ### HTTP API
@@ -468,10 +482,16 @@ sends one text turn at a time with `POST /api/v1/messages`, and starts a new cha
 through `POST /api/v1/session/reset`. History survives page refreshes because it is
 stored server-side; the browser holds only the guest cookie. Assistant text is
 always rendered as plain text, one turn is in flight at a time, and loading,
-empty, pending, and safe error states are explicit. Unknown pages, backend
-failures, an empty menu, and unexpected render errors each have a distinct safe
-state. The web cart, order, and confirmation views, CORS, and rate limiting are not
-part of this milestone. See ADR-046 and ADR-047.
+empty, pending, and safe error states are explicit. The `/cart` page shows backend
+quantities, line totals, and totals, sends absolute quantity updates and removals,
+and refreshes when the tab regains focus. The chat shows the pending order from
+`GET /api/v1/orders/pending`, reads the confirmed or cancelled result back by its
+public order ID, and only fills `yes`/`no` into the composer; a read-only
+`/orders/[orderId]` page shows status and timestamps. The browser calculates no
+prices or totals and exposes no confirmation identifier. Unknown pages, backend
+failures, an empty menu, an empty cart, and unexpected render errors each have a
+distinct safe state. CORS, rate limiting, and any separate confirmation endpoint
+are not part of these milestones. See ADR-046, ADR-047, and ADR-048.
 
 ## RAG evaluation
 
