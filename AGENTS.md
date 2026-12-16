@@ -1,6 +1,18 @@
 # AGENTS.md — TableMate Engineering Rules
 
-> **Status: Milestones 01–13 and 17–19 complete through the interactive CLI, deterministic order approval, full MVP integration testing, the Telegram bot adapter, PostgreSQL conversation persistence, the multi-restaurant knowledge management base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval, the read-only agent knowledge tool, an isolated RAG evaluation harness, Milestone 1B (npm workspaces, shared HTTP contracts, and a Fastify HTTP API), Milestone 1C (signed-cookie guest identity and server-side session management), Milestone 1D (guest conversation turn and text-only history endpoints), Milestone 1E (guest cart CRUD and order read endpoints), Milestone 2A (the Next.js customer web menu foundation), Milestone 2B (the customer web text chat), and Milestone 2C (the customer web cart and order experience); payments remain unimplemented.**
+> **Status: Milestones 01–19 complete through the interactive CLI, deterministic
+> order approval, full MVP integration testing, the Telegram bot adapter,
+> PostgreSQL conversation persistence, the multi-restaurant knowledge management
+> base, the RAG document ingestion pipeline, restaurant-scoped semantic retrieval,
+> the read-only agent knowledge tool, an isolated RAG evaluation harness,
+> Milestone 1B (npm workspaces, shared HTTP contracts, and a Fastify HTTP API),
+> Milestone 1C (signed-cookie guest identity and server-side session management),
+> Milestone 1D (guest conversation turn and text-only history endpoints),
+> Milestone 1E (guest cart CRUD and order read endpoints), Milestone 2A (the
+> Next.js customer web menu foundation), Milestone 2B (the customer web text
+> chat), Milestone 2C (the customer web cart and order experience), and
+> Milestone 2D (security and documentation audit with baseline response
+> hardening); payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
@@ -14,11 +26,11 @@
 > `@tablemate/contracts` package, a Fastify HTTP API for health, restaurant, menu,
 > guest session, conversation, cart, and order-read routes, and signed-cookie guest
 > identity with server-side session create/get/reset are implemented
-> (ADR-035–ADR-048). The Next.js customer web app's restaurant and menu landing
+> (ADR-035–ADR-049). The Next.js customer web app's restaurant and menu landing
 > page, text-only waiter chat, cart view, order status panel, and read-only order
 > details page are implemented in `apps/customer-web`; confirmation remains a
-> `yes`/`no` chat turn, and CORS, rate limiting, and any separate confirmation
-> endpoint remain approved but unimplemented. Payment processing remains
+> `yes`/`no` chat turn. Explicit origin/CSRF validation and rate limiting remain
+> Milestone 1G and are required before the chat API is exposed publicly. Payment processing remains
 > unimplemented. Do not start later tasks without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
@@ -61,230 +73,36 @@ decision. After the decision, update the affected documents in the same change.
 
 ---
 
-## 3. Current repository state
+## 3. Repository state
 
-Verified after the Milestone 2C customer web cart and order experience
-(2026-12-15):
+This file defines rules, not an inventory. Read the current state from the code
+and from the canonical documents instead of trusting a snapshot here:
 
-- `package.json` is ESM (`"type": "module"`) with npm workspaces
-  (`packages/*`, `apps/*`) and scripts for `dev`, `dev:telegram`, `dev:api`,
-  `dev:web`, `api`, `build`, `build:contracts`, `build:web`, `start`, `telegram`,
-  `typecheck`, `typecheck:contracts`, `typecheck:web`, `test`, `test:contracts`,
-  `test:web`, `test:watch`, `test:db`, `check`, `db:generate`, `db:migrate`,
-  `db:migrate:deploy`, `db:seed`, `knowledge:ingest`, `eval:rag`, and
-  `postinstall`.
-- Installed: `ai@7.0.179`, `@ai-sdk/google@4.0.124`, `grammy@1.48.0`,
-  `fastify@5.12.9`, `@prisma/client@7.10.1`, `@prisma/adapter-pg@7.10.1`,
-  `pg@8.23.1`, `zod@4.6.7`, `dotenv@18.0.10`, `typescript@7.0.2`, `tsx`,
-  `@types/node@^22.12.0`, `@types/pg@8.23.1`, `prisma@7.10.1`, and
-  `vitest@5.1.1`. An npm override pins `effect@3.22.6` for a clean audit.
-  The web workspace adds `next@16.5.1`, `react@19.3.1`, `react-dom@19.3.1`,
-  `tailwindcss@4.3.5`, `@tailwindcss/postcss@4.3.5`, `postcss@8.5.35`,
-  `jsdom@31.3.0`, `@testing-library/react@16.3.3`,
-  `@testing-library/dom@10.4.2`, `@testing-library/jest-dom@8.0.0`,
-  `@vitejs/plugin-react@6.3.1`, `@types/react@19.3.3`, and
-  `@types/react-dom@19.3.0`. The private `@tablemate/contracts` workspace package
-  compiles to `dist/` and is consumed by the backend and the customer web app.
-- `prisma/schema.prisma` defines `Customer` with nullable unique
-  `telegramUserId` and `webGuestId` identity columns, `ConversationSession`,
-  `ConversationMessage`, `SessionStatus`, and `MessageRole`, plus
-  `Restaurant`, `RestaurantProfile`, `KnowledgeCategory`,
-  `KnowledgeDocument`, `KnowledgeDocumentStatus`,
-  `KnowledgeIngestionStatus`, `KnowledgeDocumentIngestion`, and
-  `KnowledgeChunk` with an `Unsupported("vector(1536)")` embedding column.
-  `prisma/migrations/20261202000000_init/migration.sql` includes a hand-written
-  partial unique index enforcing one `ACTIVE` session per customer.
-  `prisma/migrations/20261205000000_add_restaurant_knowledge/migration.sql`
-  adds the knowledge tables, indexes, and the composite category foreign key.
-  `prisma/migrations/20261208000000_add_knowledge_ingestion/migration.sql`
-  enables pgvector, adds ingestion and chunk tables, composite foreign keys, and
-  the HNSW cosine index.
-  `prisma/migrations/20261212000000_add_web_guest_identity/migration.sql` adds the
-  nullable unique `webGuestId` column. `prisma7.config.ts` supplies the
-  datasource URL and the `db:seed` command to the Prisma CLI.
-- `src/` contains foundation modules (`config/log-level.ts`, `config/env.ts`,
-  `logging/logger.ts`, `index.ts`), the shared composition factory
-  (`composition.ts`), the database client and safe error mapping (`db/`),
-  repositories (`repositories/`), the domain model (`domain/types.ts`), the
-  web-guest identifier schema (`domain/web-guest.ts`), the
-  knowledge schemas (`domain/knowledge.ts`), the error taxonomy
-  (`domain/errors.ts`), the validated mock menu (`data/menu.ts`), the
-  deterministic menu service (`services/menu.service.ts`), cart and order
-  services, a customer-session service, an order approval service/workflow,
-  restaurant and knowledge services, the ingestion pipeline
-  (`domain/ingestion.ts`, `services/chunking.service.ts`,
-  `services/embedding.service.ts`, `services/knowledge-ingestion.service.ts`,
-  `repositories/knowledge-ingestion.repository.ts`,
-  `embeddings/gemini-embedding.ts`), the retrieval contracts and graph
-  (`domain/retrieval.ts`, `services/knowledge-retrieval.service.ts`,
-  `repositories/knowledge-retrieval.repository.ts`,
-  `repositories/pgvector.ts`), the knowledge tool
-  (`agent/tools/knowledge.tools.ts`), the management-plane entry point
-  (`knowledge-ingest.ts`), the tool layer, PostgreSQL-backed conversation
-  history (`session/conversation-session-store.ts`), the text-only history
-  projection (`services/conversation-history.service.ts`), the interactive REPL
-  and cart renderer, the Telegram adapter (`telegram/session-registry.ts`,
-  `telegram/message-handler.ts`, `telegram/bot.ts`, `telegram/main.ts`), and the
-  Fastify HTTP adapter (`http/`).
-  Payment processing is not implemented. Retrieval is constructed by shared
-  composition and used by the agent through a read-only tool whose restaurant ID
-  comes from trusted configuration.
-- `evaluation/` is an isolated, repeatable RAG evaluation plane. Production
-  `src/` code never imports it. It contains strict dataset/metric/report
-  schemas (`domain.ts`), the versioned dataset (`data/rag-eval.v1.json`),
-  seed-grounding validation (`dataset.ts`), deterministic text and answer checks
-  (`text.ts`, `checks.ts`), retrieval and answer metrics/summaries (`metrics.ts`,
-  `answer-metrics.ts`), retrieval and agent evaluators, an optional advisory
-  judge (`judge.ts`), report generation (`report.ts`), evaluation-only adapters
-  (`adapters.ts`), and the `npm run eval:rag` entry point (`run.ts`). Generated
-  reports under `evaluation/reports/` are gitignored. Live evaluation requires
-  `--allow-live`, a seeded and ingested database, and paid provider calls; it is
-  never part of `npm test`.
-- `prisma/seed.ts` and `prisma/seed-data.ts` define and upsert two independent
-  demo restaurants, their profiles, categories, and documents. Seeding is
-  idempotent and separate from prompts and production logic.
-- `packages/contracts/` is the private `@tablemate/contracts` workspace with the
-  HTTP envelope, health, menu, restaurant, session, message, cart, and order Zod
-  schemas plus inferred types. It compiles to `dist/` and imports only Zod.
-  `src/http/` is a Fastify adapter (`server.ts`, `session-routes.ts`,
-  `message-routes.ts`, `turn-serializer.ts`, `cart-routes.ts`, `order-routes.ts`,
-  `guest-cookie.ts`, `envelope.ts`, `errors.ts`, `main.ts`) exposing
-  `GET /health`, `GET /api/v1/restaurant`, `GET /api/v1/menu`,
-  `GET /api/v1/menu/:itemId`, `POST /api/v1/sessions`, `GET /api/v1/session`,
-  `POST /api/v1/session/reset`, `POST /api/v1/messages`, `GET /api/v1/messages`,
-  `GET /api/v1/cart`, `POST /api/v1/cart/items`,
-  `PATCH /api/v1/cart/items/:menuItemId`,
-  `DELETE /api/v1/cart/items/:menuItemId`, `GET /api/v1/orders/pending`, and
-  `GET /api/v1/orders/:orderId`. The restaurant tenant and port come from trusted
-  configuration; the guest cookie is HMAC-signed with `WEB_SESSION_SECRET`, is
-  `HttpOnly` with `SameSite=Lax` (plus `Secure` in production), and carries only
-  an opaque `guest_` identifier. The conversation POST resolves the session from
-  the cookie, serializes turns per session, and forwards the text through the
-  shared runner; the GET returns only projected `user`/`assistant` text. Cart
-  reads and order reads never create a session, cart mutations use create-or-get
-  through the existing customer-session policy, and order routes expose only the
-  ownership-checked `getOrder` read and the approval workflow's pending read. The
-  adapter imports no repositories, Prisma, CLI, Telegram, agent, or evaluation
-  code. There is no confirmation, draft, validation, or cancellation endpoint;
-  CORS, rate limiting, and a separate confirmation path remain unimplemented.
-- `apps/customer-web/` is the `@tablemate/customer-web` Next.js 16 App Router
-  workspace. It renders a mobile-first restaurant landing page from the same HTTP
-  API: restaurant profile, opening hours in the restaurant time zone, contact
-  links, category navigation, availability-aware menu cards, and the allergen
-  disclaimer. A dedicated `/chat` page is a client view over the existing guest
-  conversation API: it bootstraps the session with `POST /api/v1/sessions`, loads
-  the server-backed transcript with `GET /api/v1/messages`, sends one text turn at
-  a time with `POST /api/v1/messages`, and starts a new chat through
-  `POST /api/v1/session/reset` after an inline confirmation. A `/cart` page reads
-  `GET /api/v1/cart`, updates quantities with absolute `PATCH` bodies, removes
-  lines with `DELETE`, refreshes on window focus and tab visibility, and renders
-  only backend lines, line totals, and totals; a missing cookie shows a
-  start-a-chat state. The chat reads `GET /api/v1/orders/pending` on bootstrap and
-  after each attempted turn, captures the public `ord_` ID, and reads the resolved
-  order through `GET /api/v1/orders/:orderId` so confirmed, cancelled, and stale
-  drafts are reported from the backend; the panel can only fill `yes`/`no` into the
-  composer and never sends or confirms by itself. A read-only
-  `/orders/[orderId]` page renders the order snapshot, status, and timestamps.
-  `app/page.tsx` is a thin server-side loader; `components/` holds pure render
-  components plus the chat, cart, and order UI; `lib/api/` holds the server-only
-  `API_BASE_URL` resolver, a contract-validated API client, and the parallel
-  landing loader; `lib/chat/` holds the browser-only conversation adapter and chat
-  view-state hook; `lib/http/` holds the shared browser JSON transport;
-  `lib/cart/` holds the cart adapter and view-state hook; `lib/orders/` holds the
-  order-read adapter, order status hook, and display status labels; `lib/format/`
-  formats integer poisha, opening hours, and timestamps; `lib/menu/` groups items
-  and maps display labels; and `lib/web-api-error.ts` holds the shared safe error
-  type. `next.config.ts` proxies browser `/api/*` requests to `API_BASE_URL`, so no
-  CORS or public API environment variable is needed. Tests use Vitest with jsdom
-  and Testing Library. The app imports only `@tablemate/contracts` from the
-  backend; it keeps no browser session or order storage, exposes no confirmation
-  identifier, and computes no prices or totals.
-- `tests/` contains foundation unit tests for configuration and logging, plus
-  domain validation, error-taxonomy, mock-menu, menu-service, menu-tool,
-  conversation-session, cart, order, and approval tests. CLI tests inject
-  streams; AI SDK mock-model integration tests exercise tools and complete
-  runner/CLI workflows without a live provider. Milestone 12 adds deterministic
-  full-MVP scenario tests, independent order-workflow and cart-draft
-  invalidation integration tests, session-isolation coverage, and safe
-  error-handling assertions. Milestone 13 adds Telegram session-registry,
-  message-handler, bot-adapter, and mock-model continuity/isolation tests. The
-  PostgreSQL suite adds connection, create/retrieve, restart persistence,
-  ordering, multi-customer isolation, duplicate-session, clear, invalid/expired
-  session, concurrency, and connection-failure coverage. Knowledge management
-  adds domain validation, restaurant/knowledge service unit tests, and
-  PostgreSQL integration tests for profile lifecycle, document CRUD, listing,
-  category filtering, cross-restaurant rejection, composite-FK enforcement,
-  cascades, unique keys, and repeatable seeding. Ingestion adds normalization,
-  chunking, embedding-contract, Gemini-adapter, and lifecycle unit tests plus
-  PostgreSQL integration tests for vector dimensions, HNSW index presence,
-  skip/reprocess behavior, failure preservation, duplicate positions, invalid
-  dimensions, tenant isolation, concurrent runs, stale activation, cascade
-  deletion, and the ingestion status. Retrieval adds strict query/option schema
-  tests, service validation/error-mapping tests, query task-type adapter tests,
-  and PostgreSQL integration tests for ranking, thresholds, top-K, category and
-  metadata filters, published-only visibility, draft/archive exclusion, failed
-  ingestion, active versions, empty knowledge bases, tenant isolation, foreign
-  categories, model mismatch, and query failure. Milestone 18 adds knowledge-tool
-  schema and error-mapping tests, category-key retrieval coverage, mock-model
-  agent and Telegram retrieval scenarios, and the trusted-tenant assertion.
-  Milestone 19 adds deterministic tests under `tests/evaluation/` for the dataset
-  (size, tenants, scenarios, topics, seed grounding, drift, invariants), text
-  helpers, retrieval and answer metrics, answer checks, evaluators, adapters,
-  advisory-judge summaries, report rendering/writing, and CLI parsing/dry-run.
-  Milestone 1B adds prototype-free contracts tests (strict schemas and boundary
-  scans), a contract/domain drift test, HTTP boundary scans, and in-process
-  Fastify `inject` integration tests for the health, menu, restaurant, and error
-  envelopes. Milestone 1C adds guest-cookie codec tests (signature, tamper,
-  duplicate, expiry, clock skew, attributes), web-guest session unit and HTTP
-  integration tests (creation, resume, reset, isolation, client-supplied
-  identity rejection), PostgreSQL `webGuestId` identity and concurrency tests,
-  and `WEB_SESSION_SECRET`/`NODE_ENV` configuration tests. Milestone 1D adds
-  message contract tests (strict body/reply/history and the input-length drift
-  assertion), conversation-history projection unit tests, turn-serializer tests,
-  and in-process HTTP integration tests for cookie rejection, validation,
-  runner error mapping, safe thrown errors, guest isolation, per-session
-  serialization, cross-guest concurrency, history ordering/filtering, and
-  order confirmation through the existing runner workflow with a mock model that
-  must not be called. Milestone 1E adds strict cart/order contract and drift
-  tests, guest cart HTTP integration tests (cookie rejection, empty-read
-  semantics, CRUD, validation, price-tampering rejection, guest isolation, reset,
-  and query rejection), and order-read HTTP tests (pending and by-ID reads,
-  ownership, missing state, stale drafts, and confirmation through
-  `POST /messages`). Milestone 2A adds the web workspace's strict typecheck,
-  integer-money and opening-hours unit tests, contract-validation and loader
-  tests, jsdom component tests for the landing page, category navigation, and item
-  cards, an import/environment boundary test, and a `/api` proxy configuration
-  test. Milestone 2B adds the chat browser adapter tests (session bootstrap,
-  contract-validated history/send/reset, safe errors, and fixed `401` recovery)
-  and jsdom chat-shell tests for restored history, empty and suggestion states,
-  sending, pending and duplicate-submit guards, Enter/Shift+Enter, local
-  validation, safe load/send/reset failures, reset confirmation and cancellation,
-  refresh continuity, malicious-text rendering, and the absence of order-specific
-  controls. Milestone 2C adds browser cart/order adapter tests (contract-validated
-  reads and mutations, local validation, safe `401` and backend error mapping,
-  and no confirmation request), jsdom cart-view tests (loading, empty, session,
-  authoritative quantities/totals, increase/decrease/remove, duplicate-submit
-  guard, failed-mutation safety, focus refresh, pending banner, and malicious
-  text), chat order-panel tests (backend-only pending state, yes/no fill without
-  sending, confirmed and cancelled read-back, repeated confirmation, stale draft,
-  failed turn, manual refresh, and new-chat reset), read-only order-details tests,
-  and cart/order boundary scans for storage, confirmation identifiers, and
-  confirmation endpoints. Database test files run serially because they share one
-  test database.
-- `tsconfig.json` is the strict typecheck configuration with `noEmit`. It
-  includes `src/`, `tests/`, `evaluation/`, `prisma/`, `prisma7.config.ts`, and
-  `vitest.config.ts`. `tsconfig.build.json` emits `dist/` from `src/`.
-  `apps/customer-web/tsconfig.json` mirrors the strict flags for the web app and
-  is checked by `npm run typecheck:web`.
-- `.env.example` documents `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`,
-  `EMBEDDING_MODEL`, `EMBEDDING_MAX_RETRIES`, `EMBEDDING_TIMEOUT_MS`,
-  `DATABASE_URL`, `API_PORT`, `API_BASE_URL` (web only), `RESTAURANT_ID`,
-  `WEB_SESSION_SECRET` (HTTP only), `NODE_ENV`, `TEST_DATABASE_URL` (tests only),
-  `TELEGRAM_BOT_TOKEN` (Telegram only), and `LOG_LEVEL`.
-- Generated Prisma Client lives in `src/generated/prisma` and is gitignored.
-  `typecheck`, `build`, and `postinstall` run `prisma generate`.
-- The repository is a git repository. A local `.env` exists and is ignored;
-  never read, print, or commit it.
+- `README.md` — development status, canonical environment-variable and script
+  tables, per-interface run instructions, and the endpoint summary.
+- `docs/ARCHITECTURE.md` section 16 — canonical directory tree, module
+  responsibilities, and boundaries.
+- `docs/IMPLEMENTATION_PLAN.md` — canonical milestone ledger and what is
+  implemented or deferred.
+
+Top-level map:
+
+```text
+apps/customer-web/   Next.js 16 customer app: menu, chat, cart, order status
+packages/contracts/  @tablemate/contracts HTTP DTO schemas (Zod only)
+src/                 Backend: agent, services, HTTP API, CLI, Telegram, RAG
+prisma/              Schema, checked-in migrations, demo seed
+evaluation/          Isolated RAG evaluation plane; never imported by src/
+tests/               Unit, integration, agent, CLI, Telegram, evaluation tests
+docs/                PRD, architecture, agent design, plan, ADRs, testing
+```
+
+Verified as of Milestone 2D (2026-12-15): every milestone in
+`docs/IMPLEMENTATION_PLAN.md` through 2D is implemented except Milestone 1G,
+which still owns explicit origin/CSRF enforcement and per-guest/per-IP rate
+limiting. Payment processing is not implemented. The repository is a git
+repository; a local `.env` exists and is ignored — never read, print, or commit
+it.
 
 Do not claim that an implementation detail exists until you have verified it in
 the repository or in the installed package's type definitions.
@@ -441,6 +259,7 @@ src/
     main.ts                    HTTP entry point and graceful shutdown
   config/
     env.ts                     Environment loading and Zod validation
+    log-level.ts               Log level schema and default
   db/
     client.ts                  Single Prisma client and connection lifecycle
     errors.ts                  Safe database error mapping
@@ -454,35 +273,32 @@ src/
     pgvector.ts                Validated vector-literal serialization
   domain/
     types.ts                   Shared domain types
-    money.ts                   Integer minor-unit helpers and formatting
     errors.ts                  Domain error taxonomy
     knowledge.ts               Restaurant/knowledge Zod schemas and types
     ingestion.ts               Ingestion status, chunking, and embedding contracts
     retrieval.ts               Retrieval query/options, filters, and safe errors
+    web-guest.ts               Opaque guest identifier schema
   data/
     menu.ts                    Mock menu for the single restaurant
   services/
-    menu.service.ts
-    availability.service.ts
-    recommendation.service.ts
+    menu.service.ts            Deterministic menu reads, availability, filtering
     cart.service.ts
     customer-session.service.ts Customer-to-active-session policy
     conversation-history.service.ts Text-only projection of stored model history
     restaurant.service.ts      Restaurant profile lifecycle
     knowledge.service.ts       Restaurant-scoped knowledge lifecycle
+    knowledge-validation.ts    Shared knowledge input validation helpers
     chunking.service.ts        Normalization and deterministic chunking
     embedding.service.ts       Provider-independent embedding contract
     knowledge-ingestion.service.ts Ingestion lifecycle and version activation
     knowledge-retrieval.service.ts Restaurant-scoped semantic query and ranking
-    order-draft.service.ts
-    confirmation.service.ts
-    order.service.ts
+    order.service.ts           Order snapshots and lifecycle
+    order-approval.service.ts  Single-use confirmation grants
+    order-approval-workflow.ts Application-owned pending-order turn handling
   embeddings/
     gemini-embedding.ts        Gemini embedding adapter (only provider SDK import)
   session/
     conversation-session-store.ts PostgreSQL-backed AI SDK message history
-    session-store.ts           In-memory per-session business state
-    session-context.ts         App context passed to the agent run
   agent/
     waiter-agent.ts            Agent definition
     instructions.ts            System instruction text
@@ -490,9 +306,9 @@ src/
     tools/
       result.ts                Tool result envelope and error mapper
       menu.tools.ts
-      recommendation.tools.ts
       cart.tools.ts
       order.tools.ts
+      knowledge.tools.ts
       index.ts                 Tool registry/factory
   telegram/
     session-registry.ts        Thin adapter over CustomerSessionService
@@ -502,7 +318,6 @@ src/
   cli/
     repl.ts                    Readline loop and slash commands
     render.ts                  Authoritative cart/draft/order rendering
-    approval.ts                Confirmation prompt and grant flow
   logging/
     logger.ts                  Small structured logger with redaction
 
@@ -524,15 +339,25 @@ evaluation/                    Isolated RAG evaluation plane; never imported by 
 
 tests/
   unit/
-  unit/contracts/              Contract/domain drift tests
-  unit/http/                   HTTP adapter boundary scans
-  integration/
+    agent/                    Agent unit tests
+    agent/tools/              Tool contract and envelope tests
+    config/                   Configuration tests
+    contracts/                Contract/domain drift tests
+    data/                     Mock menu tests
+    domain/                   Domain validation and error tests
+    embeddings/               Embedding adapter tests
+    http/                     HTTP adapter boundary, cookie, serializer, DTO tests
+    logging/                  Logger tests
+    services/                 Service, ingestion, and retrieval tests
+    session/                  Conversation-session tests
+    telegram/                 Telegram adapter tests
+  cli/                         CLI rendering and REPL tests
+  integration/agent/           Mock-model tool execution tests
+  integration/cli/             Mock-model customer workflows through the REPL
   integration/db/              Isolated PostgreSQL persistence tests
   integration/http/            In-process Fastify request tests
-  agent/
-  security/
-  cli/
-  telegram/
+  integration/mvp/             Deterministic full-MVP scenario tests
+  integration/telegram/        Mock-model continuity and isolation tests
   evaluation/                  Deterministic evaluation tests
 ```
 
@@ -540,9 +365,10 @@ The `src/http/` routes implemented so far are read-only data reads, guest sessio
 create/get/reset, guest conversation turn/history, guest cart CRUD, and guest
 pending/order-by-ID reads. Confirmation remains a `POST /api/v1/messages` turn;
 there is no confirmation endpoint. The customer web app renders the restaurant
-and menu landing page, a text-only waiter chat, the cart, and order status over the
-same routes. CORS, rate limiting, and any separate confirmation path arrive in
-later approved milestones.
+and menu landing page, a text-only waiter chat, the cart, and order status over
+the same routes. CORS, origin/CSRF enforcement, rate limiting, and any separate
+confirmation path arrive in later approved milestones; they are tracked in
+Milestone 1G.
 
 Dependency direction:
 
@@ -606,8 +432,9 @@ Rules:
 - Database access is application infrastructure. Do not read `process.env` or
   create Prisma clients outside `src/config/env.ts`, `src/db/client.ts`, and
   `prisma7.config.ts`.
-- `src/composition.ts` builds the shared graph; `src/index.ts` and
-  `src/telegram/main.ts` are the only entry points that start an interface.
+- `src/composition.ts` builds the shared graph; `src/index.ts`,
+  `src/telegram/main.ts`, `src/http/main.ts`, and `src/knowledge-ingest.ts` are
+  the only entry points that start an interface or run the management command.
 - `src/telegram/` must not import `src/cli`; every interface calls the same runner
   and services.
 - `src/http/` (read-only data, guest session, conversation, cart, and order-read
@@ -626,7 +453,9 @@ Rules:
   never tool payloads or internal identifiers. Cart reads and order reads must not
   create a session, and cart mutations may only use the create-or-get session
   policy. Order DTOs must omit the session ID, cart fingerprint, and every
-  confirmation identifier. CORS and rate limiting arrive later.
+  confirmation identifier. Every `/api/*` response carries `Cache-Control:
+  no-store`, `Vary: Cookie`, and `X-Content-Type-Options: nosniff`. Explicit
+  origin/CSRF enforcement, CORS, and rate limiting arrive in Milestone 1G.
 - `apps/customer-web` is implemented for menu browsing, text chat, the cart, and
   order status. It must import shared DTO types only from `packages/contracts`. It
   must not import `src/`, Prisma, the AI SDK, or the agent, and it must never
@@ -758,10 +587,12 @@ multi-agent frameworks to the MVP.
   safe errors, and the guest session lifecycle: cookie signing and attributes,
   missing/malformed/tampered/expired cookie rejection, guest isolation, resume,
   reset, client-supplied identity rejection, and PostgreSQL `webGuestId`
-  persistence with a duplicate-identity race. The guest-enabled chat/cart/order
-  API still needs integration tests for per-session turn serialization, foreign
-  identifiers, rate limits, and origin rejection, using an injected runner and
-  mock model rather than a live provider.
+  persistence with a duplicate-identity race. Guest-enabled chat/cart/order tests
+  cover per-session turn serialization and foreign identifiers with an injected
+  runner and mock model. Rate-limit and origin-rejection tests are still required
+  and belong to Milestone 1G. Every `/api/*` route must keep its private response
+  headers under test (`Cache-Control: no-store`, `Vary: Cookie`,
+  `X-Content-Type-Options: nosniff`), including on rejected requests.
 - The customer web app has its own Vitest + jsdom setup under
   `apps/customer-web/tests/`. It covers integer-poisha money formatting,
   opening-hours grouping and open/closed evaluation, timestamp formatting, strict
@@ -771,10 +602,12 @@ multi-agent frameworks to the MVP.
   `src/`, Prisma, the AI SDK, or a non-contracts `@tablemate/*` package, never uses
   `NEXT_PUBLIC_*`, reads `process.env` only in `lib/api/base-url.ts`, and keeps
   client components away from server API modules. A configuration test proves the
-  `/api` proxy rewrites to the configured backend. Tests must not require a live
-  Gemini key, a real browser, a live API, or a database in `npm test`, must not
-  import Prisma or `src/`, and must assert that API and agent text is rendered as
-  text, never injected as HTML. The web chat has adapter and shell tests for
+  `/api` proxy rewrites to the configured backend, that `X-Powered-By` is disabled,
+  and that the baseline browser headers are set without a CSP. Tests must not
+  require a live Gemini key, a real browser, a live API, or a database in
+  `npm test`, must not import Prisma or `src/`, and must assert that API and agent
+  text is rendered as text, never injected as HTML. The web chat has adapter and
+  shell tests for
   session bootstrap, history hydration, send/pending/error paths, the
   duplicate-submit guard, reset confirmation, refresh continuity, and malicious
   text. The cart has adapter and view tests for contract-validated reads and
@@ -1009,12 +842,33 @@ These rules are mandatory:
   restaurant ID, price, total, discount, confirmation token, or authorization
   field from the client.
 - Enforce origin/CSRF checks for state-changing HTTP requests and rate-limit turns
-  per guest and per client IP. Bound request body size and turn length.
+  per guest and per client IP. Bound request body size and turn length. Explicit
+  origin/`Sec-Fetch-Site` enforcement and per-guest/per-IP rate limits are
+  Milestone 1G and are mandatory before the chat API is exposed publicly; today
+  the mitigations are `SameSite=Lax`, JSON-only bodies, strict DTOs, bounded body
+  and turn length, and `maxTurns`.
+- Send private cache directives on cookie-derived responses: every `/api/*`
+  response carries `Cache-Control: no-store`, `Vary: Cookie`, and
+  `X-Content-Type-Options: nosniff`. Do not remove these headers or add a shared
+  cache in front of the API (ADR-049).
+- Keep the customer web app's baseline browser headers (`X-Frame-Options`,
+  `Referrer-Policy`, `X-Content-Type-Options`) and `poweredByHeader: false`.
+  Adding a strict Content-Security-Policy is a separate approved change.
+- Bound request *receipt*, not handler duration. Fastify's `connectionTimeout`
+  becomes a `server.setTimeout` socket-inactivity timer that also fires while a
+  slow handler is working, so do not re-enable it without breaking long chat
+  turns; `requestTimeout` plus `keepAliveTimeout` are the supported bounds.
+- Restrict any user-visible URL to `http`/`https` at the contract boundary; never
+  render a `javascript:` or `data:` link.
+- Redact cookie-bearing log keys as well as tokens, secrets, passwords, and
+  authorization headers.
 - Render agent output as text in the web app; never inject it as HTML. A foreign
   order, draft, or session identifier must behave as not found.
 - Keep the HTTP API a single long-lived process. Business state is in memory, so
   serverless or horizontally scaled deployment is prohibited by ADR-008/ADR-029
-  without a new decision.
+  without a new decision. Order snapshots and resolved approval records are never
+  evicted today; a session reset clears the cart and conversation only. Any
+  retention sweep must be designed and approved separately.
 - Load `DATABASE_URL` from the environment and validate it at startup. Never
   print, log, or commit connection strings. Use parameterized Prisma queries;
   raw SQL is allowed only for the session-row lock, ingestion row locks, and the
@@ -1076,83 +930,39 @@ If any item is missing, the task is not done.
 
 ## 12. Commands and environment
 
-Current verified local environment:
+`README.md` owns the canonical script and environment-variable tables, and
+`.env.example` is the authoritative variable list. Read them instead of relying
+on a copy here.
 
-- Node.js `v22.23.1`
-- npm `10.9.8`
-- `ai` `7.0.179` and `@ai-sdk/google` `4.0.124` installed
-- `grammy` `1.48.0` installed
-- Prisma `7.10.1` with `@prisma/client` `7.10.1`, `@prisma/adapter-pg` `7.10.1`,
-  `pg` `8.23.1`, and `@types/pg` `8.23.1` installed
-- Zod `4.6.7` installed
-- TypeScript `7.0.2` installed
-- Vitest `5.1.1` installed
-- PostgreSQL 16+ with the pgvector extension installable; application and `_test`
-  databases required
-
-Implemented scripts:
+Mandatory before claiming completion:
 
 ```bash
-npm run dev          # tsx src/index.ts (terminal)
-npm run dev:telegram # tsx src/telegram/main.ts (Telegram long polling)
-npm run dev:api      # build contracts, then tsx src/http/main.ts (HTTP API)
-npm run dev:web      # next dev: customer web app on http://localhost:3000
-npm run api          # node dist/http/main.js (built API)
-npm run build        # build contracts + prisma generate + tsc -p tsconfig.build.json
-npm run build:contracts # compile @tablemate/contracts to its dist/
-npm run build:web    # build contracts, then next build for the customer web app
-npm run start        # node dist/index.js (terminal)
-npm run telegram     # node dist/telegram/main.js (Telegram)
-npm run typecheck    # build/typecheck contracts + prisma generate + tsc --noEmit + web typecheck
-npm test             # build contracts + vitest run + contracts tests + web tests (requires TEST_DATABASE_URL)
-npm run test:contracts # run the contracts workspace tests only
-npm run test:web     # build contracts, then run the customer web app tests only
-npm run typecheck:web # build contracts, then type-check the customer web app only
-npm run test:watch   # build contracts once, then vitest
-npm run test:db      # build contracts, then vitest run tests/integration/db
-npm run check        # typecheck + test
-npm run db:generate  # prisma generate
-npm run db:migrate   # prisma migrate dev
-npm run db:migrate:deploy # prisma migrate deploy
-npm run db:seed      # prisma db seed (upserts demo knowledge data)
-npm run knowledge:ingest -- <restaurantId> [documentId] [--force]
-                     # chunk, embed, and activate published documents
-npm run eval:rag -- --dry-run  # validate the evaluation dataset; no provider calls
-npm run eval:rag -- --allow-live [--agent] [--judge] [--limit n]
-                     # opt-in live retrieval/agent evaluation (paid calls)
+npm run typecheck
+npm test                 # requires TEST_DATABASE_URL
 ```
 
-Environment variables (documented in `.env.example`):
+Also required when the change touches that layer:
 
 ```bash
-GOOGLE_GENERATIVE_AI_API_KEY=... # required; never commit
-GEMINI_MODEL=gemini-3.5-flash-lite # required; model identifier is configurable
-EMBEDDING_MODEL=gemini-embedding-001 # optional; vector column is fixed at 1536 dimensions
-EMBEDDING_MAX_RETRIES=2      # optional; 0-5, SDK retries per embedding batch
-EMBEDDING_TIMEOUT_MS=60000   # optional; one batch request timeout
-DATABASE_URL=postgresql://... # required; never commit or print
-API_PORT=3001                # optional; HTTP API listener port, defaults to 3001
-API_BASE_URL=http://127.0.0.1:3001 # web only; server-side /api proxy target; never public
-NODE_ENV=development         # optional; development | test | production; production adds Secure cookies
-RESTAURANT_ID=tablemate_bistro # optional; trusted knowledge tenant for agent retrieval and the API restaurant route
-WEB_SESSION_SECRET=...       # HTTP API only; >=32 characters; signs the guest cookie; never commit
-TEST_DATABASE_URL=postgresql://... # tests only; database name must end in _test
-TELEGRAM_BOT_TOKEN=...       # optional; required only by the Telegram interface
-LOG_LEVEL=info               # debug | info | warn | error
+npm run test:contracts   # packages/contracts
+npm run test:web         # apps/customer-web (Vitest + jsdom)
+npm run typecheck:web
+npm run build
+npm run build:web
+npm run eval:rag -- --dry-run   # evaluation or retrieval changes
 ```
 
-These scripts and variables are implemented and verified as of the Milestone 2C
-customer web cart and order experience (2026-12-15). Live evaluation reuses
-`DATABASE_URL`,
-`GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL`, and `EMBEDDING_MODEL`; it adds no
-new variable or dependency. Do not add scripts, dependencies, or coverage tooling
-without approval.
+Hard constraints:
 
-Later web-channel milestones will add `WEB_ORIGIN` (or confirmed equivalent) and
-CORS/rate-limiting configuration. The web app uses a server-only `API_BASE_URL`
-and a same-origin `/api` proxy (ADR-046); it does not use a public
-`NEXT_PUBLIC_API_BASE_URL`. That earlier planned name is superseded. Do not add
-`WEB_ORIGIN` to `.env.example`, scripts, or source until its milestone.
+- `npm test` requires `TEST_DATABASE_URL` pointing at a database whose name ends
+  in `_test`. Never run destructive tests against `DATABASE_URL`.
+- Never read, print, or commit the local `.env`. Load provider and database
+  credentials from the environment only.
+- Do not add scripts, dependencies, coverage tooling, or environment variables
+  without approval. `WEB_ORIGIN` (or an equivalent CORS/rate-limit variable) is
+  reserved for Milestone 1G and must not be added early.
+- Live evaluation and live model calls are opt-in (`--allow-live`) and never part
+  of `npm test`.
 
 ---
 

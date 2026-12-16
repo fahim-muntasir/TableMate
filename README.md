@@ -10,14 +10,15 @@ order views; confirmation itself stays in the chat.
 
 ## Development status
 
-**Milestones 01–13 and 17–19 are implemented, customer conversation sessions and
-message history are persisted in PostgreSQL through Prisma, the multi-restaurant
-knowledge management base is implemented, published documents can be ingested
-into pgvector, and retrieval plus answers can be evaluated repeatably:** the
-Gemini-backed TableMate waiter has session-scoped conversation history,
-deterministic cart and order services, session-bound tools, an application-owned
-order approval flow, an interactive terminal experience, a Telegram long-polling
-adapter with per-user sessions, and end-to-end MVP integration coverage.
+**Milestones 01–19 are implemented** (01–13, 14–16 persistence and knowledge,
+and 17–19 retrieval and evaluation). Customer conversation sessions and message
+history are persisted in PostgreSQL through Prisma, the multi-restaurant knowledge
+management base is implemented, published documents can be ingested into pgvector,
+and retrieval plus answers can be evaluated repeatably. The Gemini-backed TableMate
+waiter has session-scoped conversation history, deterministic cart and order
+services, session-bound tools, an application-owned order approval flow, an
+interactive terminal experience, a Telegram long-polling adapter with per-user
+sessions, and end-to-end MVP integration coverage.
 Restaurant profiles, categories, documents, ingestion state, and embedded chunks
 are stored in PostgreSQL with tenant isolation and a repeatable seed. A
 restaurant-scoped semantic retrieval service over those vectors is exposed to the
@@ -27,8 +28,8 @@ retrieval and grounded-answer quality with a versioned dataset, deterministic
 checks, and comparable reports. Cart, draft, approval, and order state remain in
 memory. Payment processing is not implemented.
 
-A customer-facing web app over an HTTP API is implemented for menu browsing and
-text chat. Milestones 1A
+A customer-facing web app over an HTTP API is implemented for menu browsing,
+text chat, the cart, and order status. Milestones 1A
 (documentation and ADRs), 1B (npm workspaces, `packages/contracts`, and a
 Fastify API foundation), 1C (signed-cookie guest identity and server-side session
 management), 1D (guest conversation turn and text-only history endpoints), and 1E
@@ -42,9 +43,10 @@ conversation API and renders the server-backed history, and a `/cart` page plus
 `/orders/[orderId]` page show backend quantities, prices, totals, pending-order
 state, and confirmed or cancelled status through a same-origin server-side proxy
 with loading, empty, pending, stale-draft, and safe error states. Confirmation
-remains a `yes`/`no` chat turn. CORS and rate limiting are not implemented. The
-remaining work is tracked as Milestones 1F–1G in
-`docs/IMPLEMENTATION_PLAN.md`, with decisions in ADR-035–ADR-048.
+remains a `yes`/`no` chat turn. Milestone 2D adds a security and documentation
+audit with baseline response hardening. CORS, origin/CSRF validation, and rate
+limiting remain Milestone 1G work. The remaining work is tracked in
+`docs/IMPLEMENTATION_PLAN.md`, with decisions in ADR-035–ADR-049.
 
 Implemented; automated test coverage is in place:
 
@@ -349,8 +351,8 @@ and a future webhook host can call `bot.handleUpdate(update)` instead of
 guest identity, session, conversation, cart, and order-read routes are implemented
 over the HTTP API, and the customer web app renders the menu, a server-backed
 text chat, a cart view, and order status from that API. Confirmation remains a
-`yes`/`no` chat turn; CORS and rate limiting are still planned.
-See Development status.
+`yes`/`no` chat turn; CORS, origin/CSRF validation, and rate limiting remain
+Milestone 1G work. See Development status.
 
 ### HTTP API
 
@@ -387,6 +389,12 @@ provider text, SQL, connection strings, stack traces, stock counts, and internal
 profile IDs never appear. The restaurant ID and port come from configuration, so
 a query string cannot select another tenant. `API_PORT` defaults to `3001` and
 the listener binds `127.0.0.1`.
+
+Every `/api/*` response carries `Cache-Control: no-store`, `Vary: Cookie`, and
+`X-Content-Type-Options: nosniff` because it may depend on the guest cookie. The
+customer web app sends `X-Content-Type-Options`, `X-Frame-Options`, and
+`Referrer-Policy` headers and disables `X-Powered-By`; a strict
+Content-Security-Policy is not configured yet.
 
 The API process uses `createAppServices`, so it needs the same `.env` as the
 backend (Gemini key and `DATABASE_URL`) even though the read-only routes do not
@@ -491,7 +499,7 @@ public order ID, and only fills `yes`/`no` into the composer; a read-only
 prices or totals and exposes no confirmation identifier. Unknown pages, backend
 failures, an empty menu, an empty cart, and unexpected render errors each have a
 distinct safe state. CORS, rate limiting, and any separate confirmation endpoint
-are not part of these milestones. See ADR-046, ADR-047, and ADR-048.
+are not part of these milestones. See ADR-046, ADR-047, ADR-048, and ADR-049.
 
 ## RAG evaluation
 
@@ -535,14 +543,17 @@ by synthetic test fixtures; treat metrics as directional.
 ```text
 apps/
   customer-web/
-    app/                App Router layout, landing page, chat page, loading, error, and 404
-    components/         Header, hero, category nav, menu sections, item cards, and chat UI
-    lib/api/            Server-only base URL, contract-validated client, loader
+    app/                App Router layout, landing, chat, cart, order details, loading, error, and 404
+    components/         Restaurant, menu, chat, cart, and order render components
+    lib/api/            Server-only base URL, contract-validated client, landing loader
     lib/chat/           Browser conversation adapter and chat view-state hook
-    lib/format/         Integer money formatting and opening-hours helpers
+    lib/http/           Shared same-origin browser JSON transport
+    lib/cart/           Cart browser adapter and cart view-state hook
+    lib/orders/         Order-read adapter, order status hook, and status labels
+    lib/format/         Integer money, opening-hours, and timestamp helpers
     lib/menu/           Category grouping and display labels
     lib/web-api-error.ts Shared safe API error type
-    tests/              jsdom component, chat, API client, boundary, and proxy tests
+    tests/              jsdom landing, menu, chat, cart, order, adapter, boundary, and proxy tests
 packages/
   contracts/          Shared HTTP envelope and DTO Zod schemas (compiled to dist/)
 src/
@@ -633,20 +644,22 @@ tests/
   helpers/            In-memory repository doubles and test database guard
   unit/config/        Configuration tests
   unit/contracts/     Contract/domain drift tests
-  unit/http/          HTTP adapter boundary tests
+  unit/http/          HTTP adapter boundary, cookie, turn-serializer, and order-DTO tests
   unit/data/          Mock menu tests
   unit/domain/        Domain validation and error tests
   unit/logging/       Logger tests
   unit/services/      Service, ingestion, and retrieval orchestration tests
   unit/embeddings/    Gemini embedding adapter tests with mock models
   unit/session/       Conversation-session isolation tests
+  unit/agent/         Agent instruction, runner, and waiter-agent tests
   unit/agent/tools/   Tool contract and envelope tests
   unit/telegram/      Telegram registry, handler, and bot adapter tests
   cli/                CLI rendering and REPL tests
   integration/agent/  Mock-model tool execution tests
   integration/cli/    Mock-model customer workflows through the REPL
   integration/db/     PostgreSQL persistence, knowledge, ingestion, retrieval, seed, concurrency, and failure tests
-  integration/http/   In-process Fastify envelope, menu, restaurant, error, session, message, cart, and order tests
+  integration/http/   In-process Fastify envelope, menu, restaurant, error, session, message, cart, order, and header tests
+  integration/mvp/    Deterministic full-MVP scenario tests
   integration/telegram/ Mock-model Telegram continuity and isolation tests
   evaluation/         Deterministic dataset, metric, answer-check, report, and CLI tests
 ```
@@ -654,11 +667,27 @@ tests/
 `src/generated/prisma` is generated by `prisma generate` and is gitignored. Do
 not edit it by hand.
 
-Planned and approved but not yet implemented: the web cart, order, and
-confirmation views, CORS, and rate limiting. The customer web menu foundation and
-text chat, guest identity, session management, conversation turn/history, cart
-CRUD, and order reads over the HTTP API are implemented. See
-`docs/ARCHITECTURE.md` and ADR-035–ADR-047 in `docs/TECHNICAL_DECISIONS.md`.
+Planned and approved but not yet implemented: CORS, origin/CSRF validation, and
+rate limiting (Milestone 1G). Everything else described above is implemented,
+including the customer web menu, text chat, cart, order status, guest identity,
+session management, conversation turn/history, cart CRUD, and order reads over
+the HTTP API. See `docs/ARCHITECTURE.md` and ADR-035–ADR-049 in
+`docs/TECHNICAL_DECISIONS.md`.
+
+## Known limitations
+
+- CORS, explicit origin/CSRF validation, and per-guest/per-IP rate limiting are
+  not implemented; they are Milestone 1G work and must be completed before the
+  chat API is exposed publicly.
+- Cart, draft, approval, and order state lives in process memory. A session reset
+  clears the cart and conversation, but order snapshots and resolved approval
+  records are retained until the process exits; there is no retention sweep yet.
+- A guest is identified by a 30-day signed cookie and there is no logout or
+  account recovery. Stored conversation rows remain until the session is reset
+  or deleted by an operator.
+- The API is a single long-lived stateful process. It must not be deployed to a
+  serverless or horizontally scaled platform without a new decision
+  (ADR-008, ADR-029).
 
 ## Documentation
 

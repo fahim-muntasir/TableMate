@@ -1,7 +1,7 @@
 # TableMate — Implementation Plan
 
-**Status:** Approved. Milestones 05–13 and 17–19 are implemented, including the
-Gemini provider, order approval workflow, interactive terminal, Telegram adapter,
+**Status:** Approved. Milestones 01–19 are implemented, including the Gemini
+provider, order approval workflow, interactive terminal, Telegram adapter,
 PostgreSQL persistence, multi-restaurant knowledge management, ingestion,
 restaurant-scoped semantic retrieval, the agent knowledge tool, and the RAG
 evaluation harness. Milestones 1A (documentation and ADRs), 1B (workspaces,
@@ -11,10 +11,13 @@ implemented. Milestone 2A implements the first slice of Milestone 1F: the Next.j
 customer web app's restaurant and menu landing page. Milestone 2B implements the
 customer web text chat view over the existing conversation API. Milestone 2C
 implements the customer web cart, pending-order panel, and read-only order details
-view. Confirmation remains a conversation turn. CORS and rate limiting
-(Milestone 1G) are not implemented. Historical tasks below describe the original
-plan and may be superseded by approved milestone decisions.
-**Version:** 2.2
+view. Milestone 2D completes a security and documentation audit with baseline
+transport hardening. Confirmation remains a conversation turn. Explicit
+origin/CSRF validation, CORS, and rate limiting (Milestone 1G) are not
+implemented and are required before public exposure of the chat API. Historical
+tasks below describe the original plan and may be superseded by approved
+milestone decisions.
+**Version:** 2.3
 **Date:** 2026-12-15
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
@@ -934,10 +937,26 @@ Run before claiming a phase complete:
 npm run build
 ```
 
+Run the channel-specific suites when the change touches those layers:
+
+```bash
+npm run test:contracts
+npm run test:web
+npm run typecheck:web
+npm run build:web
+```
+
 Run a focused test while developing:
 
 ```bash
-npx vitest run tests/unit/services/cart.service.add.test.ts
+npx vitest run tests/unit/services/cart.service.test.ts
+```
+
+Run the evaluation dataset check when the change touches retrieval or the
+evaluation plane:
+
+```bash
+npm run eval:rag -- --dry-run
 ```
 
 Report the exact commands and their outcomes.
@@ -957,13 +976,11 @@ The implementation plan is complete when:
 
 ---
 
-## 16. Recommended next task
+## 16. Recommended next task (historical)
 
-**T1.2 — Money helpers.**
-
-Phase 0 is complete, and the Phase 1 domain model, error taxonomy, mock menu,
-and menu service are implemented. T1.2 is the remaining deterministic-core
-prerequisite before Phase 2. Do not start it without human approval.
+**Superseded.** This section originally pointed at the Phase 1 money-helper task
+before Phase 2. Every Phase 0–5 task is now implemented, so it has no remaining
+work. The current recommendation is in section 33 (Recommended next milestone).
 
 ---
 
@@ -1656,6 +1673,13 @@ Deliberately out of scope: accounts, streaming, tenant picker, and payments.
 - Add the web steps to the manual verification script.
 - Document the single-instance deployment constraint (ADR-008, ADR-029).
 
+**Carried over from Milestone 2D (must not be dropped):**
+
+- S-1: per-guest and per-IP rate limiting plus a bounded chat-turn queue.
+- S-4: explicit `Origin` and `Sec-Fetch-Site` validation for state-changing
+  requests, using a configured web origin (`WEB_ORIGIN`).
+- Both are required before the chat API is exposed publicly.
+
 **Acceptance criteria:**
 
 - Rate limits and origin rejection are covered by tests.
@@ -1668,13 +1692,59 @@ multi-tenant web support.
 
 ---
 
-## 33. Recommended next milestone
+## 33. Milestone 2D — Security and documentation audit
 
-Implement Milestone 1G hardening (CORS, origin/CSRF checks, rate limits, and
-bounded bodies) on top of the implemented menu, chat, cart, and order views. Use
-the HTTP contract to grow the web app incrementally without moving business rules
-into the client. Independently, use live evaluation results to decide whether
-reranking, query rewriting, or a freshness/date filter is justified before
-expanding knowledge usage. Then consider a per-customer restaurant binding so the
-single process can serve more than one tenant. Payment processing remains
-separately gated.
+**Status:** Implemented. Audit-only for product behavior; no customer-facing
+feature, dependency, schema, or business-rule change.
+
+**Goal:** Verify the security and architecture boundaries of the shipped HTTP and
+web integration, correct the documentation, and apply low-risk transport
+hardening without pulling Milestone 1G forward.
+
+**Security changes (ADR-049):**
+
+- `/api/*` responses send `Cache-Control: no-store`, `Vary: Cookie`, and
+  `X-Content-Type-Options: nosniff`.
+- The Fastify listener bounds how long a client may take to send a request
+  (`requestTimeout` 120 s) while leaving handler duration uncapped for long chat
+  turns. `connectionTimeout` is deliberately not set, because Fastify applies it
+  as a socket-inactivity timer that also interrupts a slow handler.
+- The Next.js app disables `X-Powered-By` and sends `nosniff`, `X-Frame-Options`,
+  and `Referrer-Policy`. A strict CSP is not introduced.
+- The restaurant `website` contract accepts only `http`/`https`.
+- The logger redacts cookie-bearing keys.
+- Regression tests cover each control.
+
+**Documentation changes:** the eight documents were audited, corrected, and
+de-duplicated without removing security, confirmation, testing, or product rules.
+`README.md` now owns onboarding and the environment/script tables,
+`docs/ARCHITECTURE.md` owns the canonical directory tree, and this plan owns the
+milestone ledger.
+
+**Acceptance criteria:**
+
+- `npm run typecheck`, `npm test`, `npm run test:contracts`, `npm run test:web`,
+  `npm run typecheck:web`, `npm run build`, `npm run build:web`, and
+  `npm run eval:rag -- --dry-run` pass.
+- Every documented path, command, and environment variable exists and matches the
+  code.
+- The remaining risks (rate limiting, origin checks, memory retention, guest data
+  lifetime) are documented and assigned.
+
+Deliberately out of scope: rate limiting, origin/CSRF enforcement, retention
+sweeps, a strict CSP, new dependencies, and schema changes.
+
+---
+
+## 34. Recommended next milestone
+
+Implement Milestone 1G hardening (explicit origin/`Sec-Fetch-Site` validation,
+per-guest and per-IP rate limits, a bounded chat queue, and CORS policy) on top of
+the implemented menu, chat, cart, and order views. These controls are required
+before the chat API is exposed publicly. Use the HTTP contract to grow the web app
+incrementally without moving business rules into the client. Independently, use
+live evaluation results to decide whether reranking, query rewriting, or a
+freshness/date filter is justified before expanding knowledge usage. Then consider
+a per-customer restaurant binding so the single process can serve more than one
+tenant, and a retention policy for in-memory orders and guest data. Payment
+processing remains separately gated.

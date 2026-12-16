@@ -2,7 +2,7 @@
   "name": "tablemate-agent",
   "version": "1.0.0",
   "private": true,
-  "description": "AI restaurant waiter for a single restaurant, available in the terminal and on Telegram.",
+  "description": "AI restaurant waiter for a single restaurant, available in the terminal, on Telegram, and through a Next.js customer web app.",
   "type": "module",
   "main": "dist/index.js",
   "workspaces": [

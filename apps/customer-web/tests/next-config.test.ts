@@ -50,4 +50,32 @@ describe('next.config', () => {
 
     await expect(readRewrites()).rejects.toBeInstanceOf(WebConfigError);
   });
+
+  it('does not advertise the framework', async () => {
+    const config = (await import('../next.config')).default;
+
+    expect(config.poweredByHeader).toBe(false);
+  });
+
+  it('sets baseline browser protections without a CSP', async () => {
+    const config = (await import('../next.config')).default;
+    const headers = config.headers;
+
+    if (typeof headers !== 'function') {
+      throw new Error('next.config.ts must define a headers function');
+    }
+
+    const rules = await headers();
+    const applied = rules.flatMap((rule) => rule.headers);
+
+    expect(rules[0]?.source).toBe('/:path*');
+    expect(applied).toEqual([
+      { key: 'X-Content-Type-Options', value: 'nosniff' },
+      { key: 'X-Frame-Options', value: 'DENY' },
+      { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+    ]);
+    expect(applied.map((header) => header.key)).not.toContain(
+      'Content-Security-Policy',
+    );
+  });
 });

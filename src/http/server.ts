@@ -103,7 +103,32 @@ function toRestaurantData(profile: RestaurantProfile): RestaurantData {
  * services; no business rule or persistence access lives here.
  */
 export function createHttpServer(deps: HttpDependencies): FastifyInstance {
-  const app = fastify({ logger: false, bodyLimit: 16 * 1024 });
+  const app = fastify({
+    logger: false,
+    bodyLimit: 16 * 1024,
+    // Bound how long a client may take to send the whole request. Handler
+    // duration stays uncapped because one chat turn may wait on several model
+    // and tool steps. `connectionTimeout` is deliberately left at its default:
+    // Fastify maps it to `server.setTimeout`, a socket-inactivity timer that
+    // also fires while a slow handler is still working, which would truncate a
+    // long turn. Idle keep-alive sockets stay bounded by `keepAliveTimeout`.
+    requestTimeout: 120_000,
+  });
+
+  /**
+   * Every API response may depend on the guest cookie. Private cache directives
+   * keep an intermediary from replaying one guest's cart, history, or order to
+   * another; `nosniff` keeps a browser from reinterpreting a JSON body.
+   */
+  app.addHook('onSend', async (request, reply, payload) => {
+    if (request.url.startsWith('/api/')) {
+      reply.header('cache-control', 'no-store');
+      reply.header('vary', 'cookie');
+      reply.header('x-content-type-options', 'nosniff');
+    }
+
+    return payload;
+  });
 
   app.get('/health', async () =>
     envelope(

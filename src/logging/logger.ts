@@ -35,8 +35,10 @@ const REDACTED = '[REDACTED]';
 const CIRCULAR = '[Circular]';
 const TRUNCATED = '[Truncated]';
 const DEFAULT_MAX_DEPTH = 6;
+// `cookie`/`set-cookie` are included so a future header dump cannot print the
+// signed guest token at the default log level.
 const SENSITIVE_KEY_PATTERN =
-  /(api[_-]?key|apikey|authorization|token|secret|password)/i;
+  /(api[_-]?key|apikey|authorization|token|secret|password|cookie)/i;
 
 function sanitize(
   value: unknown,

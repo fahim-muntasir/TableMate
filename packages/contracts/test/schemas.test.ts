@@ -171,6 +171,25 @@ describe('restaurant contract', () => {
       }),
     ).toThrow();
   });
+
+  it('accepts only HTTP and HTTPS website links', () => {
+    expect(
+      restaurantDataSchema.parse({
+        ...restaurant,
+        website: 'http://tablematebistro.example',
+      }).website,
+    ).toBe('http://tablematebistro.example');
+
+    for (const website of [
+      'javascript:alert(1)',
+      'data:text/html,hi',
+      'mailto:hello@tablematebistro.example',
+    ]) {
+      expect(() =>
+        restaurantDataSchema.parse({ ...restaurant, website }),
+      ).toThrow();
+    }
+  });
 });
 
 describe('session contract', () => {

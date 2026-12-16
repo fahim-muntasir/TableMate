@@ -94,6 +94,24 @@ describe('createLogger', () => {
     expect(lines[0]).not.toContain('hunter2');
   });
 
+  it('redacts cookie headers so the guest token never reaches the log', () => {
+    const { lines, logger } = capture();
+
+    logger.info('http.headers', {
+      cookie: 'tm_guest=v1.guest_abc.1700000000.signature',
+      headers: { 'set-cookie': 'tm_guest=v1.guest_abc.1700000000.signature' },
+      'Set-Cookie': 'tm_guest=v1.guest_abc.1700000000.signature',
+    });
+
+    const record = parseRecord(lines[0]);
+    expect(record['fields']).toEqual({
+      cookie: '[REDACTED]',
+      headers: { 'set-cookie': '[REDACTED]' },
+      'Set-Cookie': '[REDACTED]',
+    });
+    expect(lines[0]).not.toContain('guest_abc');
+  });
+
   it('merges child context into every record', () => {
     const { lines, logger } = capture();
     const child = logger.child({ sessionId: 'sess_test', turnId: 'turn_1' });

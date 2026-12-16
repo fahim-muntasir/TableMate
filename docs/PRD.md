@@ -1,6 +1,6 @@
 # TableMate — Product Requirements Document (PRD)
 
-**Status:** Approved scope; Milestones 01–13 and 17–19 implemented, with
+**Status:** Approved scope; Milestones 01–19 implemented, with
 deterministic menu, cart, order, approval, CLI, Telegram adapter, full MVP
 integration coverage, PostgreSQL conversation persistence, the multi-restaurant
 knowledge management base, RAG ingestion, a restaurant-scoped semantic retrieval
@@ -13,12 +13,13 @@ order-read endpoints. Milestone 2A adds the initial Next.js customer web app: a
 mobile-first restaurant and menu landing page rendered from the HTTP API.
 Milestone 2B adds its text-only waiter chat over the existing conversation
 endpoints. Milestone 2C adds the customer cart, pending-order panel, and read-only
-order details view over the existing cart and order-read endpoints. Confirmation
-remains a `yes`/`no` chat turn; CORS, rate limiting, and any separate confirmation
-endpoint remain approved but unimplemented (2026-12-15 scope update; see FR-15,
-FR-16, and the milestones in `docs/IMPLEMENTATION_PLAN.md`). Payment processing
-remains out of scope.
-**Version:** 1.15
+order details view over the existing cart and order-read endpoints. Milestone 2D
+adds a security and documentation audit with baseline response hardening; it does
+not change customer-facing behavior. Confirmation remains a `yes`/`no` chat turn;
+explicit origin/CSRF validation, CORS, and rate limiting remain approved but
+unimplemented (2026-12-15 scope update; see FR-15, FR-16, and the milestones in
+`docs/IMPLEMENTATION_PLAN.md`). Payment processing remains out of scope.
+**Version:** 1.16
 **Date:** 2026-12-15
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
@@ -78,8 +79,8 @@ verifiable, reproducible, and enforced by code.
 
 ### 3.1 Primary user — restaurant customer
 
-A customer sitting at a table (simulated in a terminal or, once implemented, a
-web app) who wants to:
+A customer sitting at a table (simulated in a terminal, on Telegram, or in the
+customer web app) who wants to:
 
 - understand what is available,
 - find food that matches preferences and restrictions,
@@ -984,8 +985,8 @@ Any future extension requires a new decision record and explicit approval.
 
 For this learning project, success is measured by:
 
-- SM-01: All acceptance criteria demonstrated in a manual interface run (terminal,
-  and the web app once implemented).
+- SM-01: All acceptance criteria demonstrated in a manual interface run (terminal
+  and the customer web app).
 - SM-02: All non-live tests and type checks pass.
 - SM-03: Zero unauthorized or duplicate orders in the security test suite.
 - SM-04: Every price, total, and availability statement traceable to a backend

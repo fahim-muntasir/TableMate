@@ -1,6 +1,6 @@
 # TableMate — Technical Decisions
 
-**Status:** Milestones 05–13 and 17–19 implemented plus PostgreSQL conversation
+**Status:** Milestones 01–19 implemented plus PostgreSQL conversation
 persistence, restaurant knowledge, ingestion, retrieval, the agent knowledge tool,
 and the RAG evaluation harness. Milestone 1B implements the workspace, contracts,
 and HTTP foundation; Milestone 1C implements signed-cookie guest identity and
@@ -8,11 +8,12 @@ server-side session create/get/reset; Milestone 1D implements conversation
 turn/history; Milestone 1E implements cart CRUD and order reads; Milestone 2A
 implements the initial Next.js customer web menu landing page; Milestone 2B
 implements the text-only waiter chat view; Milestone 2C implements the customer
-cart, pending-order panel, and read-only order details view. Confirmation remains a
-`yes`/`no` chat turn; CORS, rate limiting, and any separate confirmation endpoint
-remain unimplemented (ADR-035–ADR-048). Individual ADR statuses are listed in the
-decision index.
-**Version:** 2.3
+cart, pending-order panel, and read-only order details view; Milestone 2D adds
+baseline transport hardening and a documentation audit. Confirmation remains a
+`yes`/`no` chat turn. Explicit origin/CSRF validation and rate limiting remain
+Milestone 1G and are required before public exposure (ADR-035–ADR-049). Individual
+ADR statuses are listed in the decision index.
+**Version:** 2.4
 **Date:** 2026-12-15
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -89,6 +90,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-046 | Customer web menu foundation: server-rendered Next.js, contract-validated API client, same-origin proxy, Tailwind CSS | Implemented (2A) |
 | ADR-047 | Customer web text chat: dedicated route, server-backed history, existing session/reset endpoints, plain-text rendering, one-turn guard | Implemented (2B) |
 | ADR-048 | Customer web cart and order experience: backend-only pending state, chat confirmation, read-only order details, shared browser transport | Implemented (2C) |
+| ADR-049 | Baseline transport hardening: private API cache headers, bounded request-receive timeout, restricted link protocols, cookie-aware redaction, web response headers | Implemented (2D) |
 
 ---
 
@@ -1536,8 +1538,9 @@ existing root scripts. A build graph, remote cache, or daemon is not justified.
 initially for read-only health, restaurant, and menu routes. Guest identity,
 session management, conversation turn/history, and cart/order-read routes are
 implemented (ADRs 040, 044, and 045), and the customer web menu landing page,
-text chat, cart, and order views consume them (ADR-046, ADR-047, ADR-048); CORS,
-rate limiting, and any separate confirmation endpoint remain planned.
+text chat, cart, and order views consume them (ADR-046, ADR-047, ADR-048). Baseline
+response hardening is implemented in ADR-049; explicit origin/CSRF checks and rate
+limiting remain Milestone 1G, and there is no separate confirmation endpoint.
 
 **Context.** The web app needs an HTTP API over the existing runner and services.
 The backend had no HTTP layer before this milestone.
@@ -2099,3 +2102,82 @@ model-callable or client-callable confirmation path may exist.
 - Rate limiting, origin/CSRF checks, and CORS remain Milestone 1G work; the
   same-origin proxy is not a substitute for them.
 - Payments, receipts, order history lists, and staff views remain out of scope.
+
+---
+
+## 55. ADR-049 — Baseline transport hardening: private API cache headers, bounded request-receive timeout, restricted link protocols, cookie-aware redaction, web response headers
+
+**Status.** Implemented in Milestone 2D (2026-12-15). The human owner approved Pack
+S1 only and explicitly deferred rate limiting, origin/CSRF enforcement, and
+retention sweeps to their own milestones.
+
+**Context.** Milestone 2D audited the security and architecture boundaries of the
+shipped HTTP and web integration. The audit found no boundary violation: the HTTP
+adapter delegates to services, the frontend imports only `@tablemate/contracts`,
+prices and totals are backend-owned, guest identity comes from a signed cookie, and
+confirmation stays inside the runner. It did find hardening gaps that are cheap and
+safe to close now, and two larger gaps that belong to Milestone 1G: there is no
+per-guest or per-IP rate limiting, and no explicit `Origin`/`Sec-Fetch-Site`
+validation on state-changing requests.
+
+**Decision.**
+
+- Every `/api/*` response is sent with `Cache-Control: no-store`, `Vary: Cookie`,
+  and `X-Content-Type-Options: nosniff`. Guest-scoped reads return personal data
+  behind a cookie, so no intermediary may cache or replay them, and a JSON body
+  must never be sniffed into another type. `/health` stays cache-neutral because it
+  carries no identity.
+- The Fastify listener bounds only how long a client may take to send a request
+  (`requestTimeout` 120 s, with Node's `headersTimeout` still in force). Handler
+  duration stays uncapped because one chat turn legitimately spans several model
+  and tool steps, and a handler deadline would turn slow provider calls into
+  truncated turns. Fastify's `connectionTimeout` is left at its default (disabled)
+  on purpose: it is applied through `server.setTimeout`, a socket-inactivity timer
+  that also fires while a slow handler is still working, so setting it truncates
+  exactly the turns this milestone must protect. Idle keep-alive sockets remain
+  bounded by `keepAliveTimeout`.
+- The Next.js app sets `poweredByHeader: false` and sends
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and
+  `Referrer-Policy: strict-origin-when-cross-origin` for every route. A strict
+  Content-Security-Policy is deliberately excluded: it needs nonce wiring and is a
+  separate approved change.
+- `restaurantDataSchema.website` accepts only `http`/`https` via
+  `z.url({ protocol: /^https?$/ })`. Zod's plain `z.url()` accepts `javascript:`
+  and `data:` URIs; the render helper already filtered them, but the contract must
+  not admit a scheme that could become an executable link.
+- The logger's sensitive-key pattern includes `cookie`, so a future header dump
+  cannot print the signed guest token at the default log level.
+- Regression tests cover the API headers (including on a rejected request), the
+  configured request timeout with no socket-inactivity timeout, the contract
+  protocol restriction, the logger redaction, and the Next configuration headers
+  and `poweredByHeader` flag.
+
+**Alternatives considered.**
+
+- Pulling Milestone 1G rate limiting and origin checks into 2D: rejected. Both need
+  new configuration, a bounded queue, and a 429 contract, which is a milestone of
+  its own and changes the approved sequence.
+- Adding a strict CSP now: rejected. Inline styles from Tailwind and the App Router
+  need nonce or hash wiring that cannot be verified in this change.
+- Adding a shared/in-memory response cache: rejected. Business state is already
+  in-process and cookie-scoped responses must not be cached at all.
+- Deleting a session's orders and approvals on reset: rejected for this milestone.
+  It changes a service interface shared by CLI and Telegram and belongs to a
+  designed retention policy; the limitation is documented instead.
+- Leaving `z.url()` and relying only on the render filter: rejected. Defense in
+  depth at the contract boundary is cheap and testable.
+- Bounding handler duration with a short `requestTimeout`: rejected. It would abort
+  legitimate multi-step chat turns.
+
+**Consequences.**
+
+- Intermediaries cannot serve one guest's history, cart, or order to another, and
+  browsers cannot sniff a JSON error into HTML.
+- Long chat turns survive; only slow connections and oversized bodies are cut off.
+- A restaurant profile with a non-HTTP website now fails validation at the contract
+  boundary. The seed and existing fixtures already use `https://`.
+- Order snapshots and resolved approval records still accumulate for the process
+  lifetime, and a guest cookie still lives 30 days with no logout. Both are
+  documented limitations, not fixed behavior.
+- The chat API must not be exposed publicly until Milestone 1G adds per-guest and
+  per-IP rate limits, a bounded queue, and explicit origin validation.

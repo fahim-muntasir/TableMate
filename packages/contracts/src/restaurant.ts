@@ -53,7 +53,9 @@ export const restaurantDataSchema = z.strictObject({
   country: optionalText(120),
   phone: optionalText(40),
   email: z.email().max(254).nullable(),
-  website: z.url().max(500).nullable(),
+  // Only web links are rendered as anchors, so non-HTTP schemes are rejected at
+  // the contract boundary instead of relying on each client to filter them.
+  website: z.url({ protocol: /^https?$/ }).max(500).nullable(),
   timezone: optionalText(64),
   openingHours: z
     .array(openingHoursEntrySchema)

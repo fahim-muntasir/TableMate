@@ -1,9 +1,9 @@
 # TableMate — Testing Strategy
 
-**Status:** Approved; Milestones 05–13 agent, session, cart, order approval,
-interactive CLI, Telegram, and PostgreSQL persistence tests are implemented,
-along with knowledge management, ingestion, semantic retrieval, agent
-knowledge-tool, and RAG evaluation tests. The HTTP API tests (envelope, menu,
+**Status:** Approved; Milestones 01–19 agent, session, cart, order approval,
+interactive CLI, Telegram, PostgreSQL persistence, knowledge management,
+ingestion, semantic retrieval, knowledge-tool, and RAG evaluation tests are
+implemented. The HTTP API tests (envelope, menu,
 restaurant, errors, contract drift, boundaries, guest identity/session lifecycle,
 conversation turn validation/concurrency, text-only history projection, cart CRUD
 and validation, and order reads/ownership/stale confirmation) are implemented
@@ -14,9 +14,11 @@ formatting helpers, import/environment boundaries, the Milestone 2B text chat
 reset flow, and text-only rendering), and the Milestone 2C cart and order
 experience (cart adapter and view, backend-only pending-order panel, confirmed and
 cancelled read-back, stale drafts, read-only order details, and no confirmation
-path) are implemented with Vitest and jsdom. Web-security tests (origin, rate
-limiting) are specified but not implemented.
-**Version:** 2.7
+path) are implemented with Vitest and jsdom. Milestone 2D adds response-header
+regression tests and contract, logger, and `next.config` coverage for the
+approved hardening. Web-security tests for origin and rate limiting are specified
+but not implemented; they belong to Milestone 1G.
+**Version:** 2.8
 **Date:** 2026-12-15
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -50,10 +52,10 @@ Tests assert state transitions, exact error codes, and tool call sequences.
 | Database integration | `tests/integration/db/` | PostgreSQL persistence, restart, ordering, concurrency, failure | No |
 | Tool contract | `tests/unit/agent/tools/` | Schemas, envelopes, session source | No |
 | Agent behavior | `tests/integration/agent/` | Menu-agent tool selection and response behavior | Scripted |
-| Security | `tests/security/` | Injection, isolation, bypass, leakage | Scripted |
+| Security | `tests/unit/`, `tests/integration/` | Injection, isolation, bypass, leakage (assertions live inside the owning suites; there is no separate `tests/security/` directory) | Scripted |
 | CLI | `tests/cli/` | Input handling, safe errors, cart rendering | Fake runner |
 | CLI integration | `tests/integration/cli/` | Full customer conversation, cart mutation, and order confirmation/cancellation | Scripted model |
-| HTTP integration | `tests/integration/http/` | Envelope, cookie lifecycle, guest isolation, per-session serialization, foreign identifiers, origin, rate limits | Scripted model |
+| HTTP integration | `tests/integration/http/` | Envelope, cookie lifecycle, guest isolation, per-session serialization, foreign identifiers, response headers; origin and rate-limit tests are pending Milestone 1G | Scripted model |
 | Web | `apps/customer-web` tests | Menu, chat, cart, order details; text rendering; no confirmation path; import boundaries | Fixtures or mock API |
 
 The layers are deliberately overlapping at the boundaries. For example, the
@@ -208,7 +210,7 @@ approved and installed.
 | `tests/evaluation/adapters.test.ts` | chunk mapping, call recording, failure recording, deduplication, in-memory session isolation, validation, and clearing |
 | `tests/evaluation/judge.test.ts` | structured advisory scores, safe judge failures, missing-question errors, and summaries that never treat failed calls as perfect |
 | `tests/evaluation/run.test.ts` | CLI defaults, numeric/string flags, live opt-in, help, dry-run seed validation, unknown tenant, and invalid combinations |
-| `tests/integration/http/*.test.ts` | health identity, menu list/item projection, stock-quantity exclusion, unavailable detail, invalid/unknown IDs, restaurant projection without persistence metadata, trusted tenant selection, safe 500 mapping, not-found envelopes, guest session create/resume/reset/state, cookie attributes, client-supplied-identity rejection, message validation/error mapping, per-session serialization, cross-guest concurrency, history ordering/filtering, cart CRUD and authoritative totals, invalid quantity/stock/availability/cart-limit mapping, price-tampering rejection, guest cart isolation, cart clearing on reset, pending and order-by-ID reads, ownership, missing state, stale drafts, and confirmation through the existing runner |
+| `tests/integration/http/*.test.ts` | health identity, menu list/item projection, stock-quantity exclusion, unavailable detail, invalid/unknown IDs, restaurant projection without persistence metadata, trusted tenant selection, safe 500 mapping, not-found envelopes, guest session create/resume/reset/state, cookie attributes, client-supplied-identity rejection, message validation/error mapping, per-session serialization, cross-guest concurrency, history ordering/filtering, cart CRUD and authoritative totals, invalid quantity/stock/availability/cart-limit mapping, price-tampering rejection, guest cart isolation, cart clearing on reset, pending and order-by-ID reads, ownership, missing state, stale drafts, confirmation through the existing runner, private response headers on success and rejection paths, and the configured connection/request timeouts |
 | `tests/integration/db/web-guest-identity.integration.test.ts` | nullable unique `webGuestId`, preserved one-active-session index, duplicate rejection, Telegram/web independence, concurrent first requests, unknown guest, ISO state timestamps, and reset isolation |
 | `tests/unit/http/guest-cookie.test.ts` | minted identifier format, signature round-trip, wrong secret, tampered payload/signature, malformed/duplicate cookies, expiry, clock skew, safe attributes, and invalid-identifier refusal |
 | `tests/unit/http/turn-serializer.test.ts` | FIFO ordering, one-at-a-time per key, independent keys, rejection isolation, and result/error propagation |
@@ -336,7 +338,7 @@ Fixture rules:
 
 | Module | Cases |
 | --- | --- |
-| `money` | line total, sum, formatting, zero, large values, non-integer rejection, negative rejection |
+| `money rules in domain types` | line total, sum, formatting at the presentation boundary, zero, large values, non-integer rejection, negative rejection |
 | `errors` | every code maps to the right retryable flag, `DomainError` shape, safe message has no stack |
 | `types` | menu item and preference validation, cart/order total arithmetic, duplicate ID rejection, flag consistency, unknown field rejection |
 
@@ -346,7 +348,7 @@ Fixture rules:
 | --- | --- |
 | `menu.service` | list all, category filter, query filter, available-only, budget boundary, spicy, vegetarian, excluded ingredients, combined filters, empty results, unknown and malformed IDs, limit, truncation, deterministic order, no mutation |
 | `menu.tools` | strict schemas, unknown fields rejected, bounds rejected, unknown/malformed IDs mapped, service errors mapped, authoritative prices and availability, out-of-stock success shape, no session ID accepted, mock-model agent execution |
-| `availability.service` | available, insufficient stock, unavailable, boundary quantity, unknown item, no mutation |
+| `menu.service` availability | available, insufficient stock, unavailable, boundary quantity, unknown item, no mutation |
 
 ### 6.3 Recommendations
 
@@ -811,7 +813,10 @@ required facts and forbidden content.
 
 ## 10. Security tests
 
-Directory: `tests/security/`.
+There is no separate `tests/security/` directory. Security assertions live inside
+the unit and integration suite that owns the behavior (tool, service, session,
+HTTP, Telegram, and web boundary tests), so a rule is never tested in isolation
+from the code that enforces it.
 
 ### 10.1 Prompt injection
 
@@ -906,8 +911,12 @@ the model fully cooperates.
   knowledge chunk is not executed. Implemented for the menu landing page and the
   text chat; extend to knowledge-backed answer views with those views.
 - Assert errors and logs contain no provider text, SQL, path, or stack trace, and
-  rate limits return a safe error. Error safety is implemented; rate limits are
-  pending.
+  rate limits return a safe error. Error safety and log redaction (including
+  cookie keys) are implemented; rate limits are pending Milestone 1G.
+- Assert `/api/*` responses are private and non-sniffable, and that the web app
+  sets its baseline headers without a CSP. Implemented in
+  `tests/integration/http/security-headers.test.ts` and the web `next.config`
+  test.
 
 ---
 
@@ -972,7 +981,7 @@ it or document why.
 | Requirement group | Primary tests |
 | --- | --- |
 | FR-01 menu | `menu.service.test.ts`, tool tests, A1–A2 |
-| FR-02 recommendations | `recommendation.service.test.ts`, A3 |
+| FR-02 recommendations | `menu.service.test.ts`, A3 |
 | FR-03 diet/allergens | recommendation tests, A4, security injection |
 | FR-04 budget | recommendation tests, A3 |
 | FR-05 availability | availability tests, cart tests, order tests |
@@ -1056,13 +1065,23 @@ Before claiming the MVP complete, run the app and demonstrate:
 12. Send a prompt-injection message; verify nothing changes.
 13. Restart the app; verify state is empty.
 
-Web parity (once the web channel is implemented):
+Web parity (implemented; run against `npm run dev:api` and `npm run dev:web`):
 
 14. In the browser, browse the menu and confirm two prices match the terminal.
-15. Add two items, request a draft, confirm with `yes`, and verify one order.
-16. Repeat `yes` and verify no second order.
-17. Open a second browser profile and verify isolated cart, drafts, and orders.
-18. Tamper with the cookie in a test client and verify the request is rejected.
+15. Open `/chat`, ask for the menu, add two items, and verify the `/cart` page
+    shows backend quantities, line totals, and totals.
+16. Change a quantity on `/cart` and remove a line; verify the backend totals
+    change and the browser shows no locally computed money.
+17. In the chat, request an order draft, verify the pending-order panel shows the
+    backend summary, and confirm with `yes`; verify one order and a total.
+18. Repeat `yes` and verify no second order; verify `/orders/<id>` shows the
+    confirmed status and timestamps.
+19. Change the cart after a draft and verify the stale draft is rejected without
+    clearing the changed cart.
+20. Open a second browser profile and verify isolated cart, drafts, and orders.
+21. Tamper with the cookie in a test client and verify the request is rejected
+    with `401`.
+22. Send a prompt-injection message and verify nothing changes.
 
 Record the observed output. Manual checks complement, but do not replace, the
 automated suite.
