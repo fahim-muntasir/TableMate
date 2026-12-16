@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import type { HttpAdmissionOptions } from '../../src/http/server.js';
 import { createHttpServer } from '../../src/http/server.js';
 import { createLogger } from '../../src/logging/logger.js';
 import type { CartRouteService } from '../../src/http/cart-routes.js';
@@ -8,6 +9,7 @@ import type {
   OrderRouteService,
   PendingOrderReader,
 } from '../../src/http/order-routes.js';
+import type { RateLimitPolicy } from '../../src/http/rate-limit-policy.js';
 import type { WebGuestSessionService } from '../../src/http/session-routes.js';
 import type { RestaurantProfileFields } from '../../src/domain/knowledge.js';
 import type { ConversationHistoryService } from '../../src/services/conversation-history.service.js';
@@ -23,6 +25,24 @@ import {
 } from './web-guest-harness.js';
 
 export const TEST_RESTAURANT_ID = 'tablemate_bistro';
+
+/** Default origin used by same-origin test requests. */
+export const TEST_WEB_ORIGIN = 'http://localhost:3000';
+
+/**
+ * Existing suites are not about admission control, so the default budgets are
+ * effectively unlimited. Admission tests pass their own tiny policy.
+ */
+const LOOSE_LIMIT = { capacity: 1_000_000, windowMs: 60_000 };
+export const TEST_RATE_LIMIT_POLICY: RateLimitPolicy = {
+  chatGuest: LOOSE_LIMIT,
+  chatIp: LOOSE_LIMIT,
+  mutationGuest: LOOSE_LIMIT,
+  mutationIp: LOOSE_LIMIT,
+  sessionCreateIp: LOOSE_LIMIT,
+  readGuest: LOOSE_LIMIT,
+  readIp: LOOSE_LIMIT,
+};
 
 export const TEST_RESTAURANT_PROFILE: RestaurantProfileFields = {
   name: 'TableMate Bistro',
@@ -59,6 +79,10 @@ export interface TestHttpAppOptions {
   readonly cartService?: CartRouteService;
   readonly orderReader?: OrderRouteService;
   readonly pendingOrderReader?: PendingOrderReader;
+  readonly trustedOrigin?: string;
+  readonly now?: () => number;
+  readonly rateLimits?: RateLimitPolicy;
+  readonly turnAdmission?: HttpAdmissionOptions['turnAdmission'];
 }
 
 export interface TestHttpApp {
@@ -104,6 +128,14 @@ export async function createTestHttpApp(
     };
   }
 
+  const admission: HttpAdmissionOptions = {
+    rateLimits: options.rateLimits ?? TEST_RATE_LIMIT_POLICY,
+    ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.turnAdmission === undefined
+      ? {}
+      : { turnAdmission: options.turnAdmission }),
+  };
+
   const app = createHttpServer({
     menuService,
     restaurantReader,
@@ -119,6 +151,8 @@ export async function createTestHttpApp(
     pendingOrderReader:
       options.pendingOrderReader ?? fallbackHarness.approvalWorkflow,
     restaurantId: options.restaurantId ?? TEST_RESTAURANT_ID,
+    trustedOrigin: options.trustedOrigin ?? TEST_WEB_ORIGIN,
+    admission,
     logger,
   });
 

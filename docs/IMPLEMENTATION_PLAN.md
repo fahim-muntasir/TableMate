@@ -12,13 +12,15 @@ customer web app's restaurant and menu landing page. Milestone 2B implements the
 customer web text chat view over the existing conversation API. Milestone 2C
 implements the customer web cart, pending-order panel, and read-only order details
 view. Milestone 2D completes a security and documentation audit with baseline
-transport hardening. Confirmation remains a conversation turn. Explicit
-origin/CSRF validation, CORS, and rate limiting (Milestone 1G) are not
-implemented and are required before public exposure of the chat API. Historical
+transport hardening. Milestone 1G completes the customer API admission controls:
+exact `Origin`/`Sec-Fetch-Site` validation for state-changing requests, per-guest
+and per-peer token-bucket rate limiting, and a bounded chat-turn queue. CORS
+remains disabled because the browser never calls the API cross-origin.
+Confirmation remains a conversation turn. Historical
 tasks below describe the original plan and may be superseded by approved
 milestone decisions.
-**Version:** 2.3
-**Date:** 2026-12-15
+**Version:** 2.4
+**Date:** 2026-12-16
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
 `docs/TESTING_STRATEGY.md`
@@ -1658,37 +1660,60 @@ Deliberately out of scope: accounts, streaming, tenant picker, and payments.
 
 ---
 
-## 32. Milestone 1G — Hardening and release
+## 32. Milestone 1G — Customer API security and abuse protection
 
-**Goal:** Harden the public surface and document operations.
+**Status:** Implemented for the approved scope: S-1 (rate limiting and a bounded
+chat-turn queue) and S-4 (explicit `Origin`/`Sec-Fetch-Site` validation). The
+separate web test command already existed; the two-job CI layout and the manual
+verification script remain outstanding and are not part of this approved change.
 
-**Changes:**
+**Goal:** Protect the customer API from cross-site state changes and from request
+floods without weakening session isolation or the order-confirmation workflow.
 
-- Add rate limiting per guest and per client IP, bounded request bodies, and origin
-  and CSRF enforcement (SEC-21, SEC-22).
-- Add a separate web test command and a two-job CI layout (API with a `_test`
-  database; web without secrets).
-- Update `README.md`, the architecture, and the testing strategy for the shipped
-  channel.
-- Add the web steps to the manual verification script.
-- Document the single-instance deployment constraint (ADR-008, ADR-029).
+**Implemented (ADR-050):**
 
-**Carried over from Milestone 2D (must not be dropped):**
+- `WEB_ORIGIN` is a required HTTP-only configuration value: one exact serialized
+  origin with no credentials, path, query, or fragment.
+- Every `POST`, `PUT`, `PATCH`, and `DELETE` under `/api/` is origin-checked before
+  body parsing. A present `Origin` must match exactly after normalization; when it
+  is absent, `Sec-Fetch-Site: cross-site` and `same-site` are rejected. A request
+  with neither header is accepted because a non-browser client has no ambient
+  cookie. Reads are not origin-checked.
+- In-process token buckets meter chat turns, non-chat writes, guest-session
+  creation, and reads, each per verified guest and per socket peer. Rejections are
+  `429 RATE_LIMITED` with an integer `Retry-After`.
+- Only the socket peer address is used. `trustProxy` stays disabled and
+  `X-Forwarded-For`, `X-Real-IP`, and `Forwarded` are ignored, so a client cannot
+  mint a new budget with a header.
+- Chat turns pass through a bounded queue: 4 concurrent turns, 12 waiting turns
+  globally, one running plus one waiting turn per session, and a 20-second wait
+  deadline that also covers the wait for an execution slot. A full session queue
+  is `429 RATE_LIMITED`; a full global queue or an expired wait is
+  `503 SERVER_BUSY`; a disconnected client's queued turn is skipped without
+  calling the model.
+- Per-session FIFO ordering, the `yes`/`no` confirmation workflow, the CLI, and
+  Telegram are unchanged.
+- Mapped client errors are logged at `warn` and server errors at `error`, so a
+  rate-limit storm cannot flood the error log.
 
-- S-1: per-guest and per-IP rate limiting plus a bounded chat-turn queue.
-- S-4: explicit `Origin` and `Sec-Fetch-Site` validation for state-changing
-  requests, using a configured web origin (`WEB_ORIGIN`).
-- Both are required before the chat API is exposed publicly.
+**Carried over from Milestone 2D, now closed:**
+
+- S-1: per-guest and per-peer rate limiting plus a bounded chat-turn queue.
+- S-4: explicit `Origin` and `Sec-Fetch-Site` validation using `WEB_ORIGIN`.
 
 **Acceptance criteria:**
 
-- Rate limits and origin rejection are covered by tests.
-- A full manual web run matches the terminal flow.
-- `npm run typecheck`, `npm test`, the API and web test suites, and the builds pass.
-- No secret, provider text, SQL, path, or stack trace reaches the client.
+- Rate limits, queue bounds, origin rejection, and spoofed forwarding headers are
+  covered by deterministic unit and HTTP integration tests.
+- `npm run typecheck`, `npm test`, `npm run test:contracts`, `npm run test:web`,
+  `npm run typecheck:web`, `npm run build`, `npm run build:web`, and
+  `npm run eval:rag -- --dry-run` pass.
+- No secret, provider text, SQL, path, stack trace, guest identity, peer address,
+  or supplied `Origin` value reaches the client or the log.
 
-Deliberately out of scope: production hosting, payments, streaming, accounts, and
-multi-tenant web support.
+Deliberately out of scope: CORS, a trusted-proxy/per-client-IP mode, environment
+knobs for limits, retention sweeps, canceling an in-flight model call, production
+hosting, payments, streaming, accounts, and multi-tenant web support.
 
 ---
 
@@ -1738,13 +1763,13 @@ sweeps, a strict CSP, new dependencies, and schema changes.
 
 ## 34. Recommended next milestone
 
-Implement Milestone 1G hardening (explicit origin/`Sec-Fetch-Site` validation,
-per-guest and per-IP rate limits, a bounded chat queue, and CORS policy) on top of
-the implemented menu, chat, cart, and order views. These controls are required
-before the chat API is exposed publicly. Use the HTTP contract to grow the web app
-incrementally without moving business rules into the client. Independently, use
-live evaluation results to decide whether reranking, query rewriting, or a
-freshness/date filter is justified before expanding knowledge usage. Then consider
-a per-customer restaurant binding so the single process can serve more than one
-tenant, and a retention policy for in-memory orders and guest data. Payment
-processing remains separately gated.
+The customer API now has origin enforcement, rate limiting, and a bounded chat
+queue. Remaining hardening work that is not yet approved: a two-job CI layout and
+a scripted manual verification run, CORS policy if a cross-origin client is ever
+introduced, and a trusted-reverse-proxy mode if real per-client IP limits are
+needed (it requires overwriting `X-Forwarded-For` and a reviewed `trustProxy`
+setting). Independently, use live evaluation results to decide whether reranking,
+query rewriting, or a freshness/date filter is justified before expanding
+knowledge usage. Then consider a per-customer restaurant binding so the single
+process can serve more than one tenant, and a retention policy for in-memory
+orders and guest data. Payment processing remains separately gated.

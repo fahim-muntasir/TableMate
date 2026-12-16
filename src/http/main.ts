@@ -1,6 +1,7 @@
 import {
   ConfigError,
   loadConfig,
+  requireWebOrigin,
   requireWebSessionSecret,
   type AppConfig,
 } from '../config/env.js';
@@ -14,12 +15,17 @@ const APP_NAME = 'tablemate-api';
 interface ApiConfig {
   readonly config: AppConfig;
   readonly webSessionSecret: string;
+  readonly webOrigin: string;
 }
 
 function resolveConfig(): ApiConfig | undefined {
   try {
     const config = loadConfig();
-    return { config, webSessionSecret: requireWebSessionSecret(config) };
+    return {
+      config,
+      webSessionSecret: requireWebSessionSecret(config),
+      webOrigin: requireWebOrigin(config),
+    };
   } catch (error) {
     if (error instanceof ConfigError) {
       process.stderr.write(`${error.message}\n`);
@@ -46,7 +52,7 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  const { config, webSessionSecret } = resolved;
+  const { config, webSessionSecret, webOrigin } = resolved;
   const logger = createLogger({ level: config.logLevel });
   logger.info('app.start', {
     app: APP_NAME,
@@ -94,6 +100,7 @@ async function main(): Promise<number> {
     orderReader,
     pendingOrderReader,
     restaurantId: config.restaurantId,
+    trustedOrigin: webOrigin,
     logger,
   });
 

@@ -9,12 +9,14 @@ turn/history; Milestone 1E implements cart CRUD and order reads; Milestone 2A
 implements the initial Next.js customer web menu landing page; Milestone 2B
 implements the text-only waiter chat view; Milestone 2C implements the customer
 cart, pending-order panel, and read-only order details view; Milestone 2D adds
-baseline transport hardening and a documentation audit. Confirmation remains a
-`yes`/`no` chat turn. Explicit origin/CSRF validation and rate limiting remain
-Milestone 1G and are required before public exposure (ADR-035–ADR-049). Individual
-ADR statuses are listed in the decision index.
-**Version:** 2.4
-**Date:** 2026-12-15
+baseline transport hardening and a documentation audit; Milestone 1G adds customer
+API admission controls: exact `Origin`/`Sec-Fetch-Site` validation, per-guest and
+per-peer rate limiting, and a bounded chat-turn queue. Confirmation remains a
+`yes`/`no` chat turn. CORS is not enabled because the browser never calls the API
+cross-origin. Individual ADR statuses are listed in the decision index
+(ADR-035–ADR-050).
+**Version:** 2.5
+**Date:** 2026-12-16
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -91,6 +93,7 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-047 | Customer web text chat: dedicated route, server-backed history, existing session/reset endpoints, plain-text rendering, one-turn guard | Implemented (2B) |
 | ADR-048 | Customer web cart and order experience: backend-only pending state, chat confirmation, read-only order details, shared browser transport | Implemented (2C) |
 | ADR-049 | Baseline transport hardening: private API cache headers, bounded request-receive timeout, restricted link protocols, cookie-aware redaction, web response headers | Implemented (2D) |
+| ADR-050 | Customer API admission control: strict Origin/Sec-Fetch-Site validation, in-process token-bucket rate limits, bounded chat queue with a whole-wait deadline | Implemented (1G) |
 
 ---
 
@@ -1539,8 +1542,9 @@ initially for read-only health, restaurant, and menu routes. Guest identity,
 session management, conversation turn/history, and cart/order-read routes are
 implemented (ADRs 040, 044, and 045), and the customer web menu landing page,
 text chat, cart, and order views consume them (ADR-046, ADR-047, ADR-048). Baseline
-response hardening is implemented in ADR-049; explicit origin/CSRF checks and rate
-limiting remain Milestone 1G, and there is no separate confirmation endpoint.
+response hardening is implemented in ADR-049; origin/CSRF checks, per-guest and
+per-peer rate limits, and the bounded chat queue are implemented in ADR-050. There
+is no separate confirmation endpoint.
 
 **Context.** The web app needs an HTTP API over the existing runner and services.
 The backend had no HTTP layer before this milestone.
@@ -1990,7 +1994,8 @@ so a refresh must restore the transcript from the backend.
   "session expired" message; other failures map to fixed safe messages and never
   echo payloads, provider text, SQL, paths, or stack traces.
 - The inner chat timeout is not a substitute for server-side rate limiting or
-  origin checks, which remain in Milestone 1G.
+  origin checks; those are implemented in ADR-050, so a browser may now receive a
+  safe `429`/`503` retry message in addition to the local timeout.
 
 **Alternatives considered.**
 
@@ -2099,8 +2104,9 @@ model-callable or client-callable confirmation path may exist.
 - Multiple tabs share the cookie and session, so a cart changed elsewhere appears
   on focus refresh, and a pending order confirmed in another tab resolves on the
   next refresh.
-- Rate limiting, origin/CSRF checks, and CORS remain Milestone 1G work; the
-  same-origin proxy is not a substitute for them.
+- Rate limiting, origin/CSRF checks, and the bounded chat queue are implemented in
+  ADR-050; CORS remains intentionally disabled because the same-origin proxy is the
+  only browser path.
 - Payments, receipts, order history lists, and staff views remain out of scope.
 
 ---
@@ -2181,3 +2187,117 @@ validation on state-changing requests.
   documented limitations, not fixed behavior.
 - The chat API must not be exposed publicly until Milestone 1G adds per-guest and
   per-IP rate limits, a bounded queue, and explicit origin validation.
+
+---
+
+## 56. ADR-050 — Customer API admission control: strict origin validation, in-process rate limits, and a bounded chat queue
+
+**Status.** Implemented in Milestone 1G (2026-12-16). Approved with two
+corrections: the supplied `Origin` must be validated as a serialized origin rather
+than compared only through `URL.origin`, and the queue deadline must cover the
+whole wait, including the wait for an execution slot.
+
+**Context.** Through Milestone 2D the customer API relied on `SameSite=Lax`,
+JSON-only bodies, strict DTOs, a 16 KiB body limit, and per-turn `maxTurns`. Those
+controls stop the simplest cross-site write and bound one turn, but they do not
+stop a same-site navigation, another local origin, or a request flood. A chat turn
+is expensive: one turn can call the model and several tools, so concurrent abuse
+is both a cost and availability risk. TableMate must stay a single long-lived
+process with in-memory business state (ADR-008, ADR-029), so shared counter
+infrastructure such as Redis is neither needed nor allowed.
+
+Browser traffic reaches the API through the Next.js `/api` rewrite. The proxy
+copies request headers unchanged and only rewrites `host`, so `Origin` and
+`Sec-Fetch-Site` arrive intact, but the API's socket peer is always the proxy and
+any client-supplied `X-Forwarded-For` is forwarded verbatim.
+
+**Decision.**
+
+- **One exact origin.** `WEB_ORIGIN` is required by the HTTP entry point and holds
+  one serialized origin. It must parse as an `http`/`https` URL with no
+  credentials, path, query, or fragment, and is stored as `URL.origin`.
+- **Strict `Origin` parsing.** A supplied `Origin` is accepted only when every
+  component is an origin: scheme `http`/`https`, no credentials, empty path, no
+  query, no fragment, no surrounding whitespace, and within 2 048 characters.
+  `Origin: null`, malformed values, and a duplicated header (which Node joins with
+  `, `) are rejected instead of being normalized. The normalized value must equal
+  `WEB_ORIGIN` exactly.
+- **`Origin` is authoritative, `Sec-Fetch-Site` is the fallback.** A mismatched
+  `Origin` is rejected even if `Sec-Fetch-Site` looks acceptable, so rewriting one
+  header cannot downgrade the check. When `Origin` is absent, `same-origin` and
+  `none` are allowed; `cross-site`, `same-site`, and unrecognized values are
+  rejected with `403 REQUEST_ORIGIN_REJECTED`.
+- **A request with neither header is allowed.** Only a non-browser client omits
+  both. Such a client carries no ambient cookie, so it is not a CSRF vector, and
+  the guest identity always comes from a cookie. Failing closed instead would force
+  every script, test, and future native client to synthesize `Origin` for no
+  security gain.
+- **Reads are not origin-checked.** `GET`/`HEAD` do not change state; the cookie's
+  `SameSite=Lax` policy still governs cross-site cookie attachment.
+- **Token buckets, not fixed windows.** Each bucket refills continuously at
+  `capacity / windowMs`, so a client may burst up to the capacity and then sustain
+  a steady rate. A fixed window lets a client spend a full allowance at the end of
+  one window and again at the start of the next. Buckets are namespaced per rule,
+  so one identity's chat budget never shares tokens with its read budget. Idle
+  full buckets are swept at most once a minute, with no timers.
+- **Per guest and per peer.** Chat turns, non-chat writes, guest-session creation,
+  and reads are each metered per verified guest and per socket peer. Session
+  creation gets its own peer budget because every call can insert a customer and a
+  session row. Rejection is `429 RATE_LIMITED` with an integer `Retry-After`
+  (the maximum wait across exceeded buckets).
+- **Only the socket peer identifies a client.** `trustProxy` stays `false` and
+  `X-Forwarded-For`, `X-Real-IP`, and `Forwarded` are never read; otherwise any
+  client could mint a fresh budget by editing a header. IPv4-mapped peers
+  (`::ffff:a.b.c.d`) are normalized so one client cannot hold two budgets.
+- **Bounded chat queue.** At most 4 turns execute at once, at most 12 wait
+  globally, and one session may hold one running plus one waiting turn.
+  Execution slots are acquired inside the existing per-session serializer so a
+  waiting turn never holds a slot its predecessor needs. Ordering is unchanged.
+- **The deadline covers the whole wait.** A 20-second deadline measured from
+  admission is checked before requesting a slot and again after a slot is
+  granted, so an expired request never reaches the agent. A disconnected client's
+  queued turn is skipped without a model call and without writing a body. A full
+  session queue is `429 RATE_LIMITED`; a full global queue or an expired wait is
+  `503 SERVER_BUSY`; both are retryable and carry `Retry-After`.
+- **No environment knobs.** Limits and queue sizes are code constants. They are
+  approved defaults for one demo process, and changing them is a reviewed code
+  change rather than an operational toggle.
+- **Mapped client errors log at `warn`.** A rate-limit storm must not flood the
+  error log; only 5xx responses use `error`.
+
+**Alternatives considered.**
+
+- Rejecting every request without `Origin`: rejected. It breaks non-browser
+  clients for no security gain, because CSRF requires a browser and a cookie.
+- Comparing only `URL.origin`: rejected after review. `URL` normalizes away a path
+  or credential, which hides a malformed header instead of rejecting it.
+- A CORS middleware allowlist: rejected for this milestone. The browser never
+  calls the API cross-origin, so CORS would add surface without adding a control.
+- Trusting `X-Forwarded-For` with `trustProxy: true`: rejected. The Next proxy
+  forwards the client's own value unchanged, so it is spoofable. Real per-client
+  IP limits need a trusted proxy that overwrites the header and a reviewed
+  `trustProxy` setting.
+- A fixed-window counter: rejected for the boundary burst described above.
+- Redis or another shared store: rejected. It contradicts the single-instance
+  constraint and the no-new-infrastructure rule.
+- Rejecting a turn that waits without a deadline: rejected. An unbounded queue
+  lets a burst hold sockets and memory until the process fails.
+- Cancelling an in-flight model call on disconnect: deferred. It would change the
+  runner contract; only queued turns are skipped today.
+
+**Consequences.**
+
+- Cross-site state changes are rejected before any service, cookie, or model work,
+  and the supplied value is never echoed to the client or written to the log.
+- A burst of chat turns is shed with a retryable status instead of exhausting
+  provider concurrency, and existing `yes`/`no` confirmation behavior is
+  unchanged.
+- Per-peer limits are effectively global ceilings for browser traffic because the
+  Next proxy is the peer. Per-guest limits are the primary control. This is
+  documented in `README.md` and `docs/ARCHITECTURE.md`.
+- In-process counters reset on restart and are not shared across processes. A
+  cookie-rotating client is bounded only by the session-creation budget, so stored
+  rows can still grow slowly under sustained abuse.
+- A misconfigured `WEB_ORIGIN` fails closed: real browser writes receive `403`.
+  Development on a LAN address needs the matching origin.
+- The CLI and Telegram interfaces are untouched; they do not import `src/http`.

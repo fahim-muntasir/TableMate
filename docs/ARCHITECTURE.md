@@ -14,16 +14,18 @@ a trusted configured restaurant ID. Cart, draft, approval, and order state remai
 in memory. npm workspaces, the `@tablemate/contracts` package, a Fastify HTTP API,
 signed-cookie guest identity with server-side session create/get/reset, guest
 conversation turn/history, guest cart CRUD, and guest order reads are implemented
-(ADR-035–ADR-049). Milestone 2D adds baseline transport hardening — private
+(ADR-035–ADR-050). Milestone 2D adds baseline transport hardening — private
 response headers, a bounded request-receive timeout, restricted restaurant link
-protocols, and cookie-aware log redaction. The Next.js customer web app's
+protocols, and cookie-aware log redaction. Milestone 1G adds request admission:
+exact `Origin`/`Sec-Fetch-Site` validation for state-changing requests, per-guest
+and per-peer token-bucket rate limiting, and a bounded chat-turn queue. The
+Next.js customer web app's
 restaurant and menu landing page, text-only waiter chat, cart view,
 pending-order panel, and read-only order details view are implemented in
-`apps/customer-web`; confirmation remains a `yes`/`no` chat turn. Explicit
-origin/`Sec-Fetch-Site` checks and rate limiting remain Milestone 1G and are
-required before public exposure. Payment processing remains future work.
-**Version:** 3.13
-**Date:** 2026-12-15
+`apps/customer-web`; confirmation remains a `yes`/`no` chat turn. Payment
+processing remains future work.
+**Version:** 3.14
+**Date:** 2026-12-16
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TESTING_STRATEGY.md`
@@ -1425,9 +1427,9 @@ Boundaries:
 7. **Confirmation -> order service**: grant is single-use and bound to the exact
    draft.
 8. **HTTP request -> API**: untrusted; the identity cookie is signed and
-   verified, request DTOs are validated, and the body is bounded. Explicit origin
-   and `Sec-Fetch-Site` enforcement remains Milestone 1G; today the mitigations
-   are `SameSite=Lax`, JSON-only bodies, and strict DTOs.
+   verified, request DTOs are validated, the body is bounded, state-changing
+   requests must match the configured web origin, and every request consumes a
+   per-guest or per-peer budget (ADR-050).
 9. **API -> session**: the session is derived only from the verified cookie,
    never from the request body.
 10. **API -> customer**: agent output is rendered as text; authoritative panels
@@ -1446,13 +1448,13 @@ Boundaries:
 | Cross-session access | Session-scoped lookup and grant; `ORDER_NOT_FOUND` on mismatch |
 | Secret leakage | Env-only key, redaction, safe errors |
 | Model hallucination | Tool-first instructions, authoritative panels, tests |
-| Runaway cost | `maxTurns`, input length limit, tool timeouts (per-guest/IP rate limits are Milestone 1G) |
+| Runaway cost | `maxTurns`, input length limit, tool timeouts, and per-guest/per-peer chat rate limits plus a bounded turn queue (ADR-050) |
 | Cookie tampering or forgery | Signed HttpOnly cookie; missing/tampered cookies rejected before the model or services run |
-| CSRF or cross-origin writes | SameSite=Lax cookie, JSON-only bodies, and strict DTOs today; explicit origin and `Sec-Fetch-Site` checks are Milestone 1G |
+| CSRF or cross-origin writes | SameSite=Lax cookie, JSON-only bodies, strict DTOs, exact `Origin` matching, and `Sec-Fetch-Site` rejection for state-changing requests (ADR-050) |
 | Cross-guest session access | Session derived only from the cookie; foreign order, draft, or session behaves as not found |
 | XSS from agent output | Agent output rendered as text, never injected as HTML; restaurant links restricted to http/https at the contract |
 | Cross-guest response reuse | API responses are `Cache-Control: no-store` with `Vary: Cookie` |
-| HTTP cost abuse | Bounded body/turn length today; per-guest and per-IP rate limits are Milestone 1G and required before public exposure |
+| HTTP cost abuse | Bounded body/turn length plus per-guest and per-peer token buckets and a bounded queue; reads and session creation are metered too (ADR-050) |
 
 ### 12.2 Transport and response hardening (ADR-049)
 
@@ -1477,9 +1479,41 @@ Boundaries:
 - A guest cookie lives 30 days and there is no logout or account recovery.
   Stored conversation rows persist until the session is reset or removed by an
   operator.
-- The API binds `127.0.0.1` and must stay a single long-lived instance. Public
-  exposure of the chat API requires the Milestone 1G rate limiting and origin
-  checks.
+- The API binds `127.0.0.1` and must stay a single long-lived instance. Browser
+  traffic therefore reaches it through the Next.js `/api` rewrite, which makes the
+  proxy the socket peer for every guest; per-peer limits act as global ceilings.
+  Real per-client addresses would need a trusted reverse proxy that overwrites
+  `X-Forwarded-For` plus a reviewed `trustProxy` setting.
+- Rate-limit buckets and chat-queue counters are in process memory. A restart
+  resets them, and they are not shared across processes (ADR-008, ADR-029).
+
+### 12.4 Request admission (ADR-050)
+
+Two `onRequest` checks run before a request body is parsed, for `/api/*` only:
+
+1. **Origin.** `POST`, `PUT`, `PATCH`, and `DELETE` must prove they came from the
+   customer web app. A present `Origin` is parsed as a serialized origin and
+   compared exactly with the configured `WEB_ORIGIN`; credentials, a path, a
+   query, a fragment, a non-`http(s)` scheme, `null`, and a duplicated header
+   value are rejected rather than normalized. When `Origin` is absent,
+   `Sec-Fetch-Site: same-origin` and `none` are accepted, `cross-site` and
+   `same-site` are rejected, and a request with neither header is accepted
+   because only a non-browser client omits both and it carries no ambient
+   cookie. Reads are never origin-checked. Rejection is
+   `403 REQUEST_ORIGIN_REJECTED`.
+2. **Rate limits.** Token buckets meter chat turns, other writes, guest-session
+   creation, and reads, each per verified guest and per socket peer. Rejection is
+   `429 RATE_LIMITED` with an integer `Retry-After`. Only the socket peer address
+   is used; forwarding headers are never read and `trustProxy` stays disabled.
+
+Chat turns additionally pass through a bounded queue before the existing
+per-session serializer runs. At most 4 turns call the model at once, at most 12
+wait globally, and one session may hold one running plus one waiting turn. The
+20-second wait deadline covers the whole wait, including waiting for an execution
+slot, and is rechecked after a slot is granted, so an expired request never
+reaches the agent. A full session queue is `429 RATE_LIMITED`; a full global
+queue or an expired wait is `503 SERVER_BUSY`. Limits are code constants, not
+configuration, and are reset by a restart.
 
 ---
 
@@ -1496,12 +1530,13 @@ Boundaries:
   transaction that locks the session row and allocates sequences atomically.
   The partial unique index resolves concurrent active-session creation.
 - The guest-enabled HTTP API serializes turns per guest session across requests
-  with an in-process FIFO keyed by the resolved `sessionId`. Different sessions
-  run independently. The conversation route forwards customer text, including
-  `yes`/`no`, through the shared runner; no cart, order, or confirmation logic is
-  reimplemented in the adapter. Business state stays in one process, so the API
-  must run as a single long-lived instance; serverless and horizontally scaled
-  deployment are not allowed without a new decision.
+  with an in-process FIFO keyed by the resolved `sessionId`, inside a bounded
+  admission queue with a global concurrency cap (ADR-050). Different sessions
+  run independently up to the cap. The conversation route forwards customer
+  text, including `yes`/`no`, through the shared runner; no cart, order, or
+  confirmation logic is reimplemented in the adapter. Business state stays in one
+  process, so the API must run as a single long-lived instance; serverless and
+  horizontally scaled deployment are not allowed without a new decision.
 - Do not rely on timing or `setTimeout` for correctness.
 
 ---
@@ -1512,19 +1547,17 @@ Configuration is loaded once at startup and validated with Zod. The canonical
 variable table lives in `README.md`; `.env.example` is the authoritative list.
 Architecturally relevant points:
 
-- Provider, database, port, tenant, cookie secret, test database, Telegram token,
-  and log level are all validated at startup; a missing or invalid value fails
-  fast without printing the supplied value.
+- Provider, database, port, tenant, cookie secret, web origin, test database,
+  Telegram token, and log level are all validated at startup; a missing or
+  invalid value fails fast without printing the supplied value.
 - `RESTAURANT_ID` is trusted configuration. It selects the knowledge tenant for
   the agent tool and the API restaurant route and must never come from a request.
+- `WEB_ORIGIN` is the exact browser origin allowed to issue state-changing API
+  requests. It is required by the HTTP entry point and must have no credentials,
+  path, query, or fragment; the stored value is the normalized origin.
 - `API_BASE_URL` is server-only for the web app's `/api` proxy; the browser never
   receives a backend hostname.
 - `TEST_DATABASE_URL` is tests only and its database name must end in `_test`.
-
-A planned `WEB_ORIGIN` (allowed browser origin for origin/CSRF checks) is
-approved in principle for Milestone 1G; its name and semantics must be confirmed
-when that milestone is implemented, and it must not be added to `.env.example`,
-source, or scripts before then.
 
 The web app uses a server-only `API_BASE_URL` and a same-origin `/api` proxy
 (ADR-046) rather than the earlier planned `NEXT_PUBLIC_API_BASE_URL`.
@@ -1538,7 +1571,8 @@ Rules:
 - Do not hardcode a model name in source.
 - Unit tests construct services directly and do not require provider credentials.
   Database integration tests require `TEST_DATABASE_URL` and fail fast without it.
-- Do not add `WEB_ORIGIN` or CORS/rate-limiting configuration until its milestone.
+- Do not add CORS configuration or environment knobs for rate limits or queue
+  sizes; those values are approved code constants (ADR-050).
 
 ---
 
@@ -1554,7 +1588,7 @@ existing boundaries:
 | Multiple restaurants | Restaurant ID in trusted session context, menu service, and knowledge services | Replace the process-wide `RESTAURANT_ID` with a per-customer binding; knowledge tables are already multi-tenant |
 | Real inventory | Availability service + reservation service | Reservation semantics and expiry |
 | Payment | New service behind a new approved tool | New security review |
-| Web/mobile client | `src/http/` Fastify adapter plus `apps/customer-web` Next.js app over the same runner/services | Menu landing page, text chat, cart, and order views implemented (Milestones 2A–2C) with baseline response hardening (2D); add origin checks and rate limiting in Milestone 1G, and keep business rules out of the client |
+| Web/mobile client | `src/http/` Fastify adapter plus `apps/customer-web` Next.js app over the same runner/services | Menu landing page, text chat, cart, and order views implemented (Milestones 2A–2C) with baseline response hardening (2D) and admission controls (1G); keep business rules out of the client |
 | Streaming | Runner streaming API + CLI renderer | Preserve authoritative panels |
 | Multi-agent | Agent orchestration layer | Do not let specialists bypass services |
 | MCP integration | Tool adapter layer | Treat external data as untrusted |
@@ -1622,12 +1656,16 @@ TableMate-agent/
     knowledge-ingest.ts         # management-plane ingestion CLI
     composition.ts
     http/                       # Fastify HTTP adapter (implemented)
-      server.ts                 # routes, response headers, safe error mapping
+      server.ts                 # routes, admission hooks, response headers, safe error mapping
       session-routes.ts         # guest session create/get/reset
       message-routes.ts         # conversation turn and text-only history
       cart-routes.ts            # guest cart read/add/update/remove
       order-routes.ts           # guest pending and order-by-ID reads
       turn-serializer.ts        # per-session FIFO turn queue
+      chat-queue.ts             # bounded chat admission: slots, queue, wait deadline
+      origin-guard.ts           # strict Origin and Sec-Fetch-Site validation
+      rate-limit-policy.ts      # named per-guest/per-peer budgets and peer normalization
+      rate-limiter.ts           # in-process token bucket store
       guest-cookie.ts           # signed HttpOnly guest cookie codec
       envelope.ts
       errors.ts

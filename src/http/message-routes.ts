@@ -6,8 +6,17 @@ import {
 import type { FastifyInstance } from 'fastify';
 import { DomainError } from '../domain/errors.js';
 import type { ConversationHistoryService } from '../services/conversation-history.service.js';
+import {
+  createChatQueue,
+  type ChatQueueLimits,
+} from './chat-queue.js';
 import { envelope } from './envelope.js';
-import { HttpProblem, unauthorizedError } from './errors.js';
+import {
+  HttpProblem,
+  rateLimitedError,
+  serverBusyError,
+  unauthorizedError,
+} from './errors.js';
 import type { GuestCookieCodec } from './guest-cookie.js';
 import type { WebGuestSessionService } from './session-routes.js';
 import { createTurnSerializer } from './turn-serializer.js';
@@ -26,9 +35,20 @@ export interface MessageRouteDependencies {
   readonly guestCookie: GuestCookieCodec;
   readonly runner: TurnRunner;
   readonly conversationHistory: ConversationHistoryService;
+  /** Test-only overrides for the in-process turn admission limits. */
+  readonly turnAdmission?: {
+    readonly limits?: Partial<ChatQueueLimits>;
+    readonly now?: () => number;
+  };
 }
 
 const SAFE_INTERNAL_TEXT = 'Something went wrong. Please try again.';
+
+/** A session already has a running turn plus one waiting turn. */
+const SESSION_QUEUE_RETRY_AFTER_SECONDS = 5;
+
+/** Global execution slots or the queue wait deadline are exhausted. */
+const BUSY_RETRY_AFTER_SECONDS = 2;
 
 /**
  * Maps a runner-handled failure onto the shared HTTP error envelope. The runner
@@ -89,8 +109,12 @@ export function registerMessageRoutes(
   deps: MessageRouteDependencies,
 ): void {
   const serializer = createTurnSerializer();
+  const chatQueue = createChatQueue({
+    serialize: serializer.serialize,
+    ...(deps.turnAdmission ?? {}),
+  });
 
-  app.post('/api/v1/messages', async (request) => {
+  app.post('/api/v1/messages', async (request, reply) => {
     const guestId = deps.guestCookie.read(request.headers.cookie);
     if (guestId === null) {
       throw unauthorizedError();
@@ -103,9 +127,27 @@ export function registerMessageRoutes(
 
     const sessionId =
       await deps.webGuestSessions.getSessionIdForWebGuest(guestId);
-    const result = await serializer.serialize(sessionId, () =>
-      deps.runner.runTurn(body.data.message, sessionId),
+    const outcome = await chatQueue.run(
+      sessionId,
+      () => deps.runner.runTurn(body.data.message, sessionId),
+      {
+        isAborted: () =>
+          request.raw.destroyed === true || reply.raw.writableEnded === true,
+      },
     );
+
+    if (outcome.status === 'aborted') {
+      // The client is gone, so no model call was made and no body is needed.
+      return reply.code(204).send();
+    }
+    if (outcome.status === 'queue_full_session') {
+      throw rateLimitedError(SESSION_QUEUE_RETRY_AFTER_SECONDS);
+    }
+    if (outcome.status === 'queue_full_global' || outcome.status === 'queue_timeout') {
+      throw serverBusyError(BUSY_RETRY_AFTER_SECONDS);
+    }
+
+    const result = outcome.value;
 
     if (!result.ok) {
       throw runnerFailure(result);

@@ -26,12 +26,13 @@
 > `@tablemate/contracts` package, a Fastify HTTP API for health, restaurant, menu,
 > guest session, conversation, cart, and order-read routes, and signed-cookie guest
 > identity with server-side session create/get/reset are implemented
-> (ADR-035–ADR-049). The Next.js customer web app's restaurant and menu landing
+> (ADR-035–ADR-050). The Next.js customer web app's restaurant and menu landing
 > page, text-only waiter chat, cart view, order status panel, and read-only order
 > details page are implemented in `apps/customer-web`; confirmation remains a
-> `yes`/`no` chat turn. Explicit origin/CSRF validation and rate limiting remain
-> Milestone 1G and are required before the chat API is exposed publicly. Payment processing remains
-> unimplemented. Do not start later tasks without explicit approval.
+> `yes`/`no` chat turn. Milestone 1G adds customer API admission control: exact
+> `Origin`/`Sec-Fetch-Site` validation, per-guest and per-peer rate limiting, and a
+> bounded chat-turn queue. CORS is intentionally not enabled. Payment processing
+> remains unimplemented. Do not start later tasks without explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -97,12 +98,12 @@ tests/               Unit, integration, agent, CLI, Telegram, evaluation tests
 docs/                PRD, architecture, agent design, plan, ADRs, testing
 ```
 
-Verified as of Milestone 2D (2026-12-15): every milestone in
-`docs/IMPLEMENTATION_PLAN.md` through 2D is implemented except Milestone 1G,
-which still owns explicit origin/CSRF enforcement and per-guest/per-IP rate
-limiting. Payment processing is not implemented. The repository is a git
-repository; a local `.env` exists and is ignored — never read, print, or commit
-it.
+Verified as of Milestone 1G (2026-12-16): every milestone in
+`docs/IMPLEMENTATION_PLAN.md` through 2D is implemented, and Milestone 1G is
+implemented for its approved scope (origin validation, per-guest and per-peer
+rate limiting, and a bounded chat queue). Payment processing is not implemented.
+The repository is a git repository; a local `.env` exists and is ignored — never
+read, print, or commit it.
 
 Do not claim that an implementation detail exists until you have verified it in
 the repository or in the installed package's type definitions.
@@ -366,9 +367,11 @@ create/get/reset, guest conversation turn/history, guest cart CRUD, and guest
 pending/order-by-ID reads. Confirmation remains a `POST /api/v1/messages` turn;
 there is no confirmation endpoint. The customer web app renders the restaurant
 and menu landing page, a text-only waiter chat, the cart, and order status over
-the same routes. CORS, origin/CSRF enforcement, rate limiting, and any separate
-confirmation path arrive in later approved milestones; they are tracked in
-Milestone 1G.
+the same routes. Milestone 1G adds request admission in a Fastify `onRequest`
+hook: exact `Origin`/`Sec-Fetch-Site` validation for state-changing requests,
+per-guest and per-peer token-bucket rate limits, and a bounded chat-turn queue.
+CORS is intentionally not enabled because the browser never calls the API
+cross-origin. There is no separate confirmation path.
 
 Dependency direction:
 
@@ -454,8 +457,15 @@ Rules:
   create a session, and cart mutations may only use the create-or-get session
   policy. Order DTOs must omit the session ID, cart fingerprint, and every
   confirmation identifier. Every `/api/*` response carries `Cache-Control:
-  no-store`, `Vary: Cookie`, and `X-Content-Type-Options: nosniff`. Explicit
-  origin/CSRF enforcement, CORS, and rate limiting arrive in Milestone 1G.
+  no-store`, `Vary: Cookie`, and `X-Content-Type-Options: nosniff`. A guest
+  `onRequest` hook runs before body parsing: state-changing requests must match the
+  configured `WEB_ORIGIN` exactly or carry an acceptable `Sec-Fetch-Site`, and every
+  request consumes a per-guest and per-peer token bucket. Only the socket peer
+  address is trusted; forwarding headers are ignored and `trustProxy` stays
+  disabled. Chat turns additionally pass through a bounded queue (4 concurrent, 12
+  queued, one running plus one waiting per session, a 20-second whole-wait
+  deadline). Limits and queue sizes are code constants. CORS is not enabled.
+  ADR-050 records the decision.
 - `apps/customer-web` is implemented for menu browsing, text chat, the cart, and
   order status. It must import shared DTO types only from `packages/contracts`. It
   must not import `src/`, Prisma, the AI SDK, or the agent, and it must never
@@ -589,10 +599,13 @@ multi-agent frameworks to the MVP.
   reset, client-supplied identity rejection, and PostgreSQL `webGuestId`
   persistence with a duplicate-identity race. Guest-enabled chat/cart/order tests
   cover per-session turn serialization and foreign identifiers with an injected
-  runner and mock model. Rate-limit and origin-rejection tests are still required
-  and belong to Milestone 1G. Every `/api/*` route must keep its private response
-  headers under test (`Cache-Control: no-store`, `Vary: Cookie`,
-  `X-Content-Type-Options: nosniff`), including on rejected requests.
+  runner and mock model. Origin, rate-limit, and queue tests cover strict
+  serialized-`Origin` parsing, `Sec-Fetch-Site` decisions, `null` and duplicated
+  headers, per-guest and per-peer budgets, spoofed forwarding headers,
+  `429`/`503` with `Retry-After`, queue capacity, and wait expiry. Every `/api/*`
+  route must keep its private response headers under test (`Cache-Control:
+  no-store`, `Vary: Cookie`, `X-Content-Type-Options: nosniff`), including on
+  rejected requests.
 - The customer web app has its own Vitest + jsdom setup under
   `apps/customer-web/tests/`. It covers integer-poisha money formatting,
   opening-hours grouping and open/closed evaluation, timestamp formatting, strict
@@ -842,11 +855,13 @@ These rules are mandatory:
   restaurant ID, price, total, discount, confirmation token, or authorization
   field from the client.
 - Enforce origin/CSRF checks for state-changing HTTP requests and rate-limit turns
-  per guest and per client IP. Bound request body size and turn length. Explicit
-  origin/`Sec-Fetch-Site` enforcement and per-guest/per-IP rate limits are
-  Milestone 1G and are mandatory before the chat API is exposed publicly; today
-  the mitigations are `SameSite=Lax`, JSON-only bodies, strict DTOs, bounded body
-  and turn length, and `maxTurns`.
+  per guest and per socket peer (ADR-050). Bound request body size and turn length.
+  A present `Origin` is validated as a serialized origin and must equal
+  `WEB_ORIGIN` exactly; when it is absent, `Sec-Fetch-Site: cross-site`/`same-site`
+  is rejected and `same-origin`/`none` is allowed. `SameSite=Lax`, JSON-only bodies,
+  strict DTOs, bounded body and turn length, and `maxTurns` remain in place. Never
+  trust `X-Forwarded-For`, `X-Real-IP`, or `Forwarded` while `trustProxy` is
+  disabled.
 - Send private cache directives on cookie-derived responses: every `/api/*`
   response carries `Cache-Control: no-store`, `Vary: Cookie`, and
   `X-Content-Type-Options: nosniff`. Do not remove these headers or add a shared
@@ -959,8 +974,9 @@ Hard constraints:
 - Never read, print, or commit the local `.env`. Load provider and database
   credentials from the environment only.
 - Do not add scripts, dependencies, coverage tooling, or environment variables
-  without approval. `WEB_ORIGIN` (or an equivalent CORS/rate-limit variable) is
-  reserved for Milestone 1G and must not be added early.
+  without approval. `WEB_ORIGIN` is the only admission setting and is a required
+  HTTP-only configuration value (ADR-050); rate-limit and queue sizes are code
+  constants, not environment variables.
 - Live evaluation and live model calls are opt-in (`--allow-live`) and never part
   of `npm test`.
 

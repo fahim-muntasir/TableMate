@@ -3,6 +3,7 @@ import {
   ConfigError,
   parseEnv,
   requireTelegramBotToken,
+  requireWebOrigin,
   requireWebSessionSecret,
 } from '../../../src/config/env.js';
 
@@ -27,6 +28,7 @@ describe('parseEnv', () => {
       isProduction: false,
       restaurantId: 'tablemate_bistro',
       webSessionSecret: undefined,
+      webOrigin: undefined,
       telegramBotToken: undefined,
     });
   });
@@ -48,6 +50,7 @@ describe('parseEnv', () => {
       isProduction: false,
       restaurantId: 'tablemate_bistro',
       webSessionSecret: undefined,
+      webOrigin: undefined,
       telegramBotToken: undefined,
     });
   });
@@ -165,6 +168,51 @@ describe('parseEnv', () => {
     expect(() =>
       parseEnv({ ...validEnv, WEB_SESSION_SECRET: 'too-short' }),
     ).toThrow('WEB_SESSION_SECRET must be at least 32 characters');
+  });
+
+  it('parses, normalizes, and requires the web origin only for HTTP', () => {
+    const config = parseEnv({
+      ...validEnv,
+      WEB_ORIGIN: 'HTTP://LocalHost:3000',
+    });
+
+    expect(config.webOrigin).toBe('http://localhost:3000');
+    expect(requireWebOrigin(config)).toBe('http://localhost:3000');
+    expect(() => requireWebOrigin(parseEnv(validEnv))).toThrow(
+      'WEB_ORIGIN is required',
+    );
+  });
+
+  it('drops a default port and keeps an explicit one', () => {
+    expect(
+      parseEnv({ ...validEnv, WEB_ORIGIN: 'https://tablemate.example:443' })
+        .webOrigin,
+    ).toBe('https://tablemate.example');
+    expect(
+      parseEnv({ ...validEnv, WEB_ORIGIN: 'http://localhost:3000' }).webOrigin,
+    ).toBe('http://localhost:3000');
+  });
+
+  it('treats a blank web origin as absent', () => {
+    expect(parseEnv({ ...validEnv, WEB_ORIGIN: '   ' }).webOrigin).toBeUndefined();
+  });
+
+  it.each([
+    ['tablemate.example', 'must be an absolute http(s) origin'],
+    ['ftp://tablemate.example', 'must use the http or https scheme'],
+    ['javascript:alert(1)', 'must use the http or https scheme'],
+    ['http://user:secret@tablemate.example', 'must not include credentials'],
+    ['http://tablemate.example/app', 'must be an origin without a path'],
+    ['http://tablemate.example?x=1', 'must be an origin without a path'],
+    ['http://tablemate.example#top', 'must be an origin without a path'],
+  ])('rejects an unsupported web origin %s', (value, message) => {
+    expect(() => parseEnv({ ...validEnv, WEB_ORIGIN: value })).toThrow(message);
+  });
+
+  it('accepts a trailing slash as the empty path of an origin', () => {
+    expect(
+      parseEnv({ ...validEnv, WEB_ORIGIN: 'http://localhost:3000/' }).webOrigin,
+    ).toBe('http://localhost:3000');
   });
 
   it('derives the production flag from NODE_ENV', () => {

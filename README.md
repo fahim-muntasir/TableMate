@@ -44,9 +44,11 @@ conversation API and renders the server-backed history, and a `/cart` page plus
 state, and confirmed or cancelled status through a same-origin server-side proxy
 with loading, empty, pending, stale-draft, and safe error states. Confirmation
 remains a `yes`/`no` chat turn. Milestone 2D adds a security and documentation
-audit with baseline response hardening. CORS, origin/CSRF validation, and rate
-limiting remain Milestone 1G work. The remaining work is tracked in
-`docs/IMPLEMENTATION_PLAN.md`, with decisions in ADR-035–ADR-049.
+audit with baseline response hardening, and Milestone 1G adds the customer API
+admission controls: exact `Origin`/`Sec-Fetch-Site` validation for state-changing
+requests, per-guest and per-peer token-bucket rate limiting, and a bounded chat
+turn queue. The remaining work is tracked in `docs/IMPLEMENTATION_PLAN.md`, with
+decisions in ADR-035–ADR-050.
 
 Implemented; automated test coverage is in place:
 
@@ -192,9 +194,11 @@ commit `.env`; it is ignored by Git. The key and `GEMINI_MODEL` are validated at
 startup and used when the agent makes model requests. `DATABASE_URL` must point
 at a PostgreSQL database the app may migrate. Set `TELEGRAM_BOT_TOKEN` only when
 running the Telegram interface; the terminal interface does not require it. Set
-`WEB_SESSION_SECRET` (at least 32 characters) only when running the HTTP API. Set
-`API_BASE_URL` only when the backend does not run on the default
-`http://127.0.0.1:3001`; the web app proxies browser `/api` requests to it
+`WEB_SESSION_SECRET` (at least 32 characters) and `WEB_ORIGIN` only when running
+the HTTP API. `WEB_ORIGIN` is the exact browser origin of the customer web app
+(for example `http://localhost:3000`); state-changing API requests from another
+origin are rejected. Set `API_BASE_URL` only when the backend does not run on the
+default `http://127.0.0.1:3001`; the web app proxies browser `/api` requests to it
 server-side.
 
 Create the schema:
@@ -247,6 +251,7 @@ silently skipping database tests.
 | `API_PORT` | No | `3001` | Local port for the HTTP API. |
 | `API_BASE_URL` | Web only | `http://127.0.0.1:3001` | Server-side backend URL used by the Next.js `/api` proxy. Never exposed to the browser. |
 | `WEB_SESSION_SECRET` | HTTP only | none | Secret (at least 32 characters) used to sign and verify the browser guest cookie. Never commit or log it. |
+| `WEB_ORIGIN` | HTTP only | none | Exact browser origin of the customer web app, such as `http://localhost:3000`. `http`/`https` only, no credentials, path, query, or fragment. State-changing `/api/*` requests from another origin are rejected with `403`. |
 | `NODE_ENV` | No | `development` | One of `development`, `test`, `production`. `production` adds the `Secure` cookie attribute. |
 | `RESTAURANT_ID` | No | `tablemate_bistro` | Trusted knowledge tenant used by the agent tool and the API restaurant route. The model and client cannot choose it. |
 | `TEST_DATABASE_URL` | Tests only | none | Dedicated test database; its name must end in `_test`. |
@@ -349,10 +354,11 @@ The adapter is webhook-compatible: `createTelegramBot` returns a grammY `Bot`,
 and a future webhook host can call `bot.handleUpdate(update)` instead of
 `bot.start()`. The Telegram adapter does not use a web framework. The web channel's
 guest identity, session, conversation, cart, and order-read routes are implemented
-over the HTTP API, and the customer web app renders the menu, a server-backed
-text chat, a cart view, and order status from that API. Confirmation remains a
-`yes`/`no` chat turn; CORS, origin/CSRF validation, and rate limiting remain
-Milestone 1G work. See Development status.
+over the HTTP API with origin validation, rate limiting, and a bounded chat queue,
+and the customer web app renders the menu, a server-backed text chat, a cart view,
+and order status from that API. Confirmation remains a `yes`/`no` chat turn. CORS
+is not enabled: the browser never calls the API cross-origin. See Development
+status.
 
 ### HTTP API
 
@@ -396,22 +402,50 @@ customer web app sends `X-Content-Type-Options`, `X-Frame-Options`, and
 `Referrer-Policy` headers and disables `X-Powered-By`; a strict
 Content-Security-Policy is not configured yet.
 
+#### Admission control
+
+Two checks run before a request body is parsed:
+
+- **Origin.** A `POST`, `PUT`, `PATCH`, or `DELETE` under `/api/` must come from
+  `WEB_ORIGIN`. When the request carries `Origin`, it must be a serialized
+  origin (scheme and host only, and `http`/`https`) that matches `WEB_ORIGIN`
+  exactly after normalization; anything else is `403 REQUEST_ORIGIN_REJECTED`.
+  When `Origin` is absent, a `Sec-Fetch-Site` of `same-origin` or `none` is
+  accepted, `cross-site` and `same-site` are rejected, and a request with neither
+  header is accepted because only a non-browser client omits both and it carries
+  no ambient cookie. Reads are never origin-checked.
+- **Rate limits.** In-process token buckets meter chat turns, non-chat writes,
+  guest-session creation, and reads per guest (from the verified cookie) and per
+  socket peer. A rejected request is `429 RATE_LIMITED` with an integer
+  `Retry-After` header. Only the socket peer address is used: `X-Forwarded-For`,
+  `X-Real-IP`, and `Forwarded` are ignored and `trustProxy` stays disabled, so a
+  client cannot mint a new budget by changing a header.
+
+Chat turns also pass through a bounded queue: at most 4 turns call the model at
+once, at most 12 wait, and one session may hold one running plus one waiting turn.
+A turn whose wait exceeds 20 seconds is shed instead of executed. A full session
+queue is `429 RATE_LIMITED`; a full global queue or an expired wait is
+`503 SERVER_BUSY`. Both carry `Retry-After`. Per-session FIFO ordering and the
+`yes`/`no` confirmation workflow are unchanged. Limits and queue sizes are code
+constants (`src/http/rate-limit-policy.ts`, `src/http/chat-queue.ts`), not
+environment variables.
+
 The API process uses `createAppServices`, so it needs the same `.env` as the
 backend (Gemini key and `DATABASE_URL`) even though the read-only routes do not
-call the model. It also requires `WEB_SESSION_SECRET`; the process fails fast with
-a safe message when it is missing.
+call the model. It also requires `WEB_SESSION_SECRET` and `WEB_ORIGIN`; the
+process fails fast with a safe message when either is missing.
 
 #### Conversation
 
 `POST /api/v1/messages` accepts a strict body `{ "message": "..." }` of 1–2,000
 characters and requires a valid guest cookie. The server resolves the session from
-the cookie, serializes concurrent turns for that session in arrival order, and
-forwards the text to the same waiter runner used by the terminal and Telegram.
-Different guests run independently. Client-supplied session, guest, customer,
-restaurant, price, total, or confirmation fields are rejected with `400`. Runner
-failures map to safe envelopes: validation is `400`, an ended/invalid session is
-`401`, and model or turn-budget failures are `503`. The response never includes a
-turn ID, session ID, guest ID, or tool payload.
+the cookie, serializes concurrent turns for that session in arrival order, bounds
+concurrency and queueing, and forwards the text to the same waiter runner used by
+the terminal and Telegram. Different guests run independently. Client-supplied
+session, guest, customer, restaurant, price, total, or confirmation fields are
+rejected with `400`. Runner failures map to safe envelopes: validation is `400`,
+an ended/invalid session is `401`, and model or turn-budget failures are `503`.
+The response never includes a turn ID, session ID, guest ID, or tool payload.
 
 `GET /api/v1/messages` requires a valid cookie and returns
 `{ "messages": [{ "role": "user" | "assistant", "text": "..." }] }` in
@@ -463,9 +497,9 @@ so a client cannot supply a session, customer, or restaurant ID. The session
 state response is `{ active, startedAt, lastActivityAt }` and exposes no
 identifiers. `POST /api/v1/sessions` always re-issues a fresh cookie; a missing,
 malformed, tampered, or expired cookie is rejected with `401 UNAUTHORIZED`
-(create mints a new guest instead). Cart and order-read endpoints are implemented;
-confirmation remains a conversation turn, and CORS plus rate limiting are not
-implemented yet.
+(create mints a new guest instead). Guest-session creation has its own per-peer
+budget because every call can insert a customer and a session row. Confirmation
+remains a conversation turn.
 
 ## Customer web app
 
@@ -667,18 +701,29 @@ tests/
 `src/generated/prisma` is generated by `prisma generate` and is gitignored. Do
 not edit it by hand.
 
-Planned and approved but not yet implemented: CORS, origin/CSRF validation, and
-rate limiting (Milestone 1G). Everything else described above is implemented,
-including the customer web menu, text chat, cart, order status, guest identity,
-session management, conversation turn/history, cart CRUD, and order reads over
-the HTTP API. See `docs/ARCHITECTURE.md` and ADR-035–ADR-049 in
+Planned and approved but not yet implemented: a strict Content-Security-Policy for
+the web app. Everything else described above is implemented, including the
+customer web menu, text chat, cart, order status, guest identity, session
+management, conversation turn/history, cart CRUD, order reads, and the HTTP
+admission controls (origin validation, rate limiting, and the bounded chat queue).
+See `docs/ARCHITECTURE.md` and ADR-035–ADR-050 in
 `docs/TECHNICAL_DECISIONS.md`.
 
 ## Known limitations
 
-- CORS, explicit origin/CSRF validation, and per-guest/per-IP rate limiting are
-  not implemented; they are Milestone 1G work and must be completed before the
-  chat API is exposed publicly.
+- The API sees the Next.js proxy as its socket peer, so per-peer limits are
+  effectively global ceilings for browser traffic. Real per-client IPs would
+  require a trusted reverse proxy that overwrites `X-Forwarded-For` plus a
+  reviewed `trustProxy` setting; neither exists yet.
+- Rate-limit and queue state is in process memory and resets on restart. It is
+  consistent with the single-process deployment constraint but not shared across
+  processes.
+- Per-guest limits are bypassable by discarding the cookie and calling
+  `POST /api/v1/sessions` again; only the per-peer session-creation budget
+  constrains that, so stored rows still grow slowly under sustained abuse.
+- A turn that already started is never cancelled when its client disconnects; only
+  queued turns are skipped. Ending an in-flight model call would change the runner
+  contract.
 - Cart, draft, approval, and order state lives in process memory. A session reset
   clears the cart and conversation, but order snapshots and resolved approval
   records are retained until the process exits; there is no retention sweep yet.

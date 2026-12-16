@@ -34,12 +34,16 @@ describe('HTTP adapter boundaries', () => {
   it('contains the adapter modules', () => {
     expect(files.sort()).toEqual([
       'cart-routes.ts',
+      'chat-queue.ts',
       'envelope.ts',
       'errors.ts',
       'guest-cookie.ts',
       'main.ts',
       'message-routes.ts',
       'order-routes.ts',
+      'origin-guard.ts',
+      'rate-limit-policy.ts',
+      'rate-limiter.ts',
       'server.ts',
       'session-routes.ts',
       'turn-serializer.ts',

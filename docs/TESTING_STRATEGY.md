@@ -16,10 +16,12 @@ experience (cart adapter and view, backend-only pending-order panel, confirmed a
 cancelled read-back, stale drafts, read-only order details, and no confirmation
 path) are implemented with Vitest and jsdom. Milestone 2D adds response-header
 regression tests and contract, logger, and `next.config` coverage for the
-approved hardening. Web-security tests for origin and rate limiting are specified
-but not implemented; they belong to Milestone 1G.
-**Version:** 2.8
-**Date:** 2026-12-15
+approved hardening. Milestone 1G adds deterministic origin, rate-limit, and
+chat-queue coverage: strict serialized-`Origin` parsing, `Sec-Fetch-Site`
+decisions, per-guest and per-peer token buckets, spoofed forwarding headers,
+`429`/`503` with `Retry-After`, queue capacity, overflow, and wait expiry.
+**Version:** 2.9
+**Date:** 2026-12-16
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
 `docs/TECHNICAL_DECISIONS.md`
@@ -55,7 +57,7 @@ Tests assert state transitions, exact error codes, and tool call sequences.
 | Security | `tests/unit/`, `tests/integration/` | Injection, isolation, bypass, leakage (assertions live inside the owning suites; there is no separate `tests/security/` directory) | Scripted |
 | CLI | `tests/cli/` | Input handling, safe errors, cart rendering | Fake runner |
 | CLI integration | `tests/integration/cli/` | Full customer conversation, cart mutation, and order confirmation/cancellation | Scripted model |
-| HTTP integration | `tests/integration/http/` | Envelope, cookie lifecycle, guest isolation, per-session serialization, foreign identifiers, response headers; origin and rate-limit tests are pending Milestone 1G | Scripted model |
+| HTTP integration | `tests/integration/http/` | Envelope, cookie lifecycle, guest isolation, per-session serialization, foreign identifiers, response headers, origin rejection, rate limits, and chat admission | Scripted model |
 | Web | `apps/customer-web` tests | Menu, chat, cart, order details; text rendering; no confirmation path; import boundaries | Fixtures or mock API |
 
 The layers are deliberately overlapping at the boundaries. For example, the
@@ -897,12 +899,25 @@ the model fully cooperates.
   tool forwards the configured tenant. Mocking the retrieval service proves the
   tool contains no duplicated SQL or ranking logic.
 
-### 10.7 Web channel security (cookie and text rendering implemented; origin and rate limits pending)
+### 10.7 Web channel security (implemented)
 
 - Tamper with the signed cookie and assert rejection before the model or services
   run. Implemented in the guest-cookie and HTTP suites.
-- Send a state-changing request from a disallowed origin and assert rejection.
-  Pending with the CORS/origin milestone.
+- Send a state-changing request from a disallowed origin and assert `403` before
+  the model, cart, or session service runs. Cover a foreign origin, a different
+  port and scheme, `Origin: null`, a malformed value, a path, and a duplicated
+  header; cover `Sec-Fetch-Site` `cross-site`, `same-site`, `same-origin`, and
+  `none`, plus the absent-header case. Implemented in
+  `tests/integration/http/origin-guard.test.ts` and
+  `tests/unit/http/origin-guard.test.ts`.
+- Assert per-guest and per-peer budgets with `429` and an integer `Retry-After`,
+  and that a changed `X-Forwarded-For`/`X-Real-IP`/`Forwarded` does not create a
+  new budget. Implemented in `tests/integration/http/rate-limit.test.ts` and
+  `tests/unit/http/rate-limit-policy.test.ts`.
+- Assert chat admission: concurrency cap, global queue bound, per-session bound,
+  wait expiry (including after a slot is granted), abort skipping, and slot
+  release after failure. Implemented in `tests/unit/http/chat-queue.test.ts` and
+  `tests/integration/http/chat-queue.test.ts`.
 - Attempt cross-guest order, draft, and session access; assert not found and no
   existence leak. Implemented in the HTTP suites.
 - Assert prompt injection through the web body cannot change prices, confirm an
@@ -910,13 +925,14 @@ the model fully cooperates.
 - Assert agent output is rendered as text; a script payload in a message or
   knowledge chunk is not executed. Implemented for the menu landing page and the
   text chat; extend to knowledge-backed answer views with those views.
-- Assert errors and logs contain no provider text, SQL, path, or stack trace, and
-  rate limits return a safe error. Error safety and log redaction (including
-  cookie keys) are implemented; rate limits are pending Milestone 1G.
-- Assert `/api/*` responses are private and non-sniffable, and that the web app
-  sets its baseline headers without a CSP. Implemented in
-  `tests/integration/http/security-headers.test.ts` and the web `next.config`
-  test.
+- Assert errors and logs contain no provider text, SQL, path, stack trace, guest
+  identity, peer address, or supplied `Origin` value. Error safety and log
+  redaction (including cookie keys) are implemented; origin and rate-limit suites
+  assert that the rejected value is not echoed.
+- Assert `/api/*` responses are private and non-sniffable on accepted and
+  rejected requests, and that the web app sets its baseline headers without a
+  CSP. Implemented in `tests/integration/http/security-headers.test.ts`, the new
+  admission suites, and the web `next.config` test.
 
 ---
 
@@ -1082,6 +1098,13 @@ Web parity (implemented; run against `npm run dev:api` and `npm run dev:web`):
 21. Tamper with the cookie in a test client and verify the request is rejected
     with `401`.
 22. Send a prompt-injection message and verify nothing changes.
+23. Send a state-changing request with `Origin: http://evil.example` and verify
+    `403 REQUEST_ORIGIN_REJECTED`.
+24. Send a burst of chat turns from one guest and verify `429 RATE_LIMITED` with a
+    positive integer `Retry-After`, then verify the browser UI shows the safe
+    retry message.
+25. Send the same request with a changing `X-Forwarded-For` and verify the limit
+    still applies (the header is ignored).
 
 Record the observed output. Manual checks complement, but do not replace, the
 automated suite.

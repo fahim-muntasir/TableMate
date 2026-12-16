@@ -4,6 +4,8 @@ import { DomainError, type ToolErrorCode } from '../domain/errors.js';
 export interface HttpError {
   readonly statusCode: number;
   readonly error: ApiError;
+  /** Response headers such as `Retry-After`; never derived from client input. */
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -14,12 +16,18 @@ export interface HttpError {
 export class HttpProblem extends Error {
   readonly statusCode: number;
   readonly error: ApiError;
+  readonly headers: Readonly<Record<string, string>> | undefined;
 
-  constructor(statusCode: number, error: ApiError) {
+  constructor(
+    statusCode: number,
+    error: ApiError,
+    headers?: Readonly<Record<string, string>>,
+  ) {
     super(error.message);
     this.name = 'HttpProblem';
     this.statusCode = statusCode;
     this.error = error;
+    this.headers = headers;
   }
 }
 
@@ -73,6 +81,45 @@ export function unauthorizedError(): HttpProblem {
 }
 
 /**
+ * The request did not prove it came from the configured customer web origin.
+ * The reason stays in the server log; the customer sees one fixed message.
+ */
+export function originRejectedError(): HttpProblem {
+  return new HttpProblem(403, {
+    code: 'REQUEST_ORIGIN_REJECTED',
+    message:
+      'This request was rejected because it did not come from the customer web app.',
+    retryable: false,
+  });
+}
+
+/** A per-guest or per-IP budget is exhausted; the wait is bounded and honest. */
+export function rateLimitedError(retryAfterSeconds: number): HttpProblem {
+  return new HttpProblem(
+    429,
+    {
+      code: 'RATE_LIMITED',
+      message: 'Too many requests. Please wait a moment and try again.',
+      retryable: true,
+    },
+    { 'retry-after': String(Math.max(1, Math.ceil(retryAfterSeconds))) },
+  );
+}
+
+/** All chat execution slots and queue space are taken by other turns. */
+export function serverBusyError(retryAfterSeconds: number): HttpProblem {
+  return new HttpProblem(
+    503,
+    {
+      code: 'SERVER_BUSY',
+      message: 'The assistant is busy right now. Please try again in a moment.',
+      retryable: true,
+    },
+    { 'retry-after': String(Math.max(1, Math.ceil(retryAfterSeconds))) },
+  );
+}
+
+/**
  * Fastify rejects malformed JSON and oversized bodies before a route runs. Those
  * are client errors, not internal failures, so map them to a safe 4xx.
  */
@@ -120,7 +167,11 @@ function clientRequestError(error: unknown): HttpError | undefined {
  */
 export function toHttpError(error: unknown): HttpError {
   if (error instanceof HttpProblem) {
-    return { statusCode: error.statusCode, error: error.error };
+    return {
+      statusCode: error.statusCode,
+      error: error.error,
+      ...(error.headers === undefined ? {} : { headers: error.headers }),
+    };
   }
 
   if (error instanceof DomainError) {
