@@ -6,14 +6,17 @@ import type {
 } from 'ai';
 import { DatabaseError } from '../db/errors.js';
 import type { Logger } from '../logging/logger.js';
+import type { PresentationBlock } from '../domain/presentation.js';
 import type { Order } from '../domain/types.js';
 import type { OrderApprovalWorkflow } from '../services/order-approval-workflow.js';
+import type { PresentationService } from '../services/presentation.service.js';
 import {
   InvalidSessionIdError,
   SessionNotFoundError,
   type ConversationSession,
   type ConversationSessionStore,
 } from '../session/conversation-session-store.js';
+import { collectPresentationToolTrace } from './presentation-trace.js';
 import { createWaiterAgent } from './waiter-agent.js';
 
 export const DEFAULT_MAX_TURNS = 12;
@@ -33,7 +36,12 @@ export interface RunnerErrorMapping {
 }
 
 export type WaiterTurnResult =
-  | { readonly ok: true; readonly text: string; readonly turnId: string }
+  | {
+      readonly ok: true;
+      readonly text: string;
+      readonly turnId: string;
+      readonly blocks?: readonly PresentationBlock[];
+    }
   | {
       readonly ok: false;
       readonly code: WaiterRunnerErrorCode;
@@ -49,6 +57,7 @@ export interface WaiterRunnerOptions {
   readonly maxTurns?: number | undefined;
   readonly createTurnId?: (() => string) | undefined;
   readonly approvalWorkflow?: OrderApprovalWorkflow | undefined;
+  readonly presentationService?: PresentationService | undefined;
 }
 
 const SAFE_RUNNER_MESSAGES = {
@@ -89,6 +98,7 @@ export class WaiterRunner {
   readonly #maxTurns: number;
   readonly #createTurnId: () => string;
   readonly #approvalWorkflow: OrderApprovalWorkflow | undefined;
+  readonly #presentationService: PresentationService | undefined;
 
   constructor({
     tools,
@@ -98,6 +108,7 @@ export class WaiterRunner {
     maxTurns = DEFAULT_MAX_TURNS,
     createTurnId,
     approvalWorkflow,
+    presentationService,
   }: WaiterRunnerOptions) {
     this.agent = createWaiterAgent({ tools, model, maxSteps: maxTurns });
     this.#logger = logger;
@@ -105,6 +116,7 @@ export class WaiterRunner {
     this.#maxTurns = maxTurns;
     this.#createTurnId = createTurnId ?? (() => `turn_${randomUUID()}`);
     this.#approvalWorkflow = approvalWorkflow;
+    this.#presentationService = presentationService;
   }
 
   #cancelUnpresentedPendingOrder(sessionId: string, logger: Logger | undefined): void {
@@ -207,11 +219,19 @@ export class WaiterRunner {
       } else {
         approvalText = 'There is no pending order confirmation for this conversation.';
       }
+      const approvalBlocks =
+        approval.kind === 'failed'
+          ? []
+          : (this.#presentationService?.buildApprovalBlocks(approval) ?? []);
       try {
-        await this.#sessionStore.appendMessages(sessionId, [
-          { role: 'user', content: input },
-          { role: 'assistant', content: approvalText },
-        ]);
+        await this.#sessionStore.appendMessages(
+          sessionId,
+          [
+            { role: 'user', content: input },
+            { role: 'assistant', content: approvalText },
+          ],
+          [null, approvalBlocks.length > 0 ? approvalBlocks : null],
+        );
       } catch (error) {
         logger?.error('order.approval_history_error', {
           errorName: error instanceof Error ? error.name : typeof error,
@@ -222,7 +242,12 @@ export class WaiterRunner {
         return { ok: false, code: 'INTERNAL_ERROR', text: approvalText, turnId };
       }
       logger?.info('turn.end', { outcome: 'approval', responseLength: approvalText.length });
-      return { ok: true, text: approvalText, turnId };
+      return {
+        ok: true,
+        text: approvalText,
+        turnId,
+        ...(approvalBlocks.length > 0 ? { blocks: approvalBlocks } : {}),
+      };
     }
     try {
       const result = await this.agent.generate({
@@ -255,18 +280,54 @@ export class WaiterRunner {
       }
 
       const pendingOrder = this.#approvalWorkflow?.getPendingOrder(sessionId);
-      const responseText = pendingOrder === undefined
-        ? result.text
+      const pendingPrompt = pendingOrder === undefined
+        ? undefined
         : `${formatOrderSummary(pendingOrder)}\nPlease reply yes/y to confirm or no/n to cancel.`;
-      await this.#sessionStore.appendMessages(sessionId, [
-        { role: 'user', content: input },
+      const responseText = pendingPrompt ?? result.text;
+      const blocks = this.#presentationService?.buildFromToolTrace(
+        collectPresentationToolTrace(result.steps),
+        { pendingOrder },
+      ) ?? [];
+      const assistantPresentation = blocks.length > 0 ? blocks : null;
+
+      const storedMessages = [
+        { role: 'user' as const, content: input },
         ...result.responseMessages,
-        ...(pendingOrder === undefined
+        ...(pendingPrompt === undefined
           ? []
-          : [{ role: 'assistant' as const, content: `${formatOrderSummary(pendingOrder)}\nPlease reply yes/y to confirm or no/n to cancel.` }]),
-      ]);
+          : [{ role: 'assistant' as const, content: pendingPrompt }]),
+      ];
+      const presentations: (readonly PresentationBlock[] | null)[] =
+        storedMessages.map(() => null);
+      if (assistantPresentation !== null) {
+        let targetIndex = -1;
+        if (pendingPrompt !== undefined) {
+          targetIndex = storedMessages.length - 1;
+        } else {
+          for (let index = storedMessages.length - 1; index >= 1; index -= 1) {
+            if (storedMessages[index]?.role === 'assistant') {
+              targetIndex = index;
+              break;
+            }
+          }
+        }
+        if (targetIndex >= 0) {
+          presentations[targetIndex] = assistantPresentation;
+        }
+      }
+
+      await this.#sessionStore.appendMessages(
+        sessionId,
+        storedMessages,
+        presentations,
+      );
       logger?.info('turn.end', { outcome: 'ok', responseLength: responseText.length });
-      return { ok: true, text: responseText, turnId };
+      return {
+        ok: true,
+        text: responseText,
+        turnId,
+        ...(blocks.length > 0 ? { blocks } : {}),
+      };
     } catch (error) {
       this.#cancelUnpresentedPendingOrder(sessionId, logger);
       if (error instanceof InvalidSessionIdError) {

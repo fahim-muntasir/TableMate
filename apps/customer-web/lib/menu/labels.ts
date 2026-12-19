@@ -1,4 +1,8 @@
-import type { Allergen, DietaryTag } from '@tablemate/contracts';
+import type {
+  Allergen,
+  DietaryTag,
+  PreferenceTag,
+} from '@tablemate/contracts';
 
 export const DIETARY_TAG_LABELS: Readonly<Record<DietaryTag, string>> = {
   vegetarian: 'Vegetarian',
@@ -7,6 +11,14 @@ export const DIETARY_TAG_LABELS: Readonly<Record<DietaryTag, string>> = {
   dairy_free: 'Dairy-free',
   nut_free: 'Nut-free',
   halal: 'Halal',
+};
+
+export const PREFERENCE_TAG_LABELS: Readonly<Record<PreferenceTag, string>> = {
+  spicy: 'Spicy',
+  sweet: 'Sweet',
+  light: 'Light',
+  rich: 'Rich',
+  high_protein: 'High protein',
 };
 
 export const ALLERGEN_LABELS: Readonly<Record<Allergen, string>> = {

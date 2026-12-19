@@ -1,7 +1,7 @@
 'use client';
 
 import { MESSAGE_MAX_LENGTH } from '@tablemate/contracts';
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, Ref } from 'react';
 
 export function ChatComposer({
   draft,
@@ -9,12 +9,14 @@ export function ChatComposer({
   onSend,
   canSend,
   busy,
+  textareaRef,
 }: {
   readonly draft: string;
   readonly onChange: (value: string) => void;
   readonly onSend: () => void;
   readonly canSend: boolean;
   readonly busy: boolean;
+  readonly textareaRef?: Ref<HTMLTextAreaElement> | undefined;
 }) {
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
     if (
@@ -47,6 +49,7 @@ export function ChatComposer({
           Message
         </label>
         <textarea
+          ref={textareaRef}
           id="chat-message"
           name="message"
           rows={1}

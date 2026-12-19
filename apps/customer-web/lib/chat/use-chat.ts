@@ -1,4 +1,8 @@
-import { MESSAGE_MAX_LENGTH, type ConversationMessage } from '@tablemate/contracts';
+import {
+  MESSAGE_MAX_LENGTH,
+  type ConversationMessage,
+  type PresentationBlock,
+} from '@tablemate/contracts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { WebApiError } from '../web-api-error';
 import {
@@ -12,6 +16,7 @@ export interface ChatMessage {
   readonly id: string;
   readonly role: 'user' | 'assistant';
   readonly text: string;
+  readonly blocks?: readonly PresentationBlock[];
 }
 
 export type ChatStatus = 'loading' | 'ready' | 'error';
@@ -85,6 +90,7 @@ export function useChat(options: UseChatOptions = {}): ChatController {
         id: nextMessageId(),
         role: message.role,
         text: message.text,
+        ...(message.blocks === undefined ? {} : { blocks: message.blocks }),
       })),
     [nextMessageId],
   );
@@ -163,7 +169,12 @@ export function useChat(options: UseChatOptions = {}): ChatController {
 
       setMessages((current) => [
         ...current,
-        { id: nextMessageId(), role: 'assistant', text: reply.text },
+        {
+          id: nextMessageId(),
+          role: 'assistant',
+          text: reply.text,
+          ...(reply.blocks === undefined ? {} : { blocks: reply.blocks }),
+        },
       ]);
     } catch (caught) {
       if (!mountedRef.current) {

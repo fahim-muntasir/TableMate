@@ -1,6 +1,8 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import type { FoodCardData, PresentationBlock } from '@tablemate/contracts';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { ChatShell } from '../components/chat/chat-shell';
+import { createCartApi } from '../lib/cart/cart-api';
 import { createChatApi } from '../lib/chat/chat-api';
 import { createOrderApi } from '../lib/orders/order-api';
 import {
@@ -9,25 +11,60 @@ import {
   type ChatFetchHandlers,
   type FetchCall,
   deferred,
+  jsonResponse,
+  okError,
   okHistory,
   okReply,
   okSession,
   textResponse,
   userMessageFixture,
 } from './chat-fixtures';
+import { cartFixture } from './store-fixtures';
 
 function renderChat(handlers: ChatFetchHandlers = {}) {
   const { fetchImpl, calls } = createChatFetch(handlers);
   const api = createChatApi({ fetchImpl });
   const orderApi = createOrderApi({ fetchImpl });
-  const utils = render(<ChatShell api={api} orderApi={orderApi} />);
+  const cartApi = createCartApi({ fetchImpl });
+  const utils = render(
+    <ChatShell api={api} orderApi={orderApi} cartApi={cartApi} />,
+  );
 
   return { ...utils, calls };
+}
+
+const samosaFoodCard: FoodCardData = {
+  menuItemId: 'vegetable_samosa',
+  name: 'Vegetable Samosa',
+  description: 'Crisp pastry filled with spiced potato and green peas.',
+  priceCents: 15_000,
+  currency: 'BDT',
+  available: true,
+  isVegetarian: true,
+  isSpicy: false,
+  dietaryTags: ['vegetarian', 'halal'],
+  allergens: ['gluten'],
+};
+
+function foodCardsBlock(): PresentationBlock {
+  return {
+    type: 'food_cards',
+    title: 'Matching dishes',
+    items: [samosaFoodCard],
+    truncated: false,
+  };
 }
 
 function messagePosts(calls: readonly FetchCall[]): FetchCall[] {
   return calls.filter(
     (call) => call.url === '/api/v1/messages' && call.init?.method === 'POST',
+  );
+}
+
+function cartAddPosts(calls: readonly FetchCall[]): FetchCall[] {
+  return calls.filter(
+    (call) =>
+      call.url === '/api/v1/cart/items' && call.init?.method === 'POST',
   );
 }
 
@@ -398,6 +435,273 @@ describe('ChatShell', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(
       screen.queryByRole('button', { name: /confirm|place order/i }),
+    ).toBeNull();
+  });
+
+  it('renders backend presentation blocks from history and new replies', async () => {
+    renderChat({
+      history: () =>
+        okHistory([
+          {
+            role: 'assistant',
+            text: 'Here are matching dishes.',
+            blocks: [foodCardsBlock()],
+          },
+        ]),
+      send: () =>
+        okReply('Added a recommendation.', [
+          {
+            type: 'suggested_replies',
+            choices: [
+              { label: 'Show starters', message: 'Show me the starters.' },
+            ],
+          },
+        ]),
+    });
+
+    expect(await screen.findByText('Matching dishes')).toBeInTheDocument();
+    expect(screen.getByText('Vegetable Samosa')).toBeInTheDocument();
+    expect(screen.getByText('BDT 150.00')).toBeInTheDocument();
+
+    typeDraft('Recommend something');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText('Added a recommendation.')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Show starters' }),
+    ).toBeInTheDocument();
+  });
+
+  it('fills and focuses the composer from a suggested reply without sending', async () => {
+    const { calls } = renderChat({
+      history: () =>
+        okHistory([
+          {
+            role: 'assistant',
+            text: 'Choose a next step.',
+            blocks: [
+              {
+                type: 'suggested_replies',
+                choices: [
+                  { label: 'Show starters', message: 'Show me the starters.' },
+                ],
+              },
+            ],
+          },
+        ]),
+    });
+
+    await screen.findByText('Choose a next step.');
+    fireEvent.click(screen.getByRole('button', { name: 'Show starters' }));
+
+    expect(composer()).toHaveValue('Show me the starters.');
+    expect(composer()).toHaveFocus();
+    expect(messagePosts(calls)).toHaveLength(0);
+  });
+
+  it('fills only yes/no confirmation choices and never confirms from a button', async () => {
+    const { calls } = renderChat({
+      history: () =>
+        okHistory([
+          {
+            role: 'assistant',
+            text: 'Please confirm.',
+            blocks: [
+              {
+                type: 'suggested_replies',
+                choices: [
+                  { label: 'Confirm order', message: 'yes' },
+                  { label: 'Cancel order', message: 'no' },
+                ],
+              },
+            ],
+          },
+        ]),
+    });
+
+    await screen.findByText('Please confirm.');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+
+    expect(composer()).toHaveValue('yes');
+    expect(messagePosts(calls)).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
+    expect(composer()).toHaveValue('no');
+    expect(messagePosts(calls)).toHaveLength(0);
+  });
+
+  it('opens an accessible food detail dialog and closes it with Escape', async () => {
+    renderChat({
+      history: () =>
+        okHistory([
+          {
+            role: 'assistant',
+            text: 'Try these.',
+            blocks: [foodCardsBlock()],
+          },
+        ]),
+    });
+
+    await screen.findByText('Try these.');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'View details for Vegetable Samosa' }),
+    );
+
+    const dialog = screen.getByRole('dialog', { name: 'Vegetable Samosa' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(within(dialog).getByText(/Gluten/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/not a safety guarantee/i),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('adds a dish to the backend cart and shows the authoritative success result', async () => {
+    const { calls } = renderChat({
+      history: () =>
+        okHistory([
+          {
+            role: 'assistant',
+            text: 'Try these.',
+            blocks: [foodCardsBlock()],
+          },
+        ]),
+      addToCart: () => jsonResponse({ ok: true, data: { cart: cartFixture } }),
+    });
+
+    await screen.findByText('Try these.');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Add Vegetable Samosa to cart' }),
+    );
+
+    expect(await screen.findByText('Added to your cart.')).toBeInTheDocument();
+    const posts = cartAddPosts(calls);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.init?.body).toBe(
+      JSON.stringify({ menuItemId: 'vegetable_samosa', quantity: 1 }),
+    );
+    expect(messagePosts(calls)).toHaveLength(0);
+  });
+
+  it('guards an add-to-cart click while a request is pending', async () => {
+    const pending = deferred<Response>();
+    const { calls } = renderChat({
+      history: () =>
+        okHistory([
+          {
+            role: 'assistant',
+            text: 'Try these.',
+            blocks: [foodCardsBlock()],
+          },
+        ]),
+      addToCart: () => pending.promise,
+    });
+
+    await screen.findByText('Try these.');
+    const addButton = screen.getByRole('button', {
+      name: 'Add Vegetable Samosa to cart',
+    });
+    fireEvent.click(addButton);
+    fireEvent.click(addButton);
+
+    expect(addButton).toBeDisabled();
+    expect(addButton).toHaveTextContent('Adding...');
+    expect(cartAddPosts(calls)).toHaveLength(1);
+
+    await act(async () => {
+      pending.resolve(jsonResponse({ ok: true, data: { cart: cartFixture } }));
+    });
+    expect(await screen.findByText('Added to your cart.')).toBeInTheDocument();
+  });
+
+  it('shows a safe add-to-cart error without mutating local cart state', async () => {
+    renderChat({
+      history: () =>
+        okHistory([
+          {
+            role: 'assistant',
+            text: 'Try these.',
+            blocks: [foodCardsBlock()],
+          },
+        ]),
+      addToCart: () =>
+        okError(
+          'That item is not available right now.',
+          false,
+          409,
+          'ITEM_UNAVAILABLE',
+        ),
+    });
+
+    await screen.findByText('Try these.');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Add Vegetable Samosa to cart' }),
+    );
+
+    const alerts = await screen.findAllByRole('alert');
+    expect(
+      alerts.some((alert) =>
+        alert.textContent?.includes('That item is not available right now.'),
+      ),
+    ).toBe(true);
+  });
+
+  it('renders inline cart and order summaries with backend values only', async () => {
+    renderChat({
+      history: () =>
+        okHistory([
+          {
+            role: 'assistant',
+            text: 'Here is your order.',
+            blocks: [
+              { type: 'cart_summary', cart: cartFixture },
+              {
+                type: 'order_summary',
+                order: {
+                  orderId: 'ord_11111111-1111-4111-8111-111111111111',
+                  status: 'PENDING_CONFIRMATION',
+                  lines: [
+                    {
+                      menuItemId: 'chicken_biryani',
+                      name: 'Chicken Biryani',
+                      quantity: 1,
+                      unitPriceCents: 45_000,
+                      lineTotalCents: 45_000,
+                    },
+                  ],
+                  itemCount: 1,
+                  subtotalCents: 45_000,
+                  totalCents: 45_000,
+                  currency: 'BDT',
+                  createdAt: '2026-12-14T06:00:00.000Z',
+                  updatedAt: '2026-12-14T06:00:00.000Z',
+                  expiresAt: '2026-12-14T06:10:00.000Z',
+                  confirmedAt: null,
+                  cancelledAt: null,
+                },
+              },
+            ],
+          },
+        ]),
+    });
+
+    expect(await screen.findByText('Your cart')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Cart summary' })).toHaveTextContent(
+      'BDT 610.00',
+    );
+    expect(
+      screen.getByRole('region', { name: 'Order summary' }),
+    ).toHaveTextContent('BDT 450.00');
+    expect(
+      screen.getByRole('link', { name: 'View order details' }),
+    ).toHaveAttribute(
+      'href',
+      '/orders/ord_11111111-1111-4111-8111-111111111111',
+    );
+    expect(
+      screen.queryByRole('button', { name: /^confirm$/i }),
     ).toBeNull();
   });
 });

@@ -11,11 +11,13 @@ implements the text-only waiter chat view; Milestone 2C implements the customer
 cart, pending-order panel, and read-only order details view; Milestone 2D adds
 baseline transport hardening and a documentation audit; Milestone 1G adds customer
 API admission controls: exact `Origin`/`Sec-Fetch-Site` validation, per-guest and
-per-peer rate limiting, and a bounded chat-turn queue. Confirmation remains a
-`yes`/`no` chat turn. CORS is not enabled because the browser never calls the API
+per-peer rate limiting, and a bounded chat-turn queue. Customer Experience 3A
+adds backend-authored presentation blocks to the customer web chat while keeping
+the model prose-only, plain-text channels unchanged, and confirmation a `yes`/`no`
+chat turn. CORS is not enabled because the browser never calls the API
 cross-origin. Individual ADR statuses are listed in the decision index
-(ADR-035–ADR-050).
-**Version:** 2.5
+(ADR-035–ADR-051).
+**Version:** 2.6
 **Date:** 2026-12-16
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -87,13 +89,14 @@ in ADRs and examples describe the initial design and are superseded by it.
 | ADR-041 | `tablemate_bistro` is the only web restaurant this milestone | Accepted (approved 2026-12-12) |
 | ADR-042 | Non-streaming HTTP request/response initially | Accepted (approved 2026-12-12) |
 | ADR-043 | Order confirmation stays inside the existing runner workflow | Accepted (approved 2026-12-12; implemented 1D) |
-| ADR-044 | HTTP conversation turns reuse the runner; history is a text-only projection | Implemented (1D) |
+| ADR-044 | HTTP conversation turns reuse the runner; history is a projected user/assistant view (text-only in 1D; optional assistant presentation blocks added by ADR-051) | Implemented (1D; extended by 3A) |
 | ADR-045 | Cart CRUD and order reads reuse the deterministic services; confirmation stays a chat turn | Implemented (1E) |
 | ADR-046 | Customer web menu foundation: server-rendered Next.js, contract-validated API client, same-origin proxy, Tailwind CSS | Implemented (2A) |
 | ADR-047 | Customer web text chat: dedicated route, server-backed history, existing session/reset endpoints, plain-text rendering, one-turn guard | Implemented (2B) |
 | ADR-048 | Customer web cart and order experience: backend-only pending state, chat confirmation, read-only order details, shared browser transport | Implemented (2C) |
 | ADR-049 | Baseline transport hardening: private API cache headers, bounded request-receive timeout, restricted link protocols, cookie-aware redaction, web response headers | Implemented (2D) |
 | ADR-050 | Customer API admission control: strict Origin/Sec-Fetch-Site validation, in-process token-bucket rate limits, bounded chat queue with a whole-wait deadline | Implemented (1G) |
+| ADR-051 | Backend-authored presentation blocks for the customer web chat: additive assistant blocks, prose-only model, reply-choice tool, assistant-only persistence, web rendering | Implemented (3A) |
 
 ---
 
@@ -2301,3 +2304,107 @@ any client-supplied `X-Forwarded-For` is forwarded verbatim.
 - A misconfigured `WEB_ORIGIN` fails closed: real browser writes receive `403`.
   Development on a LAN address needs the matching origin.
 - The CLI and Telegram interfaces are untouched; they do not import `src/http`.
+
+---
+
+## 57. ADR-051 — Backend-authored presentation blocks for the customer web chat
+
+**Status.** Implemented in Customer Experience 3A (2026-12-16).
+
+**Context.** The customer web chat could only render assistant prose. The model
+could describe dishes and carts, but it could not show interactive menu cards,
+dish details, or authoritative summaries without either asking the model to
+produce markup or parsing free-form prose. Both would move presentation and
+business facts toward the model and break the rule that the backend owns prices,
+availability, cart contents, totals, and confirmation state. The terminal and
+Telegram channels still need plain text, and confirmation must remain a direct
+`yes`/`no` chat turn through the existing application approval workflow.
+
+**Decision.**
+
+- **Additive message contract.** An assistant message keeps its required plain
+  `text` and may include optional validated `blocks`. Blocks are rejected on user
+  messages. Existing clients and plain-text channels can ignore blocks and keep
+  rendering text; no Markdown parser or HTML/JSX channel is introduced.
+- **Strict bounded block types.** `packages/contracts/src/presentation.ts`
+  defines discriminated-union schemas for `text`, `notice`, `food_cards`,
+  `menu_collection`, `food_detail`, `suggested_replies`, `cart_summary`, and
+  `order_summary`. A message carries at most 8 blocks, cards/collections at most
+  12 items, and suggested replies at most 4 choices. At most one
+  `suggested_replies` block is allowed and it must be the final block, so actions
+  cannot hide after choices. Optional image URLs must be site-relative paths
+  starting with a single `/`; leading whitespace, external hosts, protocol-relative
+  URLs, backslashes, control characters, traversal segments, and non-HTTP schemes
+  are rejected. The UI shows a placeholder when an image is absent or fails.
+- **Backend authors blocks.** `PresentationService` builds blocks deterministically
+  from validated successful tool results in the turn trace, not from model prose
+  or arguments. A small `offer_reply_choices` tool lets the model request one to
+  four short suggested replies; each is a label plus the exact customer message,
+  and selecting one only fills and focuses the composer. There is no action or
+  confirmation tool. `search_restaurant_knowledge` stays prose-only. Failed,
+  max-step, and error turns emit no blocks, and one malformed tool result cannot
+  break the chat reply.
+- **Confirmation stays authoritative.** When a turn creates a pending order, the
+  builder removes any `cart_summary` and emits one `order_summary` from the
+  backend snapshot plus application-owned Confirm/Cancel choices. Those choices
+  override any model-suggested replies. Approval turns produce the confirmed
+  order summary or a safe notice for declined, resolved, expired, missing, or
+  failed outcomes. The confirmation choices only fill `yes`/`no` into the
+  composer; the customer must still send the chat turn. No confirmation
+  identifier, endpoint, or auto-confirm path exists.
+- **Shared public order projection.** `src/domain/order-projection.ts` defines the
+  public `orderDataSchema` and `toOrderData`, used by both HTTP order routes and
+  the presentation builder. Session ownership, cart fingerprint, and all
+  confirmation identifiers stay server-side. Cart and order blocks carry only
+  contract-validated backend DTOs.
+- **Persistence aligned by message index.** Prisma `ConversationMessage` gains a
+  nullable `presentation` JSONB column (`20261216000000_add_message_presentation`).
+  The session store accepts optional presentations aligned with the appended or
+  replaced messages and rejects non-assistant presentations or length mismatches.
+  History projection returns valid stored blocks on assistant messages and
+  degrades malformed or stale stored blocks to text-only entries. Existing rows
+  remain text-only.
+- **Web rendering only.** `apps/customer-web` renders validated blocks as React
+  text with the existing design tokens: responsive food-card grids, an accessible
+  dish detail dialog/panel, notices, inline cart/order summaries, and suggested
+  reply buttons. Add-to-cart calls the existing `POST /api/v1/cart/items` through
+  a guarded hook and shows backend-confirmed feedback; it never mutates local
+  totals. Suggested replies never auto-send or confirm. The browser keeps no
+  storage, confirmation ID, or price arithmetic.
+
+**Alternatives considered.**
+
+- Letting the model emit HTML, JSX, Markdown, or arbitrary JSON blocks: rejected.
+  It invites injection, untrusted layouts, and model-invented prices or
+  confirmation state; output could not be trusted even with sanitization.
+- Parsing tool calls or prose in the browser to infer cards: rejected. The browser
+  would duplicate backend semantics and become coupled to model wording or
+  internals, and could drift from the authoritative contracts.
+- Requiring blocks on every assistant message: rejected. Plain prose replies and
+  existing persisted histories remain valid, and Telegram/CLI stay text-only.
+- A separate confirmation button or endpoint: rejected. It contradicts ADR-027,
+  ADR-043, and the invariant that confirmation is a direct customer response
+  through the application state machine.
+- Storing blocks in a new table or rewriting existing messages: rejected. A
+  nullable column aligned with the message sequence is the smallest migration and
+  keeps old history intact.
+- Rejecting an entire history read when one stored block is malformed: rejected.
+  Degrading that message to its text keeps history readable and avoids turning
+  old/corrupt data into a persistent outage.
+
+**Consequences.**
+
+- The web chat can present rich, interactive dish and order UI while the model
+  remains prose-only and every price, availability flag, cart line, total, and
+  order status still comes from validated backend results.
+- Telegram and the terminal ignore `blocks` and keep their existing text
+  behavior; CLI and Telegram tests assert no block-driven behavior leaks in.
+- Assistant message JSON grows by the presentation payload, bounded by the
+  contract limits. Stored blocks can become stale relative to later cart or
+  profile changes, so summaries describe the turn in which they were authored;
+  live cart and order pages remain the source of truth for current state.
+- Images are optional site-relative paths; the product ships no image assets or
+  upload pipeline yet, so cards without a valid image show a placeholder.
+- A malformed stored presentation fails closed to text-only rather than causing a
+  history error. The model still cannot emit blocks directly; only the backend
+  builder can.

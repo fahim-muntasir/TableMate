@@ -116,6 +116,25 @@ describe('telegram message handler', () => {
     );
   });
 
+  it('returns only plain text when a turn also carries presentation blocks', async () => {
+    const { handler } = createHarness(async () => ({
+      ok: true,
+      text: 'Here is the menu.',
+      turnId: 'turn_test',
+      blocks: [
+        {
+          type: 'notice',
+          tone: 'info',
+          text: 'Visual information is web-only.',
+        },
+      ],
+    }));
+
+    await expect(handler.handle(message('Show me the menu.'))).resolves.toBe(
+      'Here is the menu.',
+    );
+  });
+
   it('passes normal text to the runner with the mapped session', async () => {
     const seen: Array<{ text: string; sessionId: string | undefined }> = [];
     const { handler, sessionRegistry } = createHarness(async (text, sessionId) => {

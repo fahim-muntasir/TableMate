@@ -8,6 +8,9 @@ import {
 import { createCustomerRepository } from '../../../src/repositories/customer.repository.js';
 import { createConversationSessionRepository } from '../../../src/repositories/conversation-session.repository.js';
 import { createCartService } from '../../../src/services/cart.service.js';
+import {
+  createConversationHistoryService,
+} from '../../../src/services/conversation-history.service.js';
 import { createCustomerSessionService } from '../../../src/services/customer-session.service.js';
 import { createMenuService } from '../../../src/services/menu.service.js';
 import {
@@ -143,6 +146,55 @@ describe('PostgreSQL conversation persistence', () => {
         },
       ],
     });
+  });
+
+  it('persists nullable assistant presentation metadata and degrades malformed stored blocks', async () => {
+    const store = createStore();
+    const sessionId = (await store.createSession()).sessionId;
+    const blocks = [
+      {
+        type: 'notice' as const,
+        tone: 'warning' as const,
+        text: 'Allergen data is mock data. Please speak with restaurant staff.',
+      },
+    ];
+
+    await store.appendMessages(
+      sessionId,
+      [
+        { role: 'user', content: 'Is this safe for allergies?' },
+        { role: 'assistant', content: 'Please check with staff.' },
+      ],
+      [null, blocks],
+    );
+
+    const restored = await store.getSession(sessionId);
+    expect(restored.messages).toHaveLength(2);
+    expect(restored.presentations).toEqual([null, blocks]);
+
+    const rows = await testDatabase.database.prisma.conversationMessage.findMany({
+      where: { sessionId },
+      orderBy: { sequence: 'asc' },
+      select: { role: true, presentation: true },
+    });
+    expect(rows[0]?.presentation).toBeNull();
+    expect(rows[1]?.presentation).toEqual(blocks);
+
+    const history = createConversationHistoryService({ sessionStore: store });
+    await expect(history.getHistory(sessionId)).resolves.toEqual([
+      { role: 'user', text: 'Is this safe for allergies?' },
+      { role: 'assistant', text: 'Please check with staff.', blocks },
+    ]);
+
+    await testDatabase.database.prisma.conversationMessage.updateMany({
+      where: { sessionId, role: 'ASSISTANT' },
+      data: { presentation: { type: 'html', html: '<script>alert(1)</script>' } },
+    });
+
+    await expect(history.getHistory(sessionId)).resolves.toEqual([
+      { role: 'user', text: 'Is this safe for allergies?' },
+      { role: 'assistant', text: 'Please check with staff.' },
+    ]);
   });
 
   it('keeps history after a new database client reconnects', async () => {

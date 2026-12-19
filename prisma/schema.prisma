@@ -81,6 +81,9 @@ model ConversationMessage {
   // Complete AI SDK ModelMessage, including content parts, tool calls,
   // tool results, and provider options. Validated with modelMessageSchema.
   payload   Json
+  // Optional backend-authored presentation blocks for an assistant message.
+  // Nullable so existing history and non-web channels remain text-only.
+  presentation Json?
   createdAt DateTime            @default(now())
 
   @@unique([sessionId, sequence])

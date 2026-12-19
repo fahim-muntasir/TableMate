@@ -7,13 +7,19 @@ export function ChatTranscript({
   isSending,
   isLoading,
   showEmptyState,
+  busy,
   onSuggestion,
+  onAddToCart,
+  addingItemId,
 }: {
   readonly messages: readonly ChatMessage[];
   readonly isSending: boolean;
   readonly isLoading: boolean;
   readonly showEmptyState: boolean;
+  readonly busy: boolean;
   readonly onSuggestion: (suggestion: string) => void;
+  readonly onAddToCart?: ((menuItemId: string) => void) | undefined;
+  readonly addingItemId?: string | null | undefined;
 }) {
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -74,7 +80,14 @@ export function ChatTranscript({
 
       <div className="space-y-3">
         {messages.map((message) => (
-          <ChatBubble key={message.id} message={message} />
+          <ChatBubble
+            key={message.id}
+            message={message}
+            onSuggestedReply={onSuggestion}
+            onAddToCart={onAddToCart}
+            addingItemId={addingItemId}
+            suggestionsDisabled={busy}
+          />
         ))}
       </div>
 

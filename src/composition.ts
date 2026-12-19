@@ -27,6 +27,7 @@ import {
   type OrderApprovalWorkflow,
 } from './services/order-approval-workflow.js';
 import { createOrderService, type OrderService } from './services/order.service.js';
+import { createPresentationService } from './services/presentation.service.js';
 import {
   createRestaurantService,
   type RestaurantService,
@@ -35,7 +36,13 @@ import {
   createConversationSessionStore,
   type ConversationSessionStore,
 } from './session/conversation-session-store.js';
-import { createCartTools, createKnowledgeTools, createMenuTools, createOrderTools } from './agent/tools/index.js';
+import {
+  createCartTools,
+  createKnowledgeTools,
+  createMenuTools,
+  createOrderTools,
+  createPresentationTools,
+} from './agent/tools/index.js';
 import { createWaiterRunner, type WaiterRunner } from './agent/runner.js';
 import { createGeminiEmbeddingService } from './embeddings/gemini-embedding.js';
 import type { KnowledgeIngestionService } from './services/knowledge-ingestion.service.js';
@@ -116,6 +123,7 @@ export function createAppServices({
     queryEmbeddingService: createQueryEmbeddingService(config),
     logger,
   });
+  const presentationService = createPresentationService();
   const tools = {
     ...createMenuTools({ menuService, logger }),
     ...createCartTools({ cartService, logger }),
@@ -125,6 +133,7 @@ export function createAppServices({
       restaurantId: config.restaurantId,
       logger,
     }),
+    ...createPresentationTools({ presentationService, logger }),
   };
   const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
   const runner = createWaiterRunner({
@@ -132,6 +141,7 @@ export function createAppServices({
     model: google(config.geminiModel),
     sessionStore,
     approvalWorkflow,
+    presentationService,
     logger,
   });
 

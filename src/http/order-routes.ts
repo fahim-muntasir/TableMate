@@ -8,6 +8,7 @@ import {
 } from '@tablemate/contracts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { DomainError } from '../domain/errors.js';
+import { toOrderData } from '../domain/order-projection.js';
 import type { Order } from '../domain/types.js';
 import type { OrderService } from '../services/order.service.js';
 import { envelope } from './envelope.js';
@@ -50,26 +51,7 @@ function assertEmptyQuery(query: unknown): void {
   }
 }
 
-/**
- * Projects an internal order snapshot onto the public DTO. Session ownership,
- * the cart fingerprint, and confirmation data never cross this boundary.
- */
-export function toOrderData(order: Order): OrderData {
-  return orderDataSchema.parse({
-    orderId: order.orderId,
-    status: order.status,
-    lines: order.lines.map((line) => ({ ...line })),
-    itemCount: order.itemCount,
-    subtotalCents: order.subtotalCents,
-    totalCents: order.totalCents,
-    currency: order.currency,
-    createdAt: order.createdAt,
-    updatedAt: order.updatedAt,
-    expiresAt: order.expiresAt ?? null,
-    confirmedAt: order.confirmedAt ?? null,
-    cancelledAt: order.cancelledAt ?? null,
-  });
-}
+export { toOrderData };
 
 /**
  * Guest order reads. Identity comes only from the signed cookie and a missing

@@ -1,4 +1,8 @@
-import type { ConversationMessage, SessionStateData } from '@tablemate/contracts';
+import type {
+  ConversationMessage,
+  PresentationBlock,
+  SessionStateData,
+} from '@tablemate/contracts';
 import { vi } from 'vitest';
 
 export function jsonResponse(body: unknown, status = 200): Response {
@@ -38,9 +42,29 @@ export function okHistory(
   return jsonResponse({ ok: true, data: { messages } });
 }
 
-export function okReply(text: string): Response {
-  return jsonResponse({ ok: true, data: { message: { role: 'assistant', text } } });
+export function okReply(
+  text: string,
+  blocks?: readonly PresentationBlock[],
+): Response {
+  return jsonResponse({
+    ok: true,
+    data: {
+      message: {
+        role: 'assistant',
+        text,
+        ...(blocks === undefined ? {} : { blocks }),
+      },
+    },
+  });
 }
+
+const emptyCart = {
+  lines: [],
+  itemCount: 0,
+  subtotalCents: 0,
+  totalCents: 0,
+  currency: 'BDT',
+};
 
 export function okError(
   message: string,
@@ -66,6 +90,10 @@ export interface ChatFetchHandlers {
   readonly reset?: () => Response | Promise<Response>;
   readonly pendingOrder?: () => Response | Promise<Response>;
   readonly order?: (orderId: string) => Response | Promise<Response>;
+  readonly addToCart?: (body: {
+    menuItemId: string;
+    quantity: number;
+  }) => Response | Promise<Response>;
 }
 
 function okPendingOrder(): Response {
@@ -107,6 +135,17 @@ export function createChatFetch(handlers: ChatFetchHandlers = {}): {
       }
 
       return (handlers.history ?? (() => okHistory()))();
+    }
+
+    if (url === '/api/v1/cart/items' && init?.method === 'POST') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        menuItemId: string;
+        quantity: number;
+      };
+      return (
+        handlers.addToCart ??
+        (() => jsonResponse({ ok: true, data: { cart: emptyCart } }))
+      )(body);
     }
 
     if (url === '/api/v1/orders/pending') {

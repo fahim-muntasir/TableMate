@@ -9,6 +9,11 @@ import {
   MESSAGE_MAX_LENGTH,
   ORDER_STATUSES as contractOrderStatuses,
   PREFERENCE_TAGS as contractPreferenceTags,
+  PRESENTATION_MAX_BLOCKS as contractPresentationMaxBlocks,
+  PRESENTATION_MAX_FOOD_CARDS as contractPresentationMaxFoodCards,
+  PRESENTATION_MAX_REPLY_CHOICES as contractPresentationMaxReplyChoices,
+  REPLY_CHOICE_LABEL_MAX_LENGTH as contractReplyChoiceLabelMaxLength,
+  REPLY_CHOICE_MESSAGE_MAX_LENGTH as contractReplyChoiceMessageMaxLength,
   WEEKDAYS as contractWeekdays,
 } from '@tablemate/contracts';
 import { MAX_INPUT_LENGTH } from '../../../src/agent/runner.js';
@@ -25,6 +30,13 @@ import {
   MAX_CART_ITEMS,
   MAX_CART_LINES,
 } from '../../../src/services/cart.service.js';
+import {
+  PRESENTATION_MAX_BLOCKS,
+  PRESENTATION_MAX_FOOD_CARDS,
+  PRESENTATION_MAX_REPLY_CHOICES,
+  REPLY_CHOICE_LABEL_MAX_LENGTH,
+  REPLY_CHOICE_MESSAGE_MAX_LENGTH,
+} from '../../../src/domain/presentation.js';
 
 describe('contract drift', () => {
   it('keeps menu categories aligned with the domain', () => {
@@ -62,5 +74,19 @@ describe('contract drift', () => {
 
   it('keeps order statuses aligned with the domain', () => {
     expect(contractOrderStatuses).toEqual([...ORDER_STATUSES]);
+  });
+
+  it('keeps presentation limits aligned with the domain', () => {
+    expect(contractPresentationMaxBlocks).toBe(PRESENTATION_MAX_BLOCKS);
+    expect(contractPresentationMaxFoodCards).toBe(PRESENTATION_MAX_FOOD_CARDS);
+    expect(contractPresentationMaxReplyChoices).toBe(
+      PRESENTATION_MAX_REPLY_CHOICES,
+    );
+    expect(contractReplyChoiceLabelMaxLength).toBe(
+      REPLY_CHOICE_LABEL_MAX_LENGTH,
+    );
+    expect(contractReplyChoiceMessageMaxLength).toBe(
+      REPLY_CHOICE_MESSAGE_MAX_LENGTH,
+    );
   });
 });

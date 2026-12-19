@@ -5,8 +5,8 @@ SDK, Google Gemini, and grammY. A customer talks to it in natural language to
 explore a menu, get recommendations, manage a cart, and place an order after
 explicit confirmation through the terminal or a Telegram bot. A customer-facing
 Next.js web app renders the same backend restaurant profile and menu over the HTTP
-API, offers a text chat with the same waiter, and provides authoritative cart and
-order views; confirmation itself stays in the chat.
+API, offers an interactive chat with the same waiter, and provides authoritative
+cart and order views; confirmation itself stays in the chat.
 
 ## Development status
 
@@ -29,10 +29,10 @@ checks, and comparable reports. Cart, draft, approval, and order state remain in
 memory. Payment processing is not implemented.
 
 A customer-facing web app over an HTTP API is implemented for menu browsing,
-text chat, the cart, and order status. Milestones 1A
+interactive chat, the cart, and order status. Milestones 1A
 (documentation and ADRs), 1B (npm workspaces, `packages/contracts`, and a
 Fastify API foundation), 1C (signed-cookie guest identity and server-side session
-management), 1D (guest conversation turn and text-only history endpoints), and 1E
+management), 1D (guest conversation turn and projected history endpoints), and 1E
 (guest cart CRUD and order read endpoints) are implemented. The next confirmation
 step remains a normal conversation turn: there is no confirmation endpoint.
 Milestone 2A (customer web frontend foundation), Milestone 2B (customer web
@@ -47,8 +47,12 @@ remains a `yes`/`no` chat turn. Milestone 2D adds a security and documentation
 audit with baseline response hardening, and Milestone 1G adds the customer API
 admission controls: exact `Origin`/`Sec-Fetch-Site` validation for state-changing
 requests, per-guest and per-peer token-bucket rate limiting, and a bounded chat
-turn queue. The remaining work is tracked in `docs/IMPLEMENTATION_PLAN.md`, with
-decisions in ADR-035–ADR-050.
+turn queue. Customer Experience 3A adds backend-authored presentation blocks to
+the web chat: menu cards, collections, dish details, notices, suggested replies,
+and inline cart and order summaries. The model remains prose-only, blocks are
+persisted alongside assistant messages, and plain-text channels ignore them.
+The remaining work is tracked in `docs/IMPLEMENTATION_PLAN.md`, with decisions in
+ADR-035–ADR-051.
 
 Implemented; automated test coverage is in place:
 
@@ -58,7 +62,8 @@ Implemented; automated test coverage is in place:
 - Vitest with a Node environment and deterministic AI SDK mock models,
 - environment loading and validation with Zod, including `DATABASE_URL`,
 - PostgreSQL persistence through Prisma 7 for customers, conversation sessions,
-  and ordered AI SDK messages (including tool calls and tool results),
+  ordered AI SDK messages (including tool calls and tool results), and optional
+  assistant presentation blocks in nullable JSONB,
 - a multi-restaurant knowledge management base with restaurant profiles,
   per-restaurant categories, knowledge documents, tenant-scoped services, a
   composite category foreign key, and repeatable seed data for two demo
@@ -107,6 +112,13 @@ Implemented; automated test coverage is in place:
   instructions, a safe tool-loop runner configured through `GEMINI_MODEL`, and mocked
   tests for menu retrieval, recommendations, availability, allergen filtering,
   clarification, tool errors, and unregistered tools.
+- backend-authored presentation blocks derived deterministically from validated
+  tool results and approval state, plus a strict `offer_reply_choices` tool for
+  one to four suggested customer replies. Blocks cover food cards, menu
+  collections, dish details, notices, suggested replies, and inline cart/order
+  summaries; the model never emits markup or block data, a pending order replaces
+  any cart summary with one authoritative order summary and application-owned
+  Confirm/Cancel choices, and failed or max-step turns emit no blocks.
 - immutable order snapshots with session-bound draft, validation, confirmation,
   cancellation, and cart-clear behavior; no model-callable confirmation tool.
 - plain-text cart panels formatted from backend prices and totals, plus an
@@ -120,7 +132,7 @@ Implemented; automated test coverage is in place:
   replies, and safe Telegram API error handling,
 - npm workspaces with a private `@tablemate/contracts` package containing the
   shared HTTP envelope, health, menu, restaurant, session, conversation, cart,
-  and order Zod schemas,
+  order, and strict bounded presentation-block Zod schemas,
 - a Fastify HTTP adapter (`src/http/`) with a health check, restaurant, menu,
   guest session, conversation, cart, and order-read routes, safe
   `{ ok, data }` / `{ ok, error }` envelopes, and in-process integration tests.
@@ -131,9 +143,10 @@ Implemented; automated test coverage is in place:
   `Secure` in production, and create/get/reset session routes that resolve the
   session entirely server-side,
 - guest conversation turns through the same runner with per-session FIFO
-  serialization, a text-only history projection that drops tool payloads and
-  internal identifiers, and order confirmation still resolved by the existing
-  application approval workflow,
+  serialization, a projected history that keeps user/assistant text plus valid
+  assistant presentation blocks while dropping tool payloads and internal
+  identifiers, and order confirmation still resolved by the existing application
+  approval workflow,
 - guest cart read/add/update/remove endpoints and pending/order-by-ID reads that
   delegate to the existing cart, order, and approval services with
   cookie-derived sessions and authoritative prices and totals,
@@ -143,6 +156,13 @@ Implemented; automated test coverage is in place:
   every response against `@tablemate/contracts`, proxies browser `/api` requests
   to a server-only `API_BASE_URL`, and provides distinct loading, empty, and safe
   error states,
+- rich backend-authored chat presentation in the web app: responsive food-card
+  grids, menu collections, an accessible dish detail dialog/panel, notices,
+  inline cart/order summaries, and suggested-reply buttons that only fill and
+  focus the composer. Add-to-cart calls the backend cart endpoint through a
+  duplicate-guarded hook and shows backend-confirmed feedback; all block text is
+  rendered as text, never as HTML, and malformed stored blocks fall back to
+  text-only history,
 - a customer web cart and order experience over the same API: a `/cart` page
   renders backend lines, quantities, line totals, and totals with absolute
   quantity updates, item removal, focus refresh, and empty/session/error states;
@@ -380,8 +400,8 @@ npm run dev:api
 | `POST` | `/api/v1/sessions` | Create or resume the caller's guest session and set the guest cookie. |
 | `GET` | `/api/v1/session` | Current guest session state; requires a valid cookie. |
 | `POST` | `/api/v1/session/reset` | Clear the guest's conversation and cart state, then allocate a fresh session. |
-| `POST` | `/api/v1/messages` | Send one customer turn through the shared runner; returns the assistant text. |
-| `GET` | `/api/v1/messages` | Text-only conversation history for the guest's active session. |
+| `POST` | `/api/v1/messages` | Send one customer turn through the shared runner; returns the assistant text and optional backend presentation blocks. |
+| `GET` | `/api/v1/messages` | Projected conversation history for the guest's active session: assistant text plus optional valid presentation blocks. |
 | `GET` | `/api/v1/cart` | Authoritative cart for the guest's active session, or an empty cart. |
 | `POST` | `/api/v1/cart/items` | Add a menu item and quantity; returns the authoritative cart. |
 | `PATCH` | `/api/v1/cart/items/:menuItemId` | Set one line to an absolute quantity. |
@@ -445,14 +465,19 @@ the terminal and Telegram. Different guests run independently. Client-supplied
 session, guest, customer, restaurant, price, total, or confirmation fields are
 rejected with `400`. Runner failures map to safe envelopes: validation is `400`,
 an ended/invalid session is `401`, and model or turn-budget failures are `503`.
-The response never includes a turn ID, session ID, guest ID, or tool payload.
+The response never includes a turn ID, session ID, guest ID, or tool payload. A
+successful assistant reply keeps its required `text` and may include optional
+strict, bounded `blocks` authored by the backend from validated tool results;
+plain-text channels ignore blocks.
 
 `GET /api/v1/messages` requires a valid cookie and returns
-`{ "messages": [{ "role": "user" | "assistant", "text": "..." }] }` in
-chronological order. It returns an empty list without creating any state when the
-guest has no active session. The projection keeps only user and assistant prose;
-tool calls, tool results, reasoning, provider options, and internal identifiers
-never appear.
+`{ "messages": [{ "role": "user" | "assistant", "text": "...", "blocks"?: [...] }] }`
+in chronological order. It returns an empty list without creating any state when
+the guest has no active session. The projection keeps only user and assistant
+prose plus valid stored presentation blocks on assistant entries; tool calls,
+tool results, reasoning, provider options, and internal identifiers never appear.
+Blocks are rejected on user messages, and malformed stored blocks degrade to
+text-only history instead of failing the read.
 
 Order confirmation is not a separate endpoint. Send `yes` or `no` to
 `/api/v1/messages`; the existing runner approval workflow handles it with the same
@@ -522,18 +547,22 @@ existing guest conversation API: it bootstraps the guest session with
 `POST /api/v1/sessions`, loads the stored transcript with `GET /api/v1/messages`,
 sends one text turn at a time with `POST /api/v1/messages`, and starts a new chat
 through `POST /api/v1/session/reset`. History survives page refreshes because it is
-stored server-side; the browser holds only the guest cookie. Assistant text is
-always rendered as plain text, one turn is in flight at a time, and loading,
-empty, pending, and safe error states are explicit. The `/cart` page shows backend
-quantities, line totals, and totals, sends absolute quantity updates and removals,
-and refreshes when the tab regains focus. The chat shows the pending order from
-`GET /api/v1/orders/pending`, reads the confirmed or cancelled result back by its
-public order ID, and only fills `yes`/`no` into the composer; a read-only
-`/orders/[orderId]` page shows status and timestamps. The browser calculates no
-prices or totals and exposes no confirmation identifier. Unknown pages, backend
-failures, an empty menu, an empty cart, and unexpected render errors each have a
-distinct safe state. CORS, rate limiting, and any separate confirmation endpoint
-are not part of these milestones. See ADR-046, ADR-047, ADR-048, and ADR-049.
+stored server-side; the browser holds only the guest cookie. Assistant text and
+presentation block text are always rendered as text, never as HTML; blocks add
+responsive food-card grids, collections, an accessible dish detail dialog/panel,
+notices, inline cart/order summaries, add-to-cart actions, and suggested replies
+that only fill and focus the composer. One turn is in flight at a time, and
+loading, empty, pending, and safe error states are explicit. The `/cart` page
+shows backend quantities, line totals, and totals, sends absolute quantity updates
+and removals, and refreshes when the tab regains focus. The chat shows the pending
+order from `GET /api/v1/orders/pending`, reads the confirmed or cancelled result
+back by its public order ID, and only fills `yes`/`no` into the composer; a
+read-only `/orders/[orderId]` page shows status and timestamps. The browser
+calculates no prices or totals, stores no browser/session state, and exposes no
+confirmation identifier. Unknown pages, backend failures, an empty menu, an empty
+cart, and unexpected render errors each have a distinct safe state. CORS is
+intentionally not enabled; admission controls are described above. Any separate
+confirmation endpoint remains deliberately absent. See ADR-046–ADR-051.
 
 ## RAG evaluation
 
@@ -578,24 +607,24 @@ by synthetic test fixtures; treat metrics as directional.
 apps/
   customer-web/
     app/                App Router layout, landing, chat, cart, order details, loading, error, and 404
-    components/         Restaurant, menu, chat, cart, and order render components
+    components/         Restaurant, menu, rich chat presentation, cart, and order render components
     lib/api/            Server-only base URL, contract-validated client, landing loader
     lib/chat/           Browser conversation adapter and chat view-state hook
     lib/http/           Shared same-origin browser JSON transport
-    lib/cart/           Cart browser adapter and cart view-state hook
+    lib/cart/           Cart browser adapter, add-to-cart hook, and cart view-state hook
     lib/orders/         Order-read adapter, order status hook, and status labels
     lib/format/         Integer money, opening-hours, and timestamp helpers
     lib/menu/           Category grouping and display labels
     lib/web-api-error.ts Shared safe API error type
     tests/              jsdom landing, menu, chat, cart, order, adapter, boundary, and proxy tests
 packages/
-  contracts/          Shared HTTP envelope and DTO Zod schemas (compiled to dist/)
+  contracts/          Shared HTTP envelope, DTO, and presentation-block Zod schemas (compiled to dist/)
 src/
   config/log-level.ts Shared log level names and type
   config/env.ts       Environment loading, Zod validation, typed AppConfig
   http/server.ts      Fastify adapter, route registration, and safe error mapping
   http/session-routes.ts Guest session create/get/reset routes
-  http/message-routes.ts Conversation turn and text-only history routes
+  http/message-routes.ts Conversation turn and projected history routes with optional blocks
   http/turn-serializer.ts Per-session FIFO turn queue
   http/cart-routes.ts Guest cart read/add/update/remove routes
   http/order-routes.ts Guest pending/order-by-ID read routes
@@ -614,6 +643,8 @@ src/
   repositories/pgvector.ts Validated vector-literal serialization
   data/menu.ts        Validated, frozen BDT mock menu
   domain/types.ts     Zod schemas and inferred domain types
+  domain/presentation.ts Strict bounded backend presentation block schemas
+  domain/order-projection.ts Public order DTO schema and projection shared with presentation
   domain/web-guest.ts Opaque browser guest identifier schema
   domain/errors.ts    Domain error taxonomy and safe messages
   domain/knowledge.ts Restaurant, profile, category, and document schemas
@@ -622,6 +653,7 @@ src/
   services/menu.service.ts Deterministic menu reads and filtering
   services/cart.service.ts Deterministic session-scoped cart operations
   services/customer-session.service.ts Telegram/web customer-to-active-session policy
+  services/presentation.service.ts Deterministic backend presentation block builder
   services/restaurant.service.ts Restaurant profile lifecycle
   services/knowledge.service.ts Restaurant-scoped knowledge lifecycle
   services/chunking.service.ts Deterministic normalization and chunking
@@ -632,16 +664,18 @@ src/
   services/order.service.ts Order snapshots, validation, confirmation, cancellation
   services/order-approval.service.ts One-use application grants
   services/order-approval-workflow.ts yes/no/expiry bridging
-  session/conversation-session-store.ts PostgreSQL-backed conversation histories
+  session/conversation-session-store.ts PostgreSQL-backed conversation histories and presentation metadata
   agent/tools/result.ts    Tool result envelope and error mapping
   agent/tools/menu.tools.ts Menu and availability tools
   agent/tools/cart.tools.ts Cart tools
   agent/tools/order.tools.ts Order preparation tools
   agent/tools/knowledge.tools.ts Read-only restaurant knowledge search tool
+  agent/tools/presentation.tools.ts Strict suggested-reply choices tool
   agent/tools/index.ts     Tool-layer exports
   agent/instructions.ts    Waiter, cart, and order instructions
+  agent/presentation-trace.ts Completed tool-result trace for presentation building
   agent/waiter-agent.ts    Single agent definition
-  agent/runner.ts          Vercel AI SDK tool-loop runner and safe error mapping
+  agent/runner.ts          Vercel AI SDK tool-loop runner, presentation persistence, and safe error mapping
   telegram/session-registry.ts Telegram adapter over CustomerSessionService
   telegram/message-handler.ts Commands, per-user serialization, safe errors
   telegram/bot.ts          grammY adapter, chunking, Telegram error handling
@@ -703,10 +737,11 @@ not edit it by hand.
 
 Planned and approved but not yet implemented: a strict Content-Security-Policy for
 the web app. Everything else described above is implemented, including the
-customer web menu, text chat, cart, order status, guest identity, session
-management, conversation turn/history, cart CRUD, order reads, and the HTTP
-admission controls (origin validation, rate limiting, and the bounded chat queue).
-See `docs/ARCHITECTURE.md` and ADR-035–ADR-050 in
+customer web menu, rich interactive chat with backend-authored presentation
+blocks, cart, order status, guest identity, session management, conversation
+turn/history with optional blocks, cart CRUD, order reads, and the HTTP admission
+controls (origin validation, rate limiting, and the bounded chat queue).
+See `docs/ARCHITECTURE.md` and ADR-035–ADR-051 in
 `docs/TECHNICAL_DECISIONS.md`.
 
 ## Known limitations
@@ -730,6 +765,11 @@ See `docs/ARCHITECTURE.md` and ADR-035–ADR-050 in
 - A guest is identified by a 30-day signed cookie and there is no logout or
   account recovery. Stored conversation rows remain until the session is reset
   or deleted by an operator.
+- Presentation blocks persisted with assistant messages are snapshots of the turn
+  that authored them and can become stale after later cart, menu, or profile
+  changes; live cart and order pages remain authoritative. Malformed stored blocks
+  degrade to text-only history. Optional dish images are site-relative paths with
+  a text placeholder fallback because no image asset or upload pipeline exists yet.
 - The API is a single long-lived stateful process. It must not be deployed to a
   serverless or horizontally scaled platform without a new decision
   (ADR-008, ADR-029).

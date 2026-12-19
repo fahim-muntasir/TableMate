@@ -1,4 +1,8 @@
 import {
+  presentationBlocksSchema,
+  type PresentationBlock,
+} from '../domain/presentation.js';
+import {
   SessionNotFoundError,
   type ConversationSession,
   type ConversationSessionStore,
@@ -9,6 +13,7 @@ export type ConversationHistoryRole = 'user' | 'assistant';
 export interface ConversationHistoryMessage {
   readonly role: ConversationHistoryRole;
   readonly text: string;
+  readonly blocks?: readonly PresentationBlock[];
 }
 
 export interface ConversationHistoryService {
@@ -68,12 +73,28 @@ function textFromContent(content: unknown): string {
  * and assistant text survives; internal tool payloads and identifiers never
  * cross this boundary.
  */
+function parseBlocks(
+  presentation: unknown,
+): readonly PresentationBlock[] | undefined {
+  if (presentation === null || presentation === undefined) {
+    return undefined;
+  }
+
+  const parsed = presentationBlocksSchema.safeParse(presentation);
+  return parsed.success ? parsed.data : undefined;
+}
+
 export function projectConversationHistory(
   messages: ConversationSession['messages'],
+  presentations?: ConversationSession['presentations'],
 ): readonly ConversationHistoryMessage[] {
   const projected: ConversationHistoryMessage[] = [];
 
-  for (const message of messages) {
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message === undefined) {
+      continue;
+    }
     if (message.role !== 'user' && message.role !== 'assistant') {
       continue;
     }
@@ -83,7 +104,15 @@ export function projectConversationHistory(
       continue;
     }
 
-    projected.push({ role: message.role, text });
+    const blocks =
+      message.role === 'assistant'
+        ? parseBlocks(presentations?.[index])
+        : undefined;
+    projected.push({
+      role: message.role,
+      text,
+      ...(blocks === undefined ? {} : { blocks }),
+    });
   }
 
   return projected;
@@ -96,7 +125,10 @@ export function createConversationHistoryService({
     async getHistory(sessionId) {
       try {
         const session = await sessionStore.getSession(sessionId);
-        return projectConversationHistory(session.messages);
+        return projectConversationHistory(
+          session.messages,
+          session.presentations,
+        );
       } catch (error) {
         if (error instanceof SessionNotFoundError) {
           return null;

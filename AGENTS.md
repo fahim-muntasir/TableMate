@@ -7,12 +7,13 @@
 > the read-only agent knowledge tool, an isolated RAG evaluation harness,
 > Milestone 1B (npm workspaces, shared HTTP contracts, and a Fastify HTTP API),
 > Milestone 1C (signed-cookie guest identity and server-side session management),
-> Milestone 1D (guest conversation turn and text-only history endpoints),
+> Milestone 1D (guest conversation turn and projected history endpoints),
 > Milestone 1E (guest cart CRUD and order read endpoints), Milestone 2A (the
 > Next.js customer web menu foundation), Milestone 2B (the customer web text
-> chat), Milestone 2C (the customer web cart and order experience), and
+> chat), Milestone 2C (the customer web cart and order experience),
 > Milestone 2D (security and documentation audit with baseline response
-> hardening); payments remain unimplemented.**
+> hardening), and Customer Experience 3A (rich backend-authored chat
+> presentation); payments remain unimplemented.**
 > Phase 0 and the domain/menu foundation are complete. The validated mock menu,
 > deterministic menu service, Gemini-backed waiter agent, per-session history,
 > cart service and tools, order management and draft/retrieval tools, application
@@ -26,13 +27,17 @@
 > `@tablemate/contracts` package, a Fastify HTTP API for health, restaurant, menu,
 > guest session, conversation, cart, and order-read routes, and signed-cookie guest
 > identity with server-side session create/get/reset are implemented
-> (ADR-035–ADR-050). The Next.js customer web app's restaurant and menu landing
-> page, text-only waiter chat, cart view, order status panel, and read-only order
-> details page are implemented in `apps/customer-web`; confirmation remains a
-> `yes`/`no` chat turn. Milestone 1G adds customer API admission control: exact
-> `Origin`/`Sec-Fetch-Site` validation, per-guest and per-peer rate limiting, and a
-> bounded chat-turn queue. CORS is intentionally not enabled. Payment processing
-> remains unimplemented. Do not start later tasks without explicit approval.
+> (ADR-035–ADR-051). The Next.js customer web app's restaurant and menu landing
+> page, interactive waiter chat with backend-authored presentation blocks, cart
+> view, order status panel, and read-only order details page are implemented in
+> `apps/customer-web`; confirmation remains a `yes`/`no` chat turn. Customer
+> Experience 3A adds backend-authored food cards, collections, details, notices,
+> suggested replies, and inline cart/order summaries while keeping the model
+> prose-only and Telegram/CLI plain text. Milestone 1G adds customer API admission
+> control: exact `Origin`/`Sec-Fetch-Site` validation, per-guest and per-peer rate
+> limiting, and a bounded chat-turn queue. CORS is intentionally not enabled.
+> Payment processing remains unimplemented. Do not start later tasks without
+> explicit approval.
 
 This file is the operating manual for every coding agent working on TableMate.
 Read it before changing anything. If a request conflicts with this file, stop
@@ -89,8 +94,8 @@ and from the canonical documents instead of trusting a snapshot here:
 Top-level map:
 
 ```text
-apps/customer-web/   Next.js 16 customer app: menu, chat, cart, order status
-packages/contracts/  @tablemate/contracts HTTP DTO schemas (Zod only)
+apps/customer-web/   Next.js 16 customer app: menu, rich chat, cart, order status
+packages/contracts/  @tablemate/contracts HTTP DTO and presentation-block schemas (Zod only)
 src/                 Backend: agent, services, HTTP API, CLI, Telegram, RAG
 prisma/              Schema, checked-in migrations, demo seed
 evaluation/          Isolated RAG evaluation plane; never imported by src/
@@ -98,10 +103,12 @@ tests/               Unit, integration, agent, CLI, Telegram, evaluation tests
 docs/                PRD, architecture, agent design, plan, ADRs, testing
 ```
 
-Verified as of Milestone 1G (2026-12-16): every milestone in
-`docs/IMPLEMENTATION_PLAN.md` through 2D is implemented, and Milestone 1G is
+Verified as of Customer Experience 3A (2026-12-16): every milestone in
+`docs/IMPLEMENTATION_PLAN.md` through 2D is implemented, Milestone 1G is
 implemented for its approved scope (origin validation, per-guest and per-peer
-rate limiting, and a bounded chat queue). Payment processing is not implemented.
+rate limiting, and a bounded chat queue), and Customer Experience 3A is
+implemented for backend-authored web chat presentation blocks. Payment processing
+is not implemented.
 The repository is a git repository; a local `.env` exists and is ignored — never
 read, print, or commit it.
 
@@ -220,22 +227,22 @@ apps/
     next.config.ts             Same-origin /api proxy from server-only API_BASE_URL
     postcss.config.mjs         Tailwind CSS PostCSS plugin
     app/                       Root layout, landing page, chat, cart, order details, loading, error, and 404
-    components/                Header, hero, category nav, menu, error, chat, cart, and order UI
+    components/                Header, hero, category nav, menu, rich chat presentation, cart, and order UI
     lib/api/                   Base URL, contract-validated client, landing loader
     lib/chat/                  Browser conversation adapter and chat view-state hook
-    lib/http/                  Shared browser JSON transport for cart and order calls
-    lib/cart/                  Cart browser adapter and cart view-state hook
+    lib/http/                  Shared browser JSON transport for chat, cart, and order calls
+    lib/cart/                  Cart browser adapter, add-to-cart hook, and cart view-state hook
     lib/orders/                Order-read adapter, order status hook, and status labels
     lib/format/                Integer-poisha money, opening-hours, and timestamp helpers
     lib/menu/                  Category grouping and display labels
     lib/web-api-error.ts       Shared safe API error type
     tests/                     Vitest jsdom component, chat, cart, order, client, boundary, proxy tests
 packages/
-  contracts/                   @tablemate/contracts HTTP DTO schemas (Zod)
+  contracts/                   @tablemate/contracts HTTP DTO and presentation-block schemas (Zod)
     package.json
     tsconfig.json              Build configuration (emits dist/)
     tsconfig.test.json         Test typecheck configuration
-    src/{envelope,health,menu,restaurant,session,messages,cart,orders,index}.ts
+    src/{envelope,health,menu,restaurant,session,messages,cart,orders,presentation,index}.ts
     test/                      Strict-schema and boundary tests
 prisma/
   schema.prisma                Conversation, knowledge, ingestion, chunk models
@@ -250,7 +257,7 @@ src/
   http/
     server.ts                  Fastify adapter and data routes
     session-routes.ts          Guest session create/get/reset routes
-    message-routes.ts          Conversation turn and text-only history routes
+    message-routes.ts          Conversation turn and projected history routes with optional blocks
     turn-serializer.ts         Per-session FIFO turn queue
     cart-routes.ts             Guest cart read/add/update/remove routes
     order-routes.ts            Guest pending and order-by-ID read routes
@@ -278,6 +285,8 @@ src/
     knowledge.ts               Restaurant/knowledge Zod schemas and types
     ingestion.ts               Ingestion status, chunking, and embedding contracts
     retrieval.ts               Retrieval query/options, filters, and safe errors
+    presentation.ts            Strict bounded backend presentation block schemas
+    order-projection.ts        Public order DTO schema shared by HTTP and presentation
     web-guest.ts               Opaque guest identifier schema
   data/
     menu.ts                    Mock menu for the single restaurant
@@ -285,7 +294,8 @@ src/
     menu.service.ts            Deterministic menu reads, availability, filtering
     cart.service.ts
     customer-session.service.ts Customer-to-active-session policy
-    conversation-history.service.ts Text-only projection of stored model history
+    conversation-history.service.ts Projection of stored model history and valid presentation blocks
+    presentation.service.ts    Deterministic backend presentation block builder
     restaurant.service.ts      Restaurant profile lifecycle
     knowledge.service.ts       Restaurant-scoped knowledge lifecycle
     knowledge-validation.ts    Shared knowledge input validation helpers
@@ -299,17 +309,19 @@ src/
   embeddings/
     gemini-embedding.ts        Gemini embedding adapter (only provider SDK import)
   session/
-    conversation-session-store.ts PostgreSQL-backed AI SDK message history
+    conversation-session-store.ts PostgreSQL-backed AI SDK message history and presentation metadata
   agent/
     waiter-agent.ts            Agent definition
     instructions.ts            System instruction text
-    runner.ts                  Runner wrapper, approval loop, error handling
+    presentation-trace.ts      Completed tool-result trace for presentation building
+    runner.ts                  Runner wrapper, presentation persistence, approval loop, error handling
     tools/
       result.ts                Tool result envelope and error mapper
       menu.tools.ts
       cart.tools.ts
       order.tools.ts
       knowledge.tools.ts
+      presentation.tools.ts    Strict bounded suggested-reply choices tool
       index.ts                 Tool registry/factory
   telegram/
     session-registry.ts        Thin adapter over CustomerSessionService
@@ -363,15 +375,20 @@ tests/
 ```
 
 The `src/http/` routes implemented so far are read-only data reads, guest session
-create/get/reset, guest conversation turn/history, guest cart CRUD, and guest
-pending/order-by-ID reads. Confirmation remains a `POST /api/v1/messages` turn;
-there is no confirmation endpoint. The customer web app renders the restaurant
-and menu landing page, a text-only waiter chat, the cart, and order status over
-the same routes. Milestone 1G adds request admission in a Fastify `onRequest`
-hook: exact `Origin`/`Sec-Fetch-Site` validation for state-changing requests,
-per-guest and per-peer token-bucket rate limits, and a bounded chat-turn queue.
-CORS is intentionally not enabled because the browser never calls the API
-cross-origin. There is no separate confirmation path.
+create/get/reset, guest conversation turn/history with optional assistant
+presentation blocks, guest cart CRUD, and guest pending/order-by-ID reads.
+Confirmation remains a `POST /api/v1/messages` turn; there is no confirmation
+endpoint. The customer web app renders the restaurant and menu landing page, an
+interactive waiter chat with backend-authored presentation blocks, the cart, and
+order status over the same routes. Customer Experience 3A adds deterministic
+backend block building from validated tool results, a strict
+`offer_reply_choices` presentation tool, assistant-only persistence, and web
+rendering of food cards, collections, details, notices, suggested replies, and
+inline cart/order summaries. Milestone 1G adds request admission in a Fastify
+`onRequest` hook: exact `Origin`/`Sec-Fetch-Site` validation for state-changing
+requests, per-guest and per-peer token-bucket rate limits, and a bounded
+chat-turn queue. CORS is intentionally not enabled because the browser never
+calls the API cross-origin. There is no separate confirmation path.
 
 Dependency direction:
 
@@ -381,9 +398,10 @@ cli -> services
 telegram -> agent -> services -> domain
 telegram -> services, session
 http -> services, domain, config, logging, @tablemate/contracts
-http -> injected runner (structural interface; never src/agent)
+http -> injected runner (structural interface including optional presentation blocks; never src/agent)
 composition -> agent, services, session, repositories, db, config
 services -> domain, data, session, repositories (types), db (safe errors), Zod
+services/presentation.service.ts -> domain, services/order-approval-workflow.ts (types)
 session -> repositories (types), Vercel AI SDK (ModelMessage only)
 repositories -> db, generated Prisma client, domain types
 repositories/pgvector.ts -> no application layer (validated serializer only)
@@ -424,7 +442,23 @@ Rules:
   `RESTAURANT_ID` at construction; no tool accepts a restaurant, price, total,
   filter expression, or authorization field from the model.
 - `agent/tools/` may import services and domain, but must not contain business
-  rules.
+  rules. The `offer_reply_choices` tool validates bounded suggestions and calls
+  `PresentationService`; it must never confirm/cancel orders, accept confirmation
+  or pricing fields, or emit layout/markup.
+- Presentation blocks are backend-authored only. `src/domain/presentation.ts`,
+  `src/services/presentation.service.ts`, and `packages/contracts/src/presentation.ts`
+  define strict, bounded block shapes. Blocks derive only from validated tool
+  results and approval state, never from model prose or model-supplied block
+  data; failed/max-step turns emit none, knowledge search stays prose-only, and a
+  pending order replaces any cart summary with one authoritative order summary
+  plus application-owned Confirm/Cancel choices. Suggested replies only fill and
+  focus the web composer; no suggestion, choice, or block may auto-send or
+  confirm an order. The model emits prose only; Telegram and CLI ignore blocks.
+- Presentation persistence is assistant-only and aligned by message index with a
+  nullable `presentation` JSONB column. User-message blocks must be rejected,
+  malformed stored blocks must degrade to text-only history, and internal session,
+  cart-fingerprint, and confirmation identifiers must never appear in blocks or
+  history responses.
 - `evaluation/` is isolated. `src/` must never import it, and evaluation code must
   not be wired into the agent, CLI, Telegram, ingestion, or composition graphs.
   It may read production services, domain types, the in-memory session store, and
@@ -452,8 +486,10 @@ Rules:
   never a session or customer ID, and request bodies on the session routes and
   query strings on the cart/order routes must be empty. Conversation turns are
   serialized per resolved session and must call the same runner, including for
-  `yes`/`no`; the history route returns only projected `user`/`assistant` text and
-  never tool payloads or internal identifiers. Cart reads and order reads must not
+  `yes`/`no`; the history route returns only projected `user`/`assistant` text
+  plus validated assistant presentation blocks and never tool payloads or internal
+  identifiers. Presentation blocks cross the route only after validation against
+  `packages/contracts`. Cart reads and order reads must not
   create a session, and cart mutations may only use the create-or-get session
   policy. Order DTOs must omit the session ID, cart fingerprint, and every
   confirmation identifier. Every `/api/*` response carries `Cache-Control:
@@ -466,21 +502,27 @@ Rules:
   queued, one running plus one waiting per session, a 20-second whole-wait
   deadline). Limits and queue sizes are code constants. CORS is not enabled.
   ADR-050 records the decision.
-- `apps/customer-web` is implemented for menu browsing, text chat, the cart, and
-  order status. It must import shared DTO types only from `packages/contracts`. It
-  must not import `src/`, Prisma, the AI SDK, or the agent, and it must never
-  compute prices or totals from its own data. `API_BASE_URL` is server-only and
-  read only in `lib/api/base-url.ts`; the app must not use `NEXT_PUBLIC_*`
-  variables. Browser data access goes through the same-origin `/api` proxy, and
-  every API response is validated with the shared contracts before rendering. The
-  chat adapter lives under `lib/chat/`; the shared browser transport lives under
-  `lib/http/`; cart and order adapters live under `lib/cart/` and `lib/orders/`.
-  They keep no browser storage or session IDs, send one chat turn at a time, and
-  render all API text as text, never as HTML. The cart uses only absolute
-  quantities with backend responses as the sole source of prices and totals. The
-  order panel may read pending and by-ID order state and fill `yes`/`no` into the
-  composer, but it must never send or confirm an order itself, expose a
-  confirmation identifier, or mark an order confirmed from local state.
+- `apps/customer-web` is implemented for menu browsing, interactive chat with
+  backend-authored presentation blocks, the cart, and order status. It must import
+  shared DTO types only from `packages/contracts`. It must not import `src/`,
+  Prisma, the AI SDK, or the agent, and it must never compute prices or totals
+  from its own data. `API_BASE_URL` is server-only and read only in
+  `lib/api/base-url.ts`; the app must not use `NEXT_PUBLIC_*` variables. Browser
+  data access goes through the same-origin `/api` proxy, and every API response is
+  validated with the shared contracts before rendering. The chat adapter lives
+  under `lib/chat/`; the shared browser transport lives under `lib/http/`; cart
+  and order adapters live under `lib/cart/` and `lib/orders/`. Rich presentation
+  components live under `components/chat/` and render only validated blocks as
+  React text; suggested replies only fill and focus the composer, dish details use
+  an accessible dialog, and add-to-cart calls the backend endpoint through a
+  duplicate-guarded hook. They keep no browser storage or session IDs, send one
+  chat turn at a time, parse no model prose, and render all API text as text, never
+  as HTML. The cart uses only absolute quantities with backend responses as the
+  sole source of prices and totals. The order panel and presentation choices may
+  read pending and by-ID order state and fill `yes`/`no` into the composer, but
+  they must never send or confirm an order themselves, expose a confirmation
+  identifier, or mark an order confirmed from local state. Any confirmation or
+  suggestion button only fills the composer; the customer still sends the turn.
 - No circular imports. If a cycle appears, move shared types to `domain/`.
 - Do not create a generic "utils" dumping ground. Add a focused module only when
   at least two real call sites justify it.
@@ -527,8 +569,8 @@ grammY, Zod, Vitest, npm workspaces, PostgreSQL, Prisma ORM 7 with the `pg` driv
 adapter, and in-memory business state. For the customer web channel, the stack adds
 Fastify (backend HTTP adapter), Next.js and React (`apps/customer-web`), Tailwind
 CSS with its PostCSS plugin for styling, jsdom with Testing Library for web
-component tests, and a `packages/contracts` workspace for shared Zod DTO schemas
-(ADR-035–ADR-039, ADR-046). Versions are pinned in the package manifests after
+component tests, and a `packages/contracts` workspace for shared Zod DTO and
+presentation-block schemas (ADR-035–ADR-039, ADR-046, ADR-051). Versions are pinned in the package manifests after
 checking the registry. `dotenv` and `tsx` are already present and may be used for
 local configuration and development execution.
 
@@ -605,7 +647,16 @@ multi-agent frameworks to the MVP.
   `429`/`503` with `Retry-After`, queue capacity, and wait expiry. Every `/api/*`
   route must keep its private response headers under test (`Cache-Control:
   no-store`, `Vary: Cookie`, `X-Content-Type-Options: nosniff`), including on
-  rejected requests.
+  rejected requests. Presentation tests cover strict bounded contracts,
+  assistant-only optional blocks, backend block building from validated tool
+  results, prose-only knowledge search, failed/max-step turn isolation,
+  `offer_reply_choices` bounds, pending-order summary replacement with
+  application-owned confirmation choices, approval notices, HTTP reply/history
+  projection, persistence and malformed-block fallback, and CLI/Telegram plain-text
+  parity. Web tests cover responsive food cards/collections, dish details,
+  accessible dialog behavior, notices, suggested replies filling/focusing
+  without sending, inline cart/order summaries, add-to-cart backend calls with
+  duplicate-submit guarding, and malicious-text rendering.
 - The customer web app has its own Vitest + jsdom setup under
   `apps/customer-web/tests/`. It covers integer-poisha money formatting,
   opening-hours grouping and open/closed evaluation, timestamp formatting, strict
@@ -631,8 +682,13 @@ multi-agent frameworks to the MVP.
   read-back, repeated confirmation, stale drafts, failed turns, manual refresh,
   and reset. The read-only order details view has pending, confirmed, cancelled,
   draft, not-found, `401`, invalid-ID, and server-failure tests. Boundary scans
-  prove cart/order code never uses browser storage, a confirmation identifier, or
-  a confirmation endpoint.
+  prove cart/order/chat code never uses browser storage, a confirmation
+  identifier, a confirmation endpoint, or a session ID, and that rich
+  presentation files and the add-to-cart hook are present. Rich chat tests cover
+  backend-priced cards, unavailable-item disabling, dish detail content and
+  disclaimer, notices, image placeholder/fallback, detail dialog focus/Escape/close,
+  suggestion fill/focus without send, add-to-cart backend confirmation and failure
+  safety, and malicious block text rendered as text.
 - Embedding tests use `MockEmbeddingModelV4` from `ai/test` and must not call a
   live provider. They must prove batch ordering, dimension/task-type forwarding,
   vector validation, query `RETRIEVAL_QUERY` forwarding, and that provider error

@@ -14,17 +14,20 @@ a trusted configured restaurant ID. Cart, draft, approval, and order state remai
 in memory. npm workspaces, the `@tablemate/contracts` package, a Fastify HTTP API,
 signed-cookie guest identity with server-side session create/get/reset, guest
 conversation turn/history, guest cart CRUD, and guest order reads are implemented
-(ADR-035–ADR-050). Milestone 2D adds baseline transport hardening — private
+(ADR-035–ADR-051). Milestone 2D adds baseline transport hardening — private
 response headers, a bounded request-receive timeout, restricted restaurant link
 protocols, and cookie-aware log redaction. Milestone 1G adds request admission:
 exact `Origin`/`Sec-Fetch-Site` validation for state-changing requests, per-guest
-and per-peer token-bucket rate limiting, and a bounded chat-turn queue. The
-Next.js customer web app's
-restaurant and menu landing page, text-only waiter chat, cart view,
+and per-peer token-bucket rate limiting, and a bounded chat-turn queue. Customer
+Experience 3A adds backend-authored presentation blocks to the web chat: menu
+cards, collections, dish details, notices, suggested replies, and inline cart and
+order summaries. The model remains prose-only, blocks are persisted alongside
+assistant messages, and plain-text channels ignore them. The Next.js customer web
+app's restaurant and menu landing page, interactive waiter chat, cart view,
 pending-order panel, and read-only order details view are implemented in
 `apps/customer-web`; confirmation remains a `yes`/`no` chat turn. Payment
 processing remains future work.
-**Version:** 3.14
+**Version:** 3.15
 **Date:** 2026-12-16
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/AGENT_DESIGN.md`,
 `docs/TECHNICAL_DECISIONS.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -56,7 +59,8 @@ The design therefore separates:
   filtering), cart, order lifecycle, and application-owned approval.
 - **Domain model** — types, money rules, state transitions, and errors.
 - **Interfaces** — terminal REPL, Telegram adapter, a Fastify HTTP adapter over
-  the shared services, and a Next.js menu landing page for the web channel.
+  the shared services, and a Next.js customer web app with menu browsing, rich
+  chat, cart, and order views for the web channel.
 - **Infrastructure** — mock menu data, PostgreSQL conversation persistence
   through Prisma, interface I/O, and logging.
 - **Composition root** — a single entry point that wires everything together.
@@ -109,9 +113,10 @@ flowchart LR
     Renderer --> CartSvc[Cart Service]
 ```
 
-> The web app renders the restaurant and menu landing page, waiter chat, cart, and
-> order status. The HTTP node serves read-only data routes, guest session
-> create/get/reset, conversation turn/history, cart CRUD, and order reads.
+> The web app renders the restaurant and menu landing page, rich waiter chat with
+> backend-authored presentation blocks, cart, and order status. The HTTP node
+> serves read-only data routes, guest session create/get/reset, conversation
+> turn/history (including optional validated blocks), cart CRUD, and order reads.
 
 ### 2.1 External dependencies
 
@@ -238,8 +243,8 @@ flowchart TB
 | `src/index.ts` | Load config, construct the shared application, wire the terminal REPL, start the terminal interface | Contain business rules or prompt logic |
 | `src/composition.ts` | Construct services, tools, the conversation store, and the Gemini-backed runner once for all interfaces | Start an interface or read terminal/Telegram input |
 | `src/http/` (health, menu, restaurant, guest session, conversation, cart, and order-read routes implemented) | Validate request DTOs with `packages/contracts`, verify the signed guest cookie, call the existing services/runner, and map results to the `{ ok, data }` / `{ ok, error }` envelope | Import repositories, Prisma, CLI, Telegram, agent, or evaluation code; contain business rules, prices, SQL, or a second confirmation path |
-| `apps/customer-web/` (menu, chat, cart, and order views implemented) | Next.js customer app for browsing the restaurant profile and menu, chatting with the waiter, and reading the authoritative cart and order status over the shared HTTP API | Import `src/`, Prisma, the AI SDK, or the agent; compute prices or totals from its own data; inject API or agent output as HTML |
-| `packages/contracts/` (implemented) | Shared Zod envelope/DTO schemas and inferred types for the HTTP contract | Contain business logic, import the backend runtime, or import Node APIs |
+| `apps/customer-web/` (menu, interactive chat, cart, and order views implemented) | Next.js customer app for browsing the restaurant profile and menu, chatting with the waiter with backend-authored presentation blocks, adding dishes to the cart, and reading authoritative cart and order status over the shared HTTP API | Import `src/`, Prisma, the AI SDK, or the agent; compute prices or totals from its own data; inject API, agent, or presentation text as HTML; auto-send suggestions or confirm orders |
+| `packages/contracts/` (implemented) | Shared Zod envelope/DTO and presentation-block schemas and inferred types for the HTTP contract | Contain business logic, import the backend runtime, or import Node APIs |
 | `src/config/env.ts` | Load `.env`, validate variables with Zod (including `DATABASE_URL`), return typed config | Log secrets or read business state |
 | `src/db/client.ts` | Create one Prisma client with the PostgreSQL driver adapter, verify connectivity, and disconnect on shutdown | Contain business rules or accept a model-supplied URL |
 | `src/db/errors.ts` | Map Prisma failures to safe `DatabaseError`/`UniqueConstraintError` values | Leak SQL, connection strings, or credentials |
@@ -254,6 +259,8 @@ flowchart TB
 | `src/domain/knowledge.ts` | Zod schemas and inferred types for restaurant profiles, opening hours, categories, documents, metadata, and list filters | Import SDK, database, or interface layers |
 | `src/domain/ingestion.ts` | Ingestion statuses/results, chunking options, embedding constants, and safe ingestion errors | Import SDK, database, or interface layers |
 | `src/domain/retrieval.ts` | Retrieval query/option schemas, defaults, metadata-filter allowlist, result shape, and safe retrieval errors | Import SDK, database, or interface layers |
+| `src/domain/presentation.ts` | Strict, bounded backend presentation block schemas and inferred types | Import SDK, database, or interface layers |
+| `src/domain/order-projection.ts` | Public order DTO schema and projection shared by HTTP order routes and presentation blocks | Expose session ownership, cart fingerprints, or confirmation identifiers |
 | `src/domain/errors.ts` | Error taxonomy and domain error class/factory | Depend on SDK or HTTP concepts |
 | `src/data/menu.ts` | Validated, frozen mock menu for the single restaurant | Mutate at runtime |
 | `src/services/menu.service.ts` | List, filter, retrieve, and validate availability for menu items; deterministic filtering covers recommendation constraints | Call the model or format chat prose |
@@ -262,6 +269,7 @@ flowchart TB
 | `src/services/order-approval.service.ts` | Store pending session/order approval, validate direct customer responses, and issue/consume one-use grants | Read terminal input or accept model-generated approval |
 | `src/services/order-approval-workflow.ts` | Coordinate explicit approval response with confirmation, cancellation, or expiry; cancellation is idempotent | Call the model or read terminal input |
 | `src/services/customer-session.service.ts` | Map a customer identity to one active session; reset by clearing the old cart/session and creating a fresh one; enforce one active session per customer | Touch Telegram APIs or agent state |
+| `src/services/presentation.service.ts` | Deterministically build bounded presentation blocks from validated tool results, approval states, and public cart/order DTOs | Read model prose, accept model-supplied prices or block shapes, or expose confirmation identifiers |
 | `src/services/restaurant.service.ts` | Validate restaurant/profile input and enforce restaurant and profile existence | Expose data through agent tools yet |
 | `src/services/knowledge.service.ts` | Validate category/document input, enforce restaurant ownership, and orchestrate document lifecycle | Accept `restaurantId` from model input or bypass repository scoping |
 | `src/services/chunking.service.ts` | Normalize knowledge text and split it into deterministic, paragraph-aware chunks with bounded overlap | Call a provider or touch the database |
@@ -271,12 +279,14 @@ flowchart TB
 | `src/embeddings/gemini-embedding.ts` | Gemini adapter over `embedMany` with batching, timeout, bounded retries, and safe errors | Contain business rules or log text/vectors |
 | `src/knowledge-ingest.ts` | Operator CLI that ingests one or all published documents for a restaurant | Start the customer app or accept a model-supplied restaurant ID |
 | `prisma/seed-data.ts`, `prisma/seed.ts` | Define and upsert two demo restaurants, their categories, and documents | Run in request paths or contain prompt text |
-| `src/session/conversation-session-store.ts` | Create, retrieve, append, update, and clear SDK message history through the repository boundary | Depend on Gemini, terminal I/O, or business state |
+| `src/session/conversation-session-store.ts` | Create, retrieve, append, update, and clear SDK message history and optional aligned presentation metadata through the repository boundary | Depend on Gemini, terminal I/O, or business state |
 | `src/agent/instructions.ts` | Build the system instruction text | Contain dynamic business facts |
+| `src/agent/presentation-trace.ts` | Flatten completed tool results from agent steps for the deterministic presentation builder | Include model reasoning, content, or provider metadata |
 | `src/agent/waiter-agent.ts` | Construct the single `Agent` with tools and model config | Contain business rules |
-| `src/agent/runner.ts` | Run AI SDK turns, render backend order summaries, and route direct yes/no input to the approval workflow while pending | Decide order validity or choose a session ID |
+| `src/agent/runner.ts` | Run AI SDK turns, build and persist backend presentation blocks, render backend order summaries, and route direct yes/no input to the approval workflow while pending | Decide order validity or choose a session ID |
 | `src/agent/tools/*` | Validate tool input, call one service, map result to the envelope | Calculate totals or mutate state directly |
 | `src/agent/tools/knowledge.tools.ts` | Expose one tenant-scoped semantic search; forward a bounded query and optional category key; map chunks to a source-bearing envelope | Accept a restaurant ID, filters, limits, thresholds, or authorization fields from the model |
+| `src/agent/tools/presentation.tools.ts` | Expose `offer_reply_choices`, validating one to four short suggested replies that only fill the web composer | Confirm/cancel orders, emit layout or prices, or accept arbitrary markup |
 | `src/cli/repl.ts` | Read input, handle `/help`, `/exit`, EOF, and interrupts; call the runner and render cart changes | Trust agent prose for prices or authorize orders independently |
 | `src/cli/render.ts` | Format authoritative cart lines and BDT totals | Ask the model for numbers |
 | `src/telegram/session-registry.ts` | Thin Telegram adapter over `CustomerSessionService`; it owns no database access | Contain conversation or business rules |
@@ -300,7 +310,7 @@ cli -> agent -> services -> domain
 cli -> services
 telegram -> agent -> services -> domain
 telegram -> services, session
-http -> agent, services, session, config, logging
+http -> services, domain, config, logging, @tablemate/contracts
 composition -> agent, services, session, repositories, db, config
 services -> domain, data, session, repositories (types), db (safe error types), zod (validation only)
 session -> repositories (types), ai (ModelMessage type and schema only)
@@ -309,6 +319,7 @@ db -> prisma client, @prisma/adapter-pg
 agent -> domain, services, session, db (safe error types), ai, @ai-sdk/google, zod
 embeddings -> services (embedding contract), domain, ai, @ai-sdk/google
 conversation-session-store -> ai (ModelMessage type and schema only)
+presentation service -> domain, services (approval workflow types)
 domain -> zod (validation only; no app layers)
 data -> domain
 prisma/seed.ts -> config, db, repositories, domain, seed-data
@@ -353,24 +364,29 @@ packages/contracts -> zod only
   envelope. It contains no business rules, no SQL, and no second confirmation
   path. The tenant comes from trusted configuration, never from a request; guest
   identity comes only from the cookie, never from the body or query string. The
-  conversation route returns only the projected text history and mapped runner
-  results; it never exposes tool payloads or internal identifiers. Cart reads and
-  order reads never create a session, cart mutations use the existing
+  conversation route returns only the projected text/block history and mapped
+  runner results; it never exposes tool payloads or internal identifiers. Cart
+  reads and order reads never create a session, cart mutations use the existing
   create-or-get policy, and order DTOs omit the session ID, cart fingerprint, and
-  confirmation identifiers.
+  confirmation identifiers. Presentation blocks are validated against
+  `packages/contracts` before crossing the route boundary.
 - `apps/customer-web/` must not import `src/`, Prisma, the AI SDK, or the agent.
   It imports shared DTO types only from `packages/contracts` and treats all values
   from the API as untrusted input. `API_BASE_URL` is server-only and read only in
   `lib/api/base-url.ts`; browser requests use the same-origin `/api` proxy, and
   every response is validated with the shared contracts before rendering. The chat
   client lives under `lib/chat/`, keeps no browser storage, holds only the guest
-  cookie identity, sends one turn at a time, and renders assistant text as text.
-  The shared browser transport lives under `lib/http/`; cart and order adapters and
-  view hooks live under `lib/cart/` and `lib/orders/`. Cart mutations send absolute
-  quantities and render the response cart; the order panel reads pending and
-  by-ID state but never sends or confirms, and no confirmation identifier is
-  requested or rendered. Do not use `NEXT_PUBLIC_*` variables or compute prices or
-  totals in the client.
+  cookie identity, sends one turn at a time, and renders assistant text and
+  presentation blocks as text. Rich presentation components live under
+  `components/chat/` and render only contract-validated blocks; suggested replies
+  fill and focus the composer without sending, add-to-cart uses the guarded
+  `lib/cart/use-add-to-cart.ts` hook over the cart API, and dish-detail dialogs
+  are accessible. The shared browser transport lives under `lib/http/`; cart and
+  order adapters and view hooks live under `lib/cart/` and `lib/orders/`. Cart
+  mutations send absolute quantities and render the response cart; the order
+  panel reads pending and by-ID state but never sends or confirms, and no
+  confirmation identifier is requested or rendered. Do not use `NEXT_PUBLIC_*`
+  variables or compute prices or totals in the client.
 - Only the composition roots (`src/index.ts`, `src/telegram/main.ts`,
   `src/http/main.ts`) construct concrete services; `src/composition.ts` holds the
   shared construction.
@@ -576,11 +592,14 @@ item objects by reference. `getMenuItem` and `getMenuItems` throw
 3. Create the menu data source.
 4. Create the Prisma database client, repositories, and conversation session
    store, then verify the database connection.
-5. Create the cart, order, approval, and customer-session services.
-6. Create the tool registry bound to the services.
+5. Create the cart, order, approval, customer-session, and presentation
+   services.
+6. Create the tool registry bound to the services, including
+   `offer_reply_choices`.
 7. Create the single `ToolLoopAgent` with instructions, tools, and configured
    Gemini model.
-8. Create the `WaiterRunner`, which uses session-scoped model-message history.
+8. Create the `WaiterRunner`, which uses session-scoped model-message history
+   and the presentation service.
 9. Start the terminal REPL (or Telegram long polling).
 10. Disconnect the database client during shutdown.
 
@@ -614,7 +633,10 @@ sequenceDiagram
 
 The AI SDK loop is bounded by 12 model steps. The runner sets
 `toolCallConcurrency: 1` so tool calls execute serially. This is a deliberate
-determinism choice, not a performance optimization.
+determinism choice, not a performance optimization. After successful generation,
+the runner flattens completed tool results into a presentation trace and asks
+`PresentationService` for bounded backend-authored blocks; model prose is never
+parsed into blocks and failed or max-step turns emit none.
 
 ### 6.3 Tool execution
 
@@ -639,7 +661,11 @@ exists. The runner presents the validated order snapshot and routes the next
 direct customer reply through `OrderApprovalWorkflow`. Only exact `yes`/`y`
 creates a grant; exact `no`/`n` cancels the pending order. Other input keeps the
 pending summary available. The confirmation grant and order service remain
-independent backend checks.
+independent backend checks. When an order is pending, the presentation builder
+replaces any cart summary with one authoritative `order_summary` and
+application-owned Confirm/Cancel choices; the model's suggested replies are
+discarded for that turn. Selecting a choice only fills `yes` or `no` into the
+composer; the customer still sends the chat turn.
 
 ### 6.5 Conversation memory
 
@@ -653,10 +679,13 @@ orders) remains in process memory and is intentionally separate:
 
 The session store API is asynchronous. It stores the Vercel AI SDK
 `ModelMessage` payload in JSONB alongside a role and per-session sequence so
-tool calls and tool results round-trip exactly. `appendMessages` adds new turns
-without rewriting prior history; `updateSession` replaces a history when needed;
-`clearSession` deletes the session and cascades its messages. A partial unique
-index enforces at most one `ACTIVE` session per customer.
+tool calls and tool results round-trip exactly. Assistant messages may also
+persist a nullable `presentation` JSONB payload aligned by message index;
+non-assistant presentations and length mismatches are rejected. `appendMessages`
+adds new turns without rewriting prior history; `updateSession` replaces a
+history when needed; `clearSession` deletes the session and cascades its
+messages. A partial unique index enforces at most one `ACTIVE` session per
+customer.
 
 ### 6.6 Error handling in the runner
 
@@ -778,7 +807,15 @@ Domain errors are mapped to the shared envelope. Unexpected errors are logged by
 name only and returned as `INTERNAL_ERROR`; no stack trace or path reaches the
 model.
 
-The full tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
+### 7.4 Presentation choice tool
+
+`offer_reply_choices` (`src/agent/tools/presentation.tools.ts`) is a thin
+synchronous adapter over `PresentationService.replyChoices`. It accepts one to
+four strict `{ label, message }` pairs bounded by the shared contracts and
+returns `{ choices }`; it changes no business state. Suggested replies only fill
+and focus the web composer, never auto-send or confirm, and the runner discards
+model choices in favor of application-owned Confirm/Cancel choices while an order
+is pending. The tool catalog and per-tool schemas are in `docs/AGENT_DESIGN.md`.
 
 ---
 
@@ -859,13 +896,14 @@ cascades its messages; missing, ended, and expired sessions are reported as
 such as a cart or order.
 
 The HTTP history route never returns stored model messages directly.
-`ConversationHistoryService` projects them onto `{ role, text }` entries for the
-`user` and `assistant` roles only. It keeps string content and `text` parts,
-drops tool calls, tool results, reasoning, files, images, custom parts, provider
-options, and empty text, and preserves order. A missing session yields an empty
-history for the read route instead of an error. Internal session, customer,
-guest, tool-call, document, and similarity identifiers never cross this
-projection.
+`ConversationHistoryService` projects them onto `{ role, text, blocks? }` entries
+for the `user` and `assistant` roles only. It keeps string content and `text`
+parts, drops tool calls, tool results, reasoning, files, images, custom parts,
+provider options, and empty text, and preserves order. Valid stored presentation
+blocks are attached to assistant entries only; malformed or stale stored blocks
+degrade to text-only. A missing session yields an empty history for the read
+route instead of an error. Internal session, customer, guest, tool-call,
+document, and similarity identifiers never cross this projection.
 
 ### 8.5 Cart state
 
@@ -1432,7 +1470,9 @@ Boundaries:
    per-guest or per-peer budget (ADR-050).
 9. **API -> session**: the session is derived only from the verified cookie,
    never from the request body.
-10. **API -> customer**: agent output is rendered as text; authoritative panels
+10. **API -> customer**: agent output and presentation block text are rendered as
+    text; block shapes, images, cards, and summaries are validated against the
+    bounded contracts and authored only from backend results; authoritative panels
     come from backend responses, and a foreign identifier behaves as not found.
 
 ### 12.1 Threat model summary
@@ -1452,7 +1492,8 @@ Boundaries:
 | Cookie tampering or forgery | Signed HttpOnly cookie; missing/tampered cookies rejected before the model or services run |
 | CSRF or cross-origin writes | SameSite=Lax cookie, JSON-only bodies, strict DTOs, exact `Origin` matching, and `Sec-Fetch-Site` rejection for state-changing requests (ADR-050) |
 | Cross-guest session access | Session derived only from the cookie; foreign order, draft, or session behaves as not found |
-| XSS from agent output | Agent output rendered as text, never injected as HTML; restaurant links restricted to http/https at the contract |
+| XSS from agent output | Agent prose and presentation blocks rendered as text, never injected as HTML; blocks are bounded backend-authored discriminated unions with site-relative image paths only; restaurant links restricted to http/https at the contract (ADR-051) |
+| Forged rich-chat actions | Confirmation choices are application-authored; selecting any suggestion only fills/focuses the composer; add-to-cart calls the backend cart API; no confirmation endpoint or identifier exists (ADR-051) |
 | Cross-guest response reuse | API responses are `Cache-Control: no-store` with `Vary: Cookie` |
 | HTTP cost abuse | Bounded body/turn length plus per-guest and per-peer token buckets and a bounded queue; reads and session creation are metered too (ADR-050) |
 
@@ -1484,6 +1525,11 @@ Boundaries:
   proxy the socket peer for every guest; per-peer limits act as global ceilings.
   Real per-client addresses would need a trusted reverse proxy that overwrites
   `X-Forwarded-For` plus a reviewed `trustProxy` setting.
+- Presentation blocks are snapshots of the turn that authored them. Stored blocks
+  may become stale after later cart or menu changes and are never used as the
+  source of truth for live cart or order routes. Malformed stored blocks degrade
+  to text-only history. Optional images are site-relative paths with a text
+  placeholder fallback; no image upload or asset pipeline exists.
 - Rate-limit buckets and chat-queue counters are in process memory. A restart
   resets them, and they are not shared across processes (ADR-008, ADR-029).
 
@@ -1588,7 +1634,7 @@ existing boundaries:
 | Multiple restaurants | Restaurant ID in trusted session context, menu service, and knowledge services | Replace the process-wide `RESTAURANT_ID` with a per-customer binding; knowledge tables are already multi-tenant |
 | Real inventory | Availability service + reservation service | Reservation semantics and expiry |
 | Payment | New service behind a new approved tool | New security review |
-| Web/mobile client | `src/http/` Fastify adapter plus `apps/customer-web` Next.js app over the same runner/services | Menu landing page, text chat, cart, and order views implemented (Milestones 2A–2C) with baseline response hardening (2D) and admission controls (1G); keep business rules out of the client |
+| Web/mobile client | `src/http/` Fastify adapter plus `apps/customer-web` Next.js app over the same runner/services | Menu landing page, rich interactive chat with backend-authored presentation blocks, cart, and order views implemented (Milestones 2A–2C, Customer Experience 3A) with baseline response hardening (2D) and admission controls (1G); keep business rules out of the client |
 | Streaming | Runner streaming API + CLI renderer | Preserve authoritative panels |
 | Multi-agent | Agent orchestration layer | Do not let specialists bypass services |
 | MCP integration | Tool adapter layer | Treat external data as untrusted |
@@ -1607,7 +1653,7 @@ TableMate-agent/
   package.json
   apps/customer-web/           # Next.js menu, chat, cart, and order views (implemented)
     app/                       # layout, landing page, chat, cart, order details, loading, error, and 404
-    components/                # header, hero, category nav, menu, states, chat, cart, and order UI
+    components/                # header, hero, category nav, menu, states, rich chat presentation, cart, and order UI
     lib/api/                   # base URL, contract-validated client, loader
     lib/chat/                  # browser conversation adapter and chat view state
     lib/http/                  # shared same-origin browser JSON transport
@@ -1617,8 +1663,8 @@ TableMate-agent/
     lib/menu/                  # category grouping and labels
     lib/web-api-error.ts       # shared safe API error type
     tests/                     # jsdom component, chat, cart, order, client, boundary, proxy tests
-  packages/contracts/          # shared HTTP envelope/DTO Zod schemas (implemented)
-    src/{envelope,health,menu,messages,orders,restaurant,session,cart,index}.ts
+  packages/contracts/          # shared HTTP envelope/DTO and presentation Zod schemas (implemented)
+    src/{envelope,health,menu,messages,orders,restaurant,session,cart,presentation,index}.ts
     test/                      # strict-schema and boundary tests
   tsconfig.json
   tsconfig.build.json          # Phase 0
@@ -1658,7 +1704,7 @@ TableMate-agent/
     http/                       # Fastify HTTP adapter (implemented)
       server.ts                 # routes, admission hooks, response headers, safe error mapping
       session-routes.ts         # guest session create/get/reset
-      message-routes.ts         # conversation turn and text-only history
+      message-routes.ts         # conversation turn and projected history with optional blocks
       cart-routes.ts            # guest cart read/add/update/remove
       order-routes.ts           # guest pending and order-by-ID reads
       turn-serializer.ts        # per-session FIFO turn queue
@@ -1675,14 +1721,14 @@ TableMate-agent/
     db/{client,errors}.ts
     repositories/{customer,conversation-session,restaurant,knowledge,knowledge-ingestion,knowledge-retrieval}.repository.ts
     repositories/pgvector.ts    # validated vector literal serializer
-    domain/{types,errors,knowledge,ingestion,retrieval,web-guest}.ts
+    domain/{types,errors,knowledge,ingestion,retrieval,web-guest,presentation,order-projection}.ts
     data/menu.ts
-    services/{menu,cart,order,order-approval,customer-session,conversation-history,restaurant,knowledge,knowledge-validation,chunking,embedding,knowledge-ingestion,knowledge-retrieval}.service.ts
+    services/{menu,cart,order,order-approval,customer-session,conversation-history,presentation,restaurant,knowledge,knowledge-validation,chunking,embedding,knowledge-ingestion,knowledge-retrieval}.service.ts
     services/order-approval-workflow.ts
     embeddings/gemini-embedding.ts
     session/conversation-session-store.ts
-    agent/{waiter-agent,instructions,runner}.ts
-    agent/tools/{menu,cart,order,knowledge,result,index}.ts
+    agent/{waiter-agent,instructions,runner,presentation-trace}.ts
+    agent/tools/{menu,cart,order,knowledge,presentation,result,index}.ts
     telegram/{session-registry,message-handler,bot,main}.ts
     cli/{repl,render}.ts
     logging/logger.ts

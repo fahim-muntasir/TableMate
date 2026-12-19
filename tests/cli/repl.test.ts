@@ -92,6 +92,52 @@ describe('runRepl', () => {
     expect(runTurn).toHaveBeenCalledTimes(2);
   });
 
+  it('renders only plain text when a turn also carries presentation blocks', async () => {
+    const streams = streamHarness();
+    const cartService = createCartService(createMenuService());
+    const runTurn = vi.fn(async () => ({
+      ok: true as const,
+      text: 'Here is the menu.',
+      turnId: 'turn_test',
+      blocks: [
+        {
+          type: 'food_cards' as const,
+          title: 'Matching dishes',
+          items: [
+            {
+              menuItemId: 'vegetable_samosa',
+              name: 'Vegetable Samosa',
+              description: 'Crisp pastry.',
+              priceCents: 15_000,
+              currency: 'BDT' as const,
+              available: true,
+              isVegetarian: true,
+              isSpicy: false,
+              dietaryTags: ['vegetarian' as const],
+              allergens: ['gluten' as const],
+            },
+          ],
+          truncated: false,
+        },
+      ],
+    }));
+    streams.finishInput(['Show me the menu.', '/exit']);
+
+    await runRepl({
+      runner: { runTurn },
+      cartService,
+      sessionId: 'session_cli',
+      input: streams.input,
+      output: streams.output,
+    });
+
+    const output = streams.readOutput();
+    expect(output).toContain('Here is the menu.');
+    expect(output).not.toContain('food_cards');
+    expect(output).not.toContain('Matching dishes');
+    expect(output).not.toContain('Vegetable Samosa');
+  });
+
   it('renders the backend cart after a successful cart operation', async () => {
     const streams = streamHarness();
     const cartService = createCartService(createMenuService());

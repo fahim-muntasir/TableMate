@@ -125,4 +125,62 @@ describe('ConversationSessionStore', () => {
     ).rejects.toThrow();
     expect((await store.getSession(sessionId)).messages).toEqual([]);
   });
+
+  it('round-trips optional presentation metadata aligned with messages', async () => {
+    const store = createStore(() => SESSION_UUID_A);
+    const sessionId = (await store.createSession()).sessionId;
+    const blocks = [{ type: 'text', text: 'Helpful note.' }];
+
+    await store.appendMessages(
+      sessionId,
+      [
+        { role: 'user', content: 'Hello' },
+        { role: 'assistant', content: 'Hi there.' },
+      ],
+      [null, blocks],
+    );
+
+    const session = await store.getSession(sessionId);
+    expect(session.messages).toHaveLength(2);
+    expect(session.presentations).toEqual([null, blocks]);
+  });
+
+  it('omits presentation metadata when no message carries blocks', async () => {
+    const store = createStore(() => SESSION_UUID_A);
+    const sessionId = (await store.createSession()).sessionId;
+
+    await store.appendMessages(sessionId, firstMessages);
+
+    await expect(store.getSession(sessionId)).resolves.not.toHaveProperty(
+      'presentations',
+    );
+  });
+
+  it('rejects misaligned presentations and blocks on non-assistant messages', async () => {
+    const store = createStore(() => SESSION_UUID_A);
+    const sessionId = (await store.createSession()).sessionId;
+
+    await expect(
+      store.appendMessages(
+        sessionId,
+        [{ role: 'user', content: 'Hello' }],
+        [null, [{ type: 'text', text: 'Extra.' }]],
+      ),
+    ).rejects.toThrow(/align/i);
+
+    await expect(
+      store.appendMessages(
+        sessionId,
+        [
+          { role: 'user', content: 'Hello' },
+          { role: 'assistant', content: 'Hi.' },
+        ],
+        [[{ type: 'text', text: 'Injected.' }], null],
+      ),
+    ).rejects.toThrow(/assistant/i);
+
+    await expect(store.getSession(sessionId)).resolves.toMatchObject({
+      messages: [],
+    });
+  });
 });

@@ -1,15 +1,28 @@
 import type { ChatMessage } from '../../lib/chat/use-chat';
+import {
+  ChatPresentation,
+  type ChatPresentationActions,
+} from './chat-presentation';
 
 /**
- * One conversation bubble. Message text is rendered as React text only; it is
- * never interpreted as Markdown or HTML.
+ * One conversation bubble. Message text and backend-authored blocks are
+ * rendered as React text only; they are never interpreted as HTML.
  */
 export function ChatBubble({
   message,
+  onSuggestedReply,
+  onAddToCart,
+  addingItemId,
+  suggestionsDisabled,
 }: {
   readonly message: ChatMessage;
-}) {
+} & Pick<
+  ChatPresentationActions,
+  'onSuggestedReply' | 'onAddToCart' | 'addingItemId' | 'suggestionsDisabled'
+>) {
   const isUser = message.role === 'user';
+  const hasBlocks =
+    !isUser && message.blocks !== undefined && message.blocks.length > 0;
 
   return (
     <div className={isUser ? 'flex justify-end' : 'flex justify-start'}>
@@ -18,7 +31,9 @@ export function ChatBubble({
         className={
           isUser
             ? 'max-w-[85%] rounded-2xl rounded-br-sm bg-brand px-4 py-2.5 text-white'
-            : 'max-w-[85%] rounded-2xl rounded-bl-sm border border-line bg-white px-4 py-2.5 text-ink'
+            : hasBlocks
+              ? 'w-full max-w-[95%] rounded-2xl rounded-bl-sm border border-line bg-white px-4 py-2.5 text-ink'
+              : 'max-w-[85%] rounded-2xl rounded-bl-sm border border-line bg-white px-4 py-2.5 text-ink'
         }
       >
         <p
@@ -33,6 +48,15 @@ export function ChatBubble({
         <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed">
           {message.text}
         </p>
+        {hasBlocks ? (
+          <ChatPresentation
+            blocks={message.blocks ?? []}
+            onSuggestedReply={onSuggestedReply}
+            onAddToCart={onAddToCart}
+            addingItemId={addingItemId}
+            suggestionsDisabled={suggestionsDisabled}
+          />
+        ) : null}
       </div>
     </div>
   );

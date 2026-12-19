@@ -5,6 +5,7 @@ import { asDatabaseError } from '../db/errors.js';
 export interface StoredMessage {
   readonly role: MessageRole;
   readonly payload: unknown;
+  readonly presentation: unknown;
 }
 
 export interface StoredSession {
@@ -40,6 +41,14 @@ export interface ConversationSessionRepository {
 function toJsonValue(value: unknown): Prisma.InputJsonValue {
   const serialized: unknown = JSON.parse(JSON.stringify(value));
   return serialized as Prisma.InputJsonValue;
+}
+
+function toNullableJsonValue(
+  value: unknown,
+): Prisma.InputJsonValue | Prisma.NullableJsonNullValueInput {
+  return value === null || value === undefined
+    ? Prisma.DbNull
+    : toJsonValue(value);
 }
 
 export function createConversationSessionRepository(
@@ -82,6 +91,7 @@ export function createConversationSessionRepository(
           messages: row.messages.map((message) => ({
             role: message.role,
             payload: message.payload,
+            presentation: message.presentation,
           })),
         };
       } catch (error) {
@@ -154,6 +164,7 @@ export function createConversationSessionRepository(
               sequence: start + index,
               role: message.role,
               payload: toJsonValue(message.payload),
+              presentation: toNullableJsonValue(message.presentation),
             })),
           });
           await tx.conversationSession.update({
@@ -190,6 +201,7 @@ export function createConversationSessionRepository(
                 sequence: index,
                 role: message.role,
                 payload: toJsonValue(message.payload),
+                presentation: toNullableJsonValue(message.presentation),
               })),
             });
           }

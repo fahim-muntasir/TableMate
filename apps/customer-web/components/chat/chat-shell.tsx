@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { CartApi } from '../../lib/cart/cart-api';
+import { useAddToCart } from '../../lib/cart/use-add-to-cart';
 import type { ChatApi } from '../../lib/chat/chat-api';
 import { useChat } from '../../lib/chat/use-chat';
 import type { OrderApi } from '../../lib/orders/order-api';
@@ -18,14 +20,20 @@ function isDecisionReply(value: string): boolean {
 export function ChatShell({
   api,
   orderApi,
+  cartApi,
 }: {
   readonly api?: ChatApi;
   readonly orderApi?: OrderApi;
+  readonly cartApi?: CartApi;
 } = {}) {
   const chat = useChat(api === undefined ? {} : { api });
   const order = useOrderStatus(
     orderApi === undefined ? {} : { api: orderApi },
   );
+  const addToCart = useAddToCart(
+    cartApi === undefined ? {} : { api: cartApi },
+  );
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const [confirmingReset, setConfirmingReset] = useState(false);
 
   const showEmptyState =
@@ -40,6 +48,8 @@ export function ChatShell({
   }, [chat.status, order.refresh]);
 
   async function handleSend(): Promise<void> {
+    addToCart.dismissFeedback();
+
     // Capture the pending public order ID before a yes/no turn so the resolved
     // order can still be read after /orders/pending returns null.
     if (isDecisionReply(chat.draft)) {
@@ -52,8 +62,16 @@ export function ChatShell({
     }
   }
 
+  function handleSuggestion(value: string): void {
+    // Suggestions only fill and focus the composer; the customer decides
+    // whether and when to send, including for yes/no choices.
+    chat.setDraft(value);
+    composerRef.current?.focus();
+  }
+
   async function confirmNewChat(): Promise<void> {
     setConfirmingReset(false);
+    addToCart.dismissFeedback();
     const reset = await chat.startNewChat();
     if (reset) {
       order.reset();
@@ -105,8 +123,44 @@ export function ChatShell({
           isSending={chat.isSending}
           isLoading={chat.status === 'loading'}
           showEmptyState={showEmptyState}
-          onSuggestion={chat.setDraft}
+          busy={chat.busy}
+          onSuggestion={handleSuggestion}
+          onAddToCart={(menuItemId) => void addToCart.addItem(menuItemId)}
+          addingItemId={addToCart.addingItemId}
         />
+
+        {addToCart.feedback !== null ? (
+          <div
+            role={addToCart.feedback.tone === 'error' ? 'alert' : 'status'}
+            className={
+              addToCart.feedback.tone === 'error'
+                ? 'mb-3 flex items-center justify-between gap-3 rounded-md border border-unavailable/40 bg-unavailable/5 px-3 py-2 text-sm text-unavailable'
+                : 'mb-3 flex items-center justify-between gap-3 rounded-md border border-available/30 bg-available/5 px-3 py-2 text-sm text-available'
+            }
+          >
+            <p>
+              {addToCart.feedback.message}
+              {addToCart.feedback.tone === 'success' ? (
+                <>
+                  {' '}
+                  <a
+                    href="/cart"
+                    className="font-semibold text-brand underline decoration-brand/30 underline-offset-2 hover:decoration-brand"
+                  >
+                    View cart
+                  </a>
+                </>
+              ) : null}
+            </p>
+            <button
+              type="button"
+              onClick={addToCart.dismissFeedback}
+              className="shrink-0 text-xs font-semibold underline underline-offset-2"
+            >
+              Dismiss
+            </button>
+          </div>
+        ) : null}
 
         {order.hasContext ? (
           <OrderPanel
@@ -134,6 +188,7 @@ export function ChatShell({
           onSend={() => void handleSend()}
           canSend={chat.canSend}
           busy={chat.busy}
+          textareaRef={composerRef}
         />
       </main>
     </div>

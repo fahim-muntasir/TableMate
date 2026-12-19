@@ -2,6 +2,7 @@ import {
   messageHistoryDataSchema,
   messageReplyDataSchema,
   sendMessageBodySchema,
+  type PresentationBlock,
 } from '@tablemate/contracts';
 import type { FastifyInstance } from 'fastify';
 import { DomainError } from '../domain/errors.js';
@@ -23,7 +24,11 @@ import { createTurnSerializer } from './turn-serializer.js';
 
 /** Minimal structural runner contract so HTTP never imports the agent module. */
 export type TurnResult =
-  | { readonly ok: true; readonly text: string }
+  | {
+      readonly ok: true;
+      readonly text: string;
+      readonly blocks?: readonly PresentationBlock[] | undefined;
+    }
   | { readonly ok: false; readonly code: string; readonly text: string };
 
 export interface TurnRunner {
@@ -125,6 +130,17 @@ export function registerMessageRoutes(
       throw new DomainError('VALIDATION_ERROR');
     }
 
+    // A fully read request stream is auto-destroyed by Node even while the
+    // client is still waiting, so `request.raw.destroyed` cannot detect a
+    // disconnect. The response only closes early when the client really goes
+    // away; track that explicitly before any await or queued work.
+    let clientDisconnected = false;
+    reply.raw.once('close', () => {
+      if (!reply.raw.writableEnded) {
+        clientDisconnected = true;
+      }
+    });
+
     const sessionId =
       await deps.webGuestSessions.getSessionIdForWebGuest(guestId);
     const outcome = await chatQueue.run(
@@ -132,7 +148,7 @@ export function registerMessageRoutes(
       () => deps.runner.runTurn(body.data.message, sessionId),
       {
         isAborted: () =>
-          request.raw.destroyed === true || reply.raw.writableEnded === true,
+          clientDisconnected || reply.raw.writableEnded === true,
       },
     );
 
@@ -155,7 +171,11 @@ export function registerMessageRoutes(
 
     return envelope(
       messageReplyDataSchema.parse({
-        message: { role: 'assistant', text: result.text },
+        message: {
+          role: 'assistant',
+          text: result.text,
+          ...(result.blocks === undefined ? {} : { blocks: result.blocks }),
+        },
       }),
     );
   });

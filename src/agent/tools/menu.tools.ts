@@ -35,13 +35,13 @@ export interface MenuItemSummary {
   readonly currency: Currency;
   readonly available: boolean;
   readonly stockQuantity: number;
+  readonly isVegetarian: boolean;
+  readonly isSpicy: boolean;
   readonly dietaryTags: readonly DietaryTag[];
   readonly allergens: readonly Allergen[];
 }
 
 export interface MenuItemDetail extends MenuItemSummary {
-  readonly isVegetarian: boolean;
-  readonly isSpicy: boolean;
   readonly ingredients: readonly string[];
   readonly preferenceTags: readonly PreferenceTag[];
 }
@@ -116,6 +116,8 @@ function toMenuItemSummary(item: MenuItem): MenuItemSummary {
     currency: item.currency,
     available: item.isAvailable,
     stockQuantity: item.stockQuantity,
+    isVegetarian: item.isVegetarian,
+    isSpicy: item.isSpicy,
     dietaryTags: [...item.dietaryTags],
     allergens: [...item.allergens],
   };
@@ -124,8 +126,6 @@ function toMenuItemSummary(item: MenuItem): MenuItemSummary {
 function toMenuItemDetail(item: MenuItem): MenuItemDetail {
   return {
     ...toMenuItemSummary(item),
-    isVegetarian: item.isVegetarian,
-    isSpicy: item.isSpicy,
     ingredients: [...item.ingredients],
     preferenceTags: [...item.preferenceTags],
   };

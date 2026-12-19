@@ -22,7 +22,14 @@ interface MutableSession {
 }
 
 function copyMessage(message: StoredMessage): StoredMessage {
-  return { role: message.role, payload: structuredClone(message.payload) };
+  return {
+    role: message.role,
+    payload: structuredClone(message.payload),
+    presentation:
+      message.presentation === null || message.presentation === undefined
+        ? null
+        : structuredClone(message.presentation),
+  };
 }
 
 function copySession(session: MutableSession): StoredSession {

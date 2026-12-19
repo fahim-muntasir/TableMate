@@ -299,6 +299,32 @@ describe('POST /api/v1/messages', () => {
     gate.release(1);
     await Promise.all([first, second]);
   });
+
+  it('answers a real HTTP request instead of treating the consumed body stream as an abort', async () => {
+    const runner = recordingRunner();
+    const harness = await createApp(runner);
+    const cookie = cookieHeader(harness);
+    const address = await httpApp!.app.listen({
+      port: 0,
+      host: '127.0.0.1',
+    });
+
+    try {
+      const response = await fetch(`${address}/api/v1/messages`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ message: 'Hello over TCP' }),
+      });
+
+      expect(response.status).toBe(200);
+      const body = replyEnvelopeSchema.parse(await response.json());
+      expect(body.data.message.text).toBe('Reply to Hello over TCP');
+      expect(runner.calls).toHaveLength(1);
+    } finally {
+      await httpApp!.close();
+      httpApp = undefined;
+    }
+  });
 });
 
 interface GateRunner {

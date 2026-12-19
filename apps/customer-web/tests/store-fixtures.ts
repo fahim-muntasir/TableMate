@@ -106,6 +106,10 @@ export interface StoreCall {
 
 export interface StoreFetchHandlers {
   readonly cart?: () => Response | Promise<Response>;
+  readonly add?: (body: {
+    menuItemId: string;
+    quantity: number;
+  }) => Response | Promise<Response>;
   readonly update?: (
     menuItemId: string,
     body: { quantity: number },
@@ -138,6 +142,14 @@ export function createStoreFetch(handlers: StoreFetchHandlers = {}): {
 
     if (url === '/api/v1/cart' && method === 'GET') {
       return (handlers.cart ?? (() => okCart()))();
+    }
+
+    if (url === '/api/v1/cart/items' && method === 'POST') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        menuItemId: string;
+        quantity: number;
+      };
+      return (handlers.add ?? (() => okCart()))(body);
     }
 
     if (url === '/api/v1/orders/pending' && method === 'GET') {

@@ -21,6 +21,11 @@ const MESSAGE_ROLES: Record<ModelMessage['role'], MessageRole> = {
 export interface ConversationSession {
   readonly sessionId: string;
   readonly messages: readonly ModelMessage[];
+  /**
+   * Optional presentation metadata aligned by index with `messages`. Absent
+   * when no stored message carries presentation blocks.
+   */
+  readonly presentations?: readonly (unknown | null)[];
 }
 
 export interface ConversationSessionStoreOptions {
@@ -29,13 +34,20 @@ export interface ConversationSessionStoreOptions {
   readonly createId?: (() => string) | undefined;
 }
 
+export type MessagePresentations = readonly (unknown | null)[];
+
 export interface ConversationSessionStore {
   createSession(customerId?: string | null): Promise<ConversationSession>;
   getSession(sessionId: string): Promise<ConversationSession>;
-  appendMessages(sessionId: string, messages: readonly ModelMessage[]): Promise<void>;
+  appendMessages(
+    sessionId: string,
+    messages: readonly ModelMessage[],
+    presentations?: MessagePresentations,
+  ): Promise<void>;
   updateSession(
     sessionId: string,
     messages: readonly ModelMessage[],
+    presentations?: MessagePresentations,
   ): Promise<ConversationSession>;
   clearSession(sessionId: string): Promise<boolean>;
 }
@@ -61,8 +73,38 @@ export class SessionIdCollisionError extends Error {
   }
 }
 
-function toStoredMessage(message: ModelMessage): StoredMessage {
-  return { role: MESSAGE_ROLES[message.role], payload: message };
+function toStoredMessages(
+  messages: readonly ModelMessage[],
+  presentations: MessagePresentations | undefined,
+): StoredMessage[] {
+  if (presentations !== undefined) {
+    if (presentations.length !== messages.length) {
+      throw new Error('Presentations must align with messages.');
+    }
+    presentations.forEach((presentation, index) => {
+      if (
+        presentation !== null &&
+        presentation !== undefined &&
+        messages[index]?.role !== 'assistant'
+      ) {
+        throw new Error('Presentations are only allowed on assistant messages.');
+      }
+    });
+  }
+
+  return messages.map((message, index) => ({
+    role: MESSAGE_ROLES[message.role],
+    payload: message,
+    presentation: presentations?.[index] ?? null,
+  }));
+}
+
+function optionalPresentations(
+  presentations: readonly unknown[],
+): readonly (unknown | null)[] | undefined {
+  return presentations.some((presentation) => presentation !== null)
+    ? presentations.map((presentation) => presentation ?? null)
+    : undefined;
 }
 
 class PersistentConversationSessionStore implements ConversationSessionStore {
@@ -106,17 +148,19 @@ class PersistentConversationSessionStore implements ConversationSessionStore {
   async appendMessages(
     sessionId: string,
     messages: readonly ModelMessage[],
+    presentations?: MessagePresentations,
   ): Promise<void> {
     this.#assertSessionId(sessionId);
     const validatedMessages = modelMessageSchema.array().parse(messages);
+    const storedMessages = toStoredMessages(validatedMessages, presentations);
 
-    if (validatedMessages.length === 0) {
+    if (storedMessages.length === 0) {
       return;
     }
 
     const appended = await this.#repository.appendMessages(
       sessionId,
-      validatedMessages.map(toStoredMessage),
+      storedMessages,
     );
 
     if (!appended) {
@@ -127,19 +171,30 @@ class PersistentConversationSessionStore implements ConversationSessionStore {
   async updateSession(
     sessionId: string,
     messages: readonly ModelMessage[],
+    presentations?: MessagePresentations,
   ): Promise<ConversationSession> {
     this.#assertSessionId(sessionId);
     const validatedMessages = modelMessageSchema.array().parse(messages);
+    const storedMessages = toStoredMessages(validatedMessages, presentations);
     const replaced = await this.#repository.replaceMessages(
       sessionId,
-      validatedMessages.map(toStoredMessage),
+      storedMessages,
     );
 
     if (!replaced) {
       throw new SessionNotFoundError();
     }
 
-    return { sessionId, messages: validatedMessages };
+    const storedPresentations = optionalPresentations(
+      storedMessages.map((message) => message.presentation),
+    );
+    return {
+      sessionId,
+      messages: validatedMessages,
+      ...(storedPresentations === undefined
+        ? {}
+        : { presentations: storedPresentations }),
+    };
   }
 
   /** Removes a session and its conversation history. Returns false if unknown. */
@@ -155,11 +210,15 @@ class PersistentConversationSessionStore implements ConversationSessionStore {
   }
 
   #toSession(record: StoredSession): ConversationSession {
+    const presentations = optionalPresentations(
+      record.messages.map((message) => message.presentation ?? null),
+    );
     return {
       sessionId: record.sessionId,
       messages: modelMessageSchema.array().parse(
         record.messages.map((message) => message.payload),
       ),
+      ...(presentations === undefined ? {} : { presentations }),
     };
   }
 }

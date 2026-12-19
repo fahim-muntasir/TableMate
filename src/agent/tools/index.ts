@@ -34,6 +34,13 @@ export {
   type KnowledgeToolSet,
 } from './knowledge.tools.js';
 export {
+  createPresentationTools,
+  offerReplyChoicesParameters,
+  type OfferReplyChoicesData,
+  type PresentationToolOptions,
+  type PresentationToolSet,
+} from './presentation.tools.js';
+export {
   internalToolError,
   runTool,
   toolSuccess,

@@ -41,6 +41,63 @@ describe('cart api', () => {
     );
   });
 
+  it('adds an item with only menu item ID and quantity', async () => {
+    const { fetchImpl, calls } = createStoreFetch({
+      add: () => okCart(cartFixture),
+    });
+    const api = apiWith(fetchImpl);
+
+    await expect(api.addItem('borhani', 1)).resolves.toEqual(cartFixture);
+
+    const [call] = calls;
+    expect(call?.url).toBe('/api/v1/cart/items');
+    expect(call?.init?.method).toBe('POST');
+    expect(call?.init?.body).toBe(
+      JSON.stringify({ menuItemId: 'borhani', quantity: 1 }),
+    );
+    expect(call?.init?.headers).toEqual({
+      accept: 'application/json',
+      'content-type': 'application/json',
+    });
+    expect(call?.init?.credentials).toBe('same-origin');
+  });
+
+  it('rejects an invalid add request before calling the API', async () => {
+    const { fetchImpl, calls } = createStoreFetch();
+
+    await expect(
+      apiWith(fetchImpl).addItem('Not A Slug', 1),
+    ).rejects.toMatchObject({
+      customerMessage: 'That cart item is not valid.',
+      retryable: false,
+    });
+    await expect(
+      apiWith(fetchImpl).addItem('borhani', 0),
+    ).rejects.toMatchObject({
+      customerMessage: 'Quantity must be a whole number between 1 and 20.',
+      retryable: false,
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('maps an add business failure to the safe backend message', async () => {
+    const { fetchImpl } = createStoreFetch({
+      add: () =>
+        okError(
+          'That item is not available right now.',
+          false,
+          409,
+          'ITEM_UNAVAILABLE',
+        ),
+    });
+
+    await expect(apiWith(fetchImpl).addItem('borhani', 1)).rejects.toMatchObject({
+      customerMessage: 'That item is not available right now.',
+      retryable: false,
+      status: 409,
+    });
+  });
+
   it('updates an absolute quantity with only the quantity field', async () => {
     const { fetchImpl, calls } = createStoreFetch({
       update: () => okCart(cartFixture),

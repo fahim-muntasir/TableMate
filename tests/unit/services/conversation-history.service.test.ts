@@ -137,6 +137,53 @@ describe('projectConversationHistory', () => {
 
     expect(input).toEqual(snapshot);
   });
+
+  it('keeps valid assistant presentation blocks aligned with messages', () => {
+    const blocks = [{ type: 'text', text: 'Helpful note.' }];
+    const projected = projectConversationHistory(
+      messages(
+        { role: 'user', content: 'Hello' },
+        { role: 'assistant', content: 'Hi there.' },
+      ),
+      [null, blocks],
+    );
+
+    expect(projected).toEqual([
+      { role: 'user', text: 'Hello' },
+      { role: 'assistant', text: 'Hi there.', blocks },
+    ]);
+  });
+
+  it('degrades malformed stored blocks to text-only history', () => {
+    const projected = projectConversationHistory(
+      messages(
+        { role: 'user', content: 'Hello' },
+        { role: 'assistant', content: 'Hi there.' },
+      ),
+      [null, [{ type: 'html', html: '<script>alert(1)</script>' }]],
+    );
+
+    expect(projected).toEqual([
+      { role: 'user', text: 'Hello' },
+      { role: 'assistant', text: 'Hi there.' },
+    ]);
+    expect(projected[1]).not.toHaveProperty('blocks');
+  });
+
+  it('never attaches presentation blocks to user messages', () => {
+    const projected = projectConversationHistory(
+      messages(
+        { role: 'user', content: 'Hello' },
+        { role: 'assistant', content: 'Hi.' },
+      ),
+      [[{ type: 'text', text: 'Injected.' }], null],
+    );
+
+    expect(projected).toEqual([
+      { role: 'user', text: 'Hello' },
+      { role: 'assistant', text: 'Hi.' },
+    ]);
+  });
 });
 
 describe('conversation history service', () => {
@@ -158,6 +205,27 @@ describe('conversation history service', () => {
     await expect(service.getHistory(sessionId)).resolves.toEqual([
       { role: 'user', text: 'Hello' },
       { role: 'assistant', text: 'Hi there.' },
+    ]);
+  });
+
+  it('projects stored session presentations into history', async () => {
+    const blocks = [{ type: 'notice', tone: 'info', text: 'Mock allergen data.' }];
+    const service = createConversationHistoryService({
+      sessionStore: {
+        getSession: async () => ({
+          sessionId,
+          messages: messages(
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content: 'Hi there.' },
+          ),
+          presentations: [null, blocks],
+        }),
+      },
+    });
+
+    await expect(service.getHistory(sessionId)).resolves.toEqual([
+      { role: 'user', text: 'Hello' },
+      { role: 'assistant', text: 'Hi there.', blocks },
     ]);
   });
 

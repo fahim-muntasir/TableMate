@@ -133,10 +133,27 @@ describe('customer web import boundaries', () => {
       );
       expect(source, modulePath(file)).not.toMatch(/EventSource|WebSocket/);
       expect(source, modulePath(file)).not.toMatch(
+        /confirmationId|confirmation_id/,
+      );
+      expect(source, modulePath(file)).not.toMatch(
+        /\/api\/v1\/orders\/[^'"`]*\/confirm/,
+      );
+      expect(source, modulePath(file)).not.toMatch(/\bsessionId\b/);
+      expect(source, modulePath(file)).not.toMatch(
         /from\s+['"](?:\.\.\/)+lib\/api/,
       );
       expect(source, modulePath(file)).not.toMatch(/from\s+['"]node:/);
     }
+  });
+
+  it('ships the rich chat presentation components and add-to-cart hook', () => {
+    const files = sourceFiles.map(modulePath);
+
+    expect(files).toContain('components/chat/chat-presentation.tsx');
+    expect(files).toContain('components/chat/food-card.tsx');
+    expect(files).toContain('components/chat/food-detail-dialog.tsx');
+    expect(files).toContain('components/chat/food-detail-panel.tsx');
+    expect(files).toContain('lib/cart/use-add-to-cart.ts');
   });
 
   it('ships a chat page and a client shell', () => {

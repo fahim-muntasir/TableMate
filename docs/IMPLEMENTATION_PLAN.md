@@ -14,12 +14,15 @@ implements the customer web cart, pending-order panel, and read-only order detai
 view. Milestone 2D completes a security and documentation audit with baseline
 transport hardening. Milestone 1G completes the customer API admission controls:
 exact `Origin`/`Sec-Fetch-Site` validation for state-changing requests, per-guest
-and per-peer token-bucket rate limiting, and a bounded chat-turn queue. CORS
-remains disabled because the browser never calls the API cross-origin.
-Confirmation remains a conversation turn. Historical
+and per-peer token-bucket rate limiting, and a bounded chat-turn queue. Customer
+Experience 3A adds backend-authored presentation blocks to the customer web chat
+(food cards, collections, details, notices, suggested replies, and inline
+cart/order summaries) while keeping the model prose-only and confirmation a
+`yes`/`no` chat turn. CORS remains disabled because the browser never calls the
+API cross-origin. Confirmation remains a conversation turn. Historical
 tasks below describe the original plan and may be superseded by approved
 milestone decisions.
-**Version:** 2.4
+**Version:** 2.5
 **Date:** 2026-12-16
 **Related documents:** `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/TECHNICAL_DECISIONS.md`,
@@ -982,7 +985,7 @@ The implementation plan is complete when:
 
 **Superseded.** This section originally pointed at the Phase 1 money-helper task
 before Phase 2. Every Phase 0–5 task is now implemented, so it has no remaining
-work. The current recommendation is in section 33 (Recommended next milestone).
+work. The current recommendation is in section 35 (Recommended next milestone).
 
 ---
 
@@ -1761,15 +1764,101 @@ sweeps, a strict CSP, new dependencies, and schema changes.
 
 ---
 
-## 34. Recommended next milestone
+## 34. Customer Experience 3A — Rich backend-authored chat presentation
+
+**Status:** Implemented (2026-12-16). Confirmation remains a `yes`/`no` chat
+turn; no confirmation endpoint, model-callable confirmation action, or
+client-side ordering path was added. See ADR-051.
+
+**Goal:** Make the customer web chat rich and interactive by presenting
+authoritative, backend-authored blocks (food cards, collections, details,
+notices, suggested replies, and inline cart/order summaries) while the model
+stays prose-only and Telegram/CLI stay plain text.
+
+**Changes (implemented):**
+
+- Extended the shared message contract additively: assistant messages keep the
+  required plain `text` and may carry optional strict, bounded `blocks`; user
+  messages reject blocks. Added `packages/contracts/src/presentation.ts`
+  with discriminated-union schemas and bounds for `text`, `notice`,
+  `food_cards`, `menu_collection`, `food_detail`, `suggested_replies`,
+  `cart_summary`, and `order_summary`, site-relative image validation, at most 8
+  blocks, at most 12 items per card collection, and at most 4 reply choices.
+  `suggested_replies` is allowed at most once and must be final.
+- Added `src/domain/presentation.ts`, `src/domain/order-projection.ts`, and
+  `src/services/presentation.service.ts` to build blocks deterministically from
+  validated successful tool results, approval states, and shared public cart/order
+  DTOs. Model prose, model-supplied prices, malformed tool results, failed turns,
+  and max-step turns never produce blocks. Knowledge search remains prose-only.
+- Added the strict `offer_reply_choices` tool (`src/agent/tools/presentation.tools.ts`)
+  accepting one to four short `{ label, message }` choices and changing no
+  business state. Selecting a suggestion in the web UI only fills and focuses
+  the composer; it never sends or confirms.
+- Wired the runner (`src/agent/runner.ts`, `src/agent/presentation-trace.ts`) to
+  trace completed tool results, build blocks, and persist them with assistant
+  messages. Pending-order turns remove any `cart_summary` and emit one
+  authoritative `order_summary` with application-owned Confirm/Cancel choices
+  overriding model suggestions; approval turns emit confirmed summaries or safe
+  notices and no blocks on failure. Updated waiter instructions to prose-only
+  guidance.
+- Added nullable `presentation` JSONB on `ConversationMessage`
+  (`20261216000000_add_message_presentation`), aligned presentation persistence
+  and validation in the repository/session store/history service, assistant-only
+  projection, and text-only degradation for malformed or stale stored blocks.
+  Extended HTTP reply/history routes and DTO mapping while keeping internal
+  session, fingerprint, and confirmation identifiers out of responses.
+- Updated the web app with rich presentation components
+  (`components/chat/chat-presentation.tsx`, `food-card.tsx`,
+  `food-detail-dialog.tsx`, `food-detail-panel.tsx`), a duplicate-guarded
+  add-to-cart hook (`lib/cart/use-add-to-cart.ts`) over the existing cart API,
+  inline cart/order summaries, accessible detail dialog behavior, image
+  placeholder fallback, and suggested-reply composer fill/focus. All block text
+  is rendered as text, never HTML; the browser keeps no storage, session ID,
+  price arithmetic, or confirmation identifier.
+- Added contract, presentation-service, tool, runner, HTTP, session/history,
+  PostgreSQL persistence, CLI/Telegram plain-text parity, and web rendering and
+  boundary tests. Updated PRD, architecture, agent design, testing strategy,
+  technical decisions, README, and AGENTS.md.
+
+**Acceptance criteria:**
+
+- Assistant replies keep required plain text and may include only validated,
+  bounded backend-authored blocks; model output cannot emit markup or block data.
+- Blocks derive only from validated backend tool/service results; failed,
+  malformed, max-step, and knowledge-only outcomes do not invent cards,
+  summaries, or actions.
+- Pending orders emit one authoritative order summary and application-owned
+  Confirm/Cancel choices; choices only fill `yes`/`no` into the composer, and no
+  confirmation ID/endpoint or auto-confirm path exists.
+- Suggested replies are bounded to four, only fill/focus the composer, and never
+  send; add-to-cart calls the backend endpoint and never mutates local totals.
+- Telegram and CLI replies remain plain text and ignore blocks.
+- Stored blocks persist across refresh, user-message blocks are rejected, and
+  malformed stored blocks degrade to text-only history without breaking reads.
+- Web presentation text is rendered as text, details are keyboard accessible,
+  and import/storage/confirmation boundaries remain enforced by tests.
+- `npm run typecheck`, `npm test`, `npm run test:contracts`, `npm run test:web`,
+  `npm run typecheck:web`, `npm run build`, and `npm run build:web` pass.
+
+Deliberately out of scope: model-authored HTML/JSX/Markdown or arbitrary blocks,
+a Markdown parser, browser prose parsing, streaming, an image asset/upload
+pipeline, a new UI framework or dependency, a separate confirmation endpoint or
+token, changing cart/order/approval business rules, menu pricing changes, and
+payment processing.
+
+---
+
+## 35. Recommended next milestone
 
 The customer API now has origin enforcement, rate limiting, and a bounded chat
-queue. Remaining hardening work that is not yet approved: a two-job CI layout and
-a scripted manual verification run, CORS policy if a cross-origin client is ever
-introduced, and a trusted-reverse-proxy mode if real per-client IP limits are
-needed (it requires overwriting `X-Forwarded-For` and a reviewed `trustProxy`
-setting). Independently, use live evaluation results to decide whether reranking,
-query rewriting, or a freshness/date filter is justified before expanding
-knowledge usage. Then consider a per-customer restaurant binding so the single
-process can serve more than one tenant, and a retention policy for in-memory
-orders and guest data. Payment processing remains separately gated.
+queue, and the web chat has rich backend-authored presentation. Remaining
+hardening work that is not yet approved: a two-job CI layout and a scripted
+manual verification run, CORS policy if a cross-origin client is ever introduced,
+and a trusted-reverse-proxy mode if real per-client IP limits are needed (it
+requires overwriting `X-Forwarded-For` and a reviewed `trustProxy` setting).
+Independently, use live evaluation results to decide whether reranking, query
+rewriting, or a freshness/date filter is justified before expanding knowledge
+usage. Then consider a per-customer restaurant binding so the single process can
+serve more than one tenant, a retained-asset/image pipeline if dish photos are
+wanted, and a retention policy for in-memory orders and guest data. Payment
+processing remains separately gated.

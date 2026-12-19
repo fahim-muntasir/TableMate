@@ -17,11 +17,14 @@ const UPDATE_ERROR =
   'We could not update that item right now. Please try again.';
 const REMOVE_ERROR =
   'We could not remove that item right now. Please try again.';
+const ADD_ERROR =
+  'We could not add that item to your cart right now. Please try again.';
 const INVALID_ITEM = 'That cart item is not valid.';
 const INVALID_QUANTITY = `Quantity must be a whole number between 1 and ${CART_MAX_QUANTITY}.`;
 
 export interface CartApi {
   getCart(): Promise<CartData>;
+  addItem(menuItemId: string, quantity: number): Promise<CartData>;
   updateQuantity(menuItemId: string, quantity: number): Promise<CartData>;
   removeItem(menuItemId: string): Promise<CartData>;
 }
@@ -59,6 +62,20 @@ export function createCartApi(options: BrowserClientOptions = {}): CartApi {
         '/api/v1/cart',
         apiEnvelopeSchema(cartResponseDataSchema),
         LOAD_ERROR,
+      );
+
+      return data.cart;
+    },
+
+    async addItem(menuItemId, quantity) {
+      const id = validatedItemId(menuItemId);
+      const value = validatedQuantity(quantity);
+
+      const data = await client.mutate(
+        '/api/v1/cart/items',
+        { method: 'POST', body: { menuItemId: id, quantity: value } },
+        apiEnvelopeSchema(cartResponseDataSchema),
+        ADD_ERROR,
       );
 
       return data.cart;

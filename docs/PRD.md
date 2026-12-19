@@ -15,12 +15,15 @@ Milestone 2B adds its text-only waiter chat over the existing conversation
 endpoints. Milestone 2C adds the customer cart, pending-order panel, and read-only
 order details view over the existing cart and order-read endpoints. Milestone 2D
 adds a security and documentation audit with baseline response hardening; it does
-not change customer-facing behavior. Confirmation remains a `yes`/`no` chat turn;
-explicit origin/CSRF validation, CORS, and rate limiting remain approved but
-unimplemented (2026-12-15 scope update; see FR-15, FR-16, and the milestones in
-`docs/IMPLEMENTATION_PLAN.md`). Payment processing remains out of scope.
-**Version:** 1.16
-**Date:** 2026-12-15
+not change customer-facing behavior. Milestone 1G adds exact
+`Origin`/`Sec-Fetch-Site` validation for state-changing requests, per-guest and
+per-peer rate limiting, and a bounded chat queue; CORS is intentionally not
+enabled. Customer Experience 3A adds backend-authored presentation blocks to the
+customer web chat (food cards, collections, details, notices, suggested replies,
+and inline cart/order summaries) while keeping the model prose-only and leaving
+confirmation as a `yes`/`no` chat turn. Payment processing remains out of scope.
+**Version:** 1.17
+**Date:** 2026-12-16
 **Owner:** Human project owner
 **Related documents:** `AGENTS.md`, `docs/ARCHITECTURE.md`,
 `docs/AGENT_DESIGN.md`, `docs/IMPLEMENTATION_PLAN.md`,
@@ -31,8 +34,8 @@ unimplemented (2026-12-15 scope update; see FR-15, FR-16, and the milestones in
 ## 1. Product overview
 
 TableMate is an AI waiter for a single restaurant, available in the terminal, on
-Telegram, and (approved, pending implementation) through a customer-facing web
-app. A customer interacts with it through natural language to:
+Telegram, and through a customer-facing web app. A customer interacts with it
+through natural language to:
 
 - ask questions about the menu,
 - discover dishes,
@@ -55,9 +58,11 @@ conversation history and
 restaurant knowledge management data, in-memory business state, one agent, and no
 payment processing. A customer-facing web app grows the same
 backend behind an HTTP API; its guest identity, session, conversation, cart, and
-order-read endpoints, its menu-browsing landing page, its text-only waiter chat,
-and its interactive cart and order-status views are implemented, while CORS, rate
-limiting, and any separate confirmation endpoint remain in the planned milestones.
+order-read endpoints, its menu-browsing landing page, its interactive waiter
+chat with backend-authored presentation blocks, and its interactive cart and
+order-status views are implemented. Origin validation, rate limiting, and the
+bounded chat queue are implemented (Milestone 1G); CORS is intentionally not
+enabled and there is no separate confirmation endpoint.
 
 ---
 
@@ -512,7 +517,11 @@ them.
   session ID.
 - FR-15.3: The web app must show menu items, prices, totals, and order summaries
   from backend responses. It must not compute prices or totals, and it must render
-  agent output as text rather than injected HTML.
+  agent output as text rather than injected HTML. Rich display blocks (food cards,
+  menu collections, dish details, notices, suggested replies, and cart/order
+  summaries) are authored only by the backend from validated tool or service
+  results; the model emits prose only and never supplies block shapes, layout,
+  prices, totals, or confirmation state.
 - FR-15.4: The web app must provide a reset action equivalent to the terminal and
   Telegram `/reset`, clearing the guest's conversation and cart and allocating a
   fresh session.
@@ -522,10 +531,15 @@ them.
   display provider text, SQL, file paths, or stack traces.
 - FR-15.7: The web app is non-streaming initially; a turn returns one complete
   response. The HTTP conversation and history endpoints are implemented (Milestone
-  1D), the menu-browsing landing page is implemented (Milestone 2A), the
-  text-only waiter chat view is implemented (Milestone 2B), and the cart,
-  pending-order panel, and read-only order details view are implemented (Milestone
-  2C). Confirmation itself remains a conversation turn.
+  1D), the menu-browsing landing page is implemented (Milestone 2A), the waiter
+  chat view is implemented (Milestone 2B and Customer Experience 3A), and the
+  cart, pending-order panel, and read-only order details view are implemented
+  (Milestone 2C). Confirmation itself remains a conversation turn.
+- FR-15.8: Suggested-reply buttons only fill and focus the composer; add-to-cart
+  buttons call the existing cart API for one item at a time. Neither can send a
+  chat turn, confirm or cancel an order, expose a confirmation identifier, or
+  mutate local prices or totals. Malformed stored presentation data degrades to
+  text-only history, and plain-text clients (Telegram, CLI) are unaffected.
 
 ### FR-16 — HTTP API boundary
 
@@ -546,14 +560,16 @@ them.
   runner/approval workflow. There must be no separate confirmation endpoint and
   no client-supplied confirmation token (ADR-043).
 - FR-16.8: Guest identity and session create/get/reset are implemented (Milestone
-  1C). Conversation turn and text-only history endpoints are implemented
-  (Milestone 1D). Cart CRUD and order read endpoints are implemented (Milestone
+  1C). Conversation turn and projected history endpoints are implemented
+  (Milestone 1D, extended with optional validated presentation blocks in Customer
+  Experience 3A). Cart CRUD and order read endpoints are implemented (Milestone
   1E). The customer web app's restaurant and menu landing page is implemented
-  (Milestone 2A), its text-only waiter chat view is implemented (Milestone 2B), and
-  its cart, pending-order panel, and read-only order details view are implemented
-  (Milestone 2C). Confirmation remains a conversation turn, and CORS, rate
-  limiting, and any separate confirmation endpoint remain deferred; this
-  requirement defines the contract, not the complete implemented endpoint set.
+  (Milestone 2A), its waiter chat is implemented (Milestone 2B and Customer
+  Experience 3A), and its cart, pending-order panel, and read-only order details
+  view are implemented (Milestone 2C). Milestone 1G implements origin validation,
+  rate limiting, and the bounded chat queue. Confirmation remains a conversation
+  turn; CORS is intentionally not enabled and no separate confirmation endpoint
+  exists.
 
 ---
 
@@ -888,11 +904,13 @@ requirement.
 - A-11: The Gemini model is configured through `GEMINI_MODEL`; no model
   identifier is hardcoded in application logic.
 - A-12: There is no streaming, multi-agent orchestration, or MCP in the MVP. The
-  customer web app's menu-browsing landing page (Milestone 2A), text-only waiter
-  chat (Milestone 2B), and cart/order-status views (Milestone 2C) are implemented.
-  CORS, rate limiting, and any separate confirmation endpoint remain approved
-  (FR-15, FR-16) but not implemented. Conversation sessions and messages are
-  persisted; business state is not.
+  customer web app's menu-browsing landing page (Milestone 2A), waiter chat
+  (Milestone 2B and Customer Experience 3A), and cart/order-status views
+  (Milestone 2C) are implemented. Origin validation, rate limiting, and the
+  bounded chat queue are implemented (Milestone 1G); CORS is intentionally not
+  enabled and there is no separate confirmation endpoint. Conversation sessions
+  and messages are persisted, including optional backend-authored presentation
+  blocks on assistant messages; business state is not.
 - A-13: Recommendations are deterministic filters plus a simple score. The LLM
   explains returned candidates but does not rank unseen items.
 - A-14: A draft is an immutable snapshot. Any cart change makes it stale, which
